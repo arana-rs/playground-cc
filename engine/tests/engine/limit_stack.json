@@ -1,12 +1,12 @@
 {
   "limits": {
-    "stack": 76
+    "stack": 84
   },
   "output": "",
   "diagnostic": {
     "code": "limit.stack",
     "args": {
-      "limit": 76
+      "limit": 84
     },
     "range": {
       "file": "main.c",

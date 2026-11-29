@@ -9,14 +9,15 @@ import { conflicts, isUnsequenced } from './sequencing';
 export type ArithmeticOperator = Exclude<BinaryOperator, ',' | '&&' | '||'>;
 
 /**
- * One instruction. Those with a `range` charge one step there before their work: an operator,
- * a statement's control transfer, a call, a return, or creating a local's block.
+ * One instruction. Those with a `range` charge one step there before their work: a constant,
+ * a string literal, a variable read, an operator, a statement's control transfer, a call, a
+ * return, or creating a local's block.
  */
 export type Instruction =
-  | { op: 'constant'; value: number }
-  | { op: 'string'; bytes: Uint8Array }
-  /** Reads a variable, which charges no step; `at` is its name, for a diagnostic. */
-  | { op: 'load'; slot: number; at: Range; checks?: Check[] }
+  | { op: 'constant'; value: number; range?: Range }
+  | { op: 'string'; bytes: Uint8Array; range: Range }
+  /** Reads a variable. */
+  | { op: 'load'; slot: number; range: Range; checks?: Check[] }
   /** `=`: stores the value and keeps it as the expression's. */
   | { op: 'store'; slot: number; range: Range; checks?: Check[] }
   | {
@@ -407,15 +408,15 @@ class Compiler {
   #expression(expression: Expression, used: boolean): void {
     switch (expression.kind) {
       case 'constant':
-        this.#emit({ op: 'constant', value: expression.value });
+        this.#emit({ op: 'constant', value: expression.value, range: expression.range });
         return;
       case 'string':
-        this.#emit({ op: 'string', bytes: expression.bytes });
+        this.#emit({ op: 'string', bytes: expression.bytes, range: expression.range });
         return;
       case 'name': {
         const { slot } = this.#variable(expression);
         const checks = this.#checks(slot, true, false);
-        this.#emit({ op: 'load', slot, at: expression.range, ...(checks && { checks }) });
+        this.#emit({ op: 'load', slot, range: expression.range, ...(checks && { checks }) });
         return;
       }
       case 'unary':

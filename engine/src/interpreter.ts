@@ -39,6 +39,13 @@ interface Frame {
 /** The return address and the saved frame pointer, as on x86-64 (design/memory.md). */
 const FRAME_OVERHEAD = 16;
 const INT_SIZE = 4;
+const POINTER_SIZE = 8;
+
+/** The size of a value on the operand stack (design/memory.md#the-stack-and-the-heap). */
+function valueBytes(value: Value): number {
+  if (value === undefined) return 0;
+  return typeof value === 'number' ? INT_SIZE : POINTER_SIZE;
+}
 
 const LIBRARY: Readonly<Record<string, (call: LibraryCall) => Task>> = { printf, putchar, puts };
 
@@ -55,6 +62,7 @@ export class Interpreter {
   readonly #locals: Value[] = [];
   readonly #values: Value[] = [];
   #stackBytes = 0;
+  #valueBytes = 0;
   #status: number | undefined;
   /** The library call in progress, which takes the next steps until it returns. */
   #task: Task | undefined;
@@ -105,75 +113,90 @@ export class Interpreter {
     return output;
   }
 
+  /** Pushes an operand; with `range`, checks that it fits in the stack first. */
+  #push(value: Value, range?: Range): void {
+    const bytes = valueBytes(value);
+    if (range !== undefined && bytes > this.#limits.stack - this.#stackBytes - this.#valueBytes) {
+      fail('limit.stack', range, { limit: this.#limits.stack });
+    }
+    this.#values.push(value);
+    this.#valueBytes += bytes;
+  }
+
+  #pop(): Value {
+    const value = this.#values.pop();
+    this.#valueBytes -= valueBytes(value);
+    return value;
+  }
+
   #execute(): void {
     if (this.#task !== undefined) {
       const result = this.#task.next();
       if (result.done) {
         this.#task = undefined;
-        this.#values.push(result.value);
+        this.#push(result.value);
       }
       return;
     }
     const frame = this.#frames[this.#frames.length - 1] as Frame;
     const instruction = frame.code[frame.pc++] as Instruction;
-    const values = this.#values;
     if ('range' in instruction && instruction.range !== undefined) {
       this.#steps.charge(1, instruction.range);
     }
     switch (instruction.op) {
       case 'constant':
-        values.push(instruction.value);
+        this.#push(instruction.value, instruction.range);
         return;
       case 'string':
-        values.push(instruction.bytes);
+        this.#push(instruction.bytes, instruction.range);
         return;
       case 'load': {
-        const value = this.#read(frame, instruction.slot, instruction.at);
-        this.#sequence(frame, instruction, instruction.at);
-        values.push(value);
+        const value = this.#read(frame, instruction.slot, instruction.range);
+        this.#sequence(frame, instruction, instruction.range);
+        this.#push(value, instruction.range);
         return;
       }
       case 'store': {
-        const value = this.#int(values.pop());
+        const value = this.#int(this.#pop());
         this.#sequence(frame, instruction, instruction.range);
         this.#locals[frame.base + instruction.slot] = value;
-        values.push(value);
+        this.#push(value);
         return;
       }
       case 'compound': {
-        const right = this.#int(values.pop());
+        const right = this.#int(this.#pop());
         const left = this.#read(frame, instruction.slot, instruction.range);
         this.#sequence(frame, instruction, instruction.range);
         const value = arithmetic(instruction.operator, left, right, instruction.range);
         this.#locals[frame.base + instruction.slot] = value;
-        values.push(value);
+        this.#push(value);
         return;
       }
       case 'increment': {
         const old = this.#read(frame, instruction.slot, instruction.range);
         this.#sequence(frame, instruction, instruction.range);
         const value = checked(old + instruction.delta, instruction.range);
+        this.#push(instruction.prefix ? value : old, instruction.range);
         this.#locals[frame.base + instruction.slot] = value;
-        values.push(instruction.prefix ? value : old);
         return;
       }
       case 'unary': {
-        const operand = this.#int(values.pop());
-        if (instruction.operator === '!') values.push(operand === 0 ? 1 : 0);
-        else if (instruction.operator === '-') values.push(checked(-operand, instruction.range));
-        else values.push(operand);
+        const operand = this.#int(this.#pop());
+        if (instruction.operator === '!') this.#push(operand === 0 ? 1 : 0);
+        else if (instruction.operator === '-') this.#push(checked(-operand, instruction.range));
+        else this.#push(operand);
         return;
       }
       case 'binary': {
-        const right = this.#int(values.pop());
-        const left = this.#int(values.pop());
-        values.push(arithmetic(instruction.operator, left, right, instruction.range));
+        const right = this.#int(this.#pop());
+        const left = this.#int(this.#pop());
+        this.#push(arithmetic(instruction.operator, left, right, instruction.range));
         return;
       }
       case 'logical': {
-        const left = this.#int(values.pop());
+        const left = this.#int(this.#pop());
         if ((left === 0) === (instruction.operator === '&&')) {
-          values.push(left === 0 ? 0 : 1);
+          this.#push(left === 0 ? 0 : 1);
           frame.pc = instruction.target;
         } else if (instruction.clears !== undefined) {
           // The sequence point before the right operand orders the left one's writes first.
@@ -182,26 +205,26 @@ export class Interpreter {
         return;
       }
       case 'truth':
-        values.push(this.#int(values.pop()) === 0 ? 0 : 1);
+        this.#push(this.#int(this.#pop()) === 0 ? 0 : 1);
         return;
       case 'branch':
-        if (this.#int(values.pop()) === 0) frame.pc = instruction.target;
+        if (this.#int(this.#pop()) === 0) frame.pc = instruction.target;
         return;
       case 'jump':
         frame.pc = instruction.target;
         return;
       case 'switch': {
-        const value = this.#int(values.pop());
+        const value = this.#int(this.#pop());
         frame.pc = instruction.cases.get(value) ?? instruction.otherwise;
         return;
       }
       case 'pop':
       case 'comma':
-        values.pop();
+        this.#pop();
         return;
       case 'declare':
         this.#locals[frame.base + instruction.slot] = instruction.initialized
-          ? this.#int(values.pop())
+          ? this.#int(this.#pop())
           : undefined;
         return;
       case 'leave':
@@ -211,7 +234,7 @@ export class Interpreter {
         this.#call(instruction);
         return;
       case 'return':
-        this.#return(instruction.value ? this.#int(values.pop()) : undefined);
+        this.#return(instruction.value ? this.#int(this.#pop()) : undefined);
         return;
       case 'missing_return':
         this.#return(undefined);
@@ -224,7 +247,7 @@ export class Interpreter {
         frame.epoch++;
         return;
       case 'exit':
-        this.#status = exitStatus(this.#int(values.pop()));
+        this.#status = exitStatus(this.#int(this.#pop()));
         return;
     }
   }
@@ -275,6 +298,7 @@ export class Interpreter {
     const { fn } = call;
     const count = call.args.length;
     const args = this.#values.splice(this.#values.length - count, count);
+    for (const arg of args) this.#valueBytes -= valueBytes(arg);
     if (fn.definition === undefined) {
       this.#library(fn, args as Argument[], call);
       return;
@@ -286,7 +310,7 @@ export class Interpreter {
     }
     // The whole frame is charged at the call, as a native frame is (design/memory.md).
     const bytes = FRAME_OVERHEAD + INT_SIZE * fn.locals.length;
-    if (bytes > this.#limits.stack - this.#stackBytes) {
+    if (bytes > this.#limits.stack - this.#stackBytes - this.#valueBytes) {
       fail('limit.stack', call.range, { limit: this.#limits.stack });
     }
     this.#stackBytes += bytes;
@@ -300,7 +324,7 @@ export class Interpreter {
     const frame = this.#frames.pop() as Frame;
     this.#locals.length = frame.base;
     this.#stackBytes -= frame.bytes;
-    this.#values.push(value);
+    this.#push(value);
   }
 
   /** A library call: `exit` ends the run, the others run as a task over the next steps. */

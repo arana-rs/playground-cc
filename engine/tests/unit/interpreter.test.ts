@@ -146,13 +146,13 @@ describe('Interpreter', () => {
     expect(status(`void exit(int);\n${main('exit(7);')}`)).toBe(7);
   });
 
-  it('charges one step per operator, control transfer, call, return and local', () => {
-    // The call of main, `+` and the return.
-    expect(run(main('return 1 + 2;')).steps).toBe(3);
-    // Plus the local `a` and its `=`.
-    expect(run(main('int a; a = 2; return a;')).steps).toBe(4);
-    // Each iteration: the test's `<` and its branch, the body's `++`.
-    expect(run(main('int i = 0; while (i < 3) i++; return 0;')).steps).toBe(1 + 1 + 3 * 3 + 2 + 1);
+  it('charges one step per literal, read, operator, control transfer, call, return and local', () => {
+    // The call of main, `1`, `2`, `+` and the return.
+    expect(run(main('return 1 + 2;')).steps).toBe(5);
+    // Plus the local `a`, `2`, `=` and reading `a`.
+    expect(run(main('int a; a = 2; return a;')).steps).toBe(6);
+    // Each iteration: `i`, `3`, `<`, its branch, and the body's `++`.
+    expect(run(main('int i = 0; while (i < 3) i++; return 0;')).steps).toBe(1 + 2 + 3 * 5 + 4 + 2);
     // `for (;;)` charges its jump back.
     expect(run(main('for (;;) {}'), { steps: 50 }).diagnostic).toMatchObject({
       code: 'limit.steps',
@@ -182,10 +182,11 @@ describe('Interpreter', () => {
     expect(diagnostic?.stack?.total).toBe((LIMITS.stack - 16) / 16 + 1);
     expect(diagnostic?.stack?.frames).toHaveLength(LIMITS.frames);
     expect(diagnostic?.stack?.frames[0]).toEqual({ function: 'f', range: call });
-    // Each frame is 16 bytes plus 4 per parameter and local: main's 16, then f's 24 each.
+    // Each frame is 16 bytes plus 4 per parameter and local: main's 16, then f's 24 each, plus
+    // 4 bytes for the pending operand when f(0) reads `n`.
     const text = `int f(int n) { int k = n; return n ? f(n - 1) : k; }\n${main('return f(3);')}`;
-    expect(run(text, { stack: 16 + 4 * 24 }).status).toBe(0);
-    expect(run(text, { stack: 16 + 4 * 24 - 1 }).diagnostic?.code).toBe('limit.stack');
+    expect(run(text, { stack: 16 + 4 * 24 + 4 }).status).toBe(0);
+    expect(run(text, { stack: 16 + 4 * 24 + 3 }).diagnostic?.code).toBe('limit.stack');
     // main's own frame is charged at its call, before main is on the stack.
     expect(run(main('int a = 1; return a;'), { stack: 19 }).diagnostic).toEqual({
       code: 'limit.stack',
@@ -193,6 +194,25 @@ describe('Interpreter', () => {
       range: { file: 'main.c', start: { line: 1, column: 5 }, end: { line: 1, column: 9 } },
       stack: { frames: [], total: 0 },
     });
+  });
+
+  it('counts pending operands against the stack and charges steps for constants, strings and reads', () => {
+    // Pending `int` arguments (4 bytes each) and format string pointer (8 bytes) count against the stack.
+    const args = Array(50).fill('0').join(', ');
+    const text = `#include <stdio.h>\nint f(int n) {\n  if (n > 0) printf("", ${args}, f(n - 1));\n  return 0;\n}\nint main(void) { return f(100); }\n`;
+    const limited = run(text, { stack: 1024 });
+    expect(limited.diagnostic?.code).toBe('limit.stack');
+    // Stops well before 100 recursive calls, and charges at least one step per pushed constant.
+    expect(limited.diagnostic?.stack?.total).toBeLessThan(10);
+    expect(limited.steps).toBeGreaterThan(200);
+    // String literal operand is 8 bytes on the stack: main (16) + "" (8) = 24.
+    const str = '#include <stdio.h>\nint main(void) { printf(""); return 0; }\n';
+    expect(run(str, { stack: 24 }).status).toBe(0);
+    expect(run(str, { stack: 23 }).diagnostic?.code).toBe('limit.stack');
+    // Variable reads in a large argument list charge one step each.
+    const reads = Array(100).fill('x').join(', ');
+    const loop = `#include <stdio.h>\nint main(void) { int x = 0; while (1) printf("", ${reads}); }\n`;
+    expect(run(loop, { steps: 150 }).diagnostic?.code).toBe('limit.steps');
   });
 
   it('ends the scope of a local when its block ends', () => {
