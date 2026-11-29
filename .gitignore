@@ -1,5 +1,8 @@
 tmp/
 .env
+.env.*
+*.pem
+*.key
 secrets/
 data/
 __pycache__/

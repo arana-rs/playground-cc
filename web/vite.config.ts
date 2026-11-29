@@ -15,6 +15,16 @@ const { version } = JSON.parse(readFileSync(`${root}/package.json`, 'utf8'));
 const sourceUrl =
   process.env.VITE_SOURCE_URL || `https://github.com/arana-rs/playground-cc/tree/v${version}`;
 
+let protocol: string;
+try {
+  protocol = new URL(sourceUrl).protocol;
+} catch {
+  throw new Error(`VITE_SOURCE_URL must be an http or https URL: ${sourceUrl}`);
+}
+if (protocol !== 'http:' && protocol !== 'https:') {
+  throw new Error(`VITE_SOURCE_URL must be an http or https URL: ${sourceUrl}`);
+}
+
 const notices = licenses({
   root,
   allowlist: 'license-allowlist.json',

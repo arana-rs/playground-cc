@@ -343,6 +343,9 @@ class Compiler {
     if (this.#conflicts.size > 0) this.#emit({ op: 'sequence' });
     this.#expression(expression, used);
     this.#conflicts = new Map();
+    this.#marks.clear();
+    this.#clears.clear();
+    this.#markCount = 0;
   }
 
   /** The operand `child` of `node`. */

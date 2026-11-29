@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { Expression } from '../../src/ast';
 import { Checker } from '../../src/checker';
 import { type Diagnostic, DiagnosticError } from '../../src/diagnostic';
 import { Interpreter } from '../../src/interpreter';
@@ -6,6 +7,7 @@ import { Lexer } from '../../src/lexer';
 import { LIMITS, type Limits } from '../../src/limits';
 import { Parser } from '../../src/parser';
 import { Preprocessor } from '../../src/preprocessor';
+import { conflicts } from '../../src/sequencing';
 import { SourceFile } from '../../src/source';
 import { Steps } from '../../src/steps';
 import { TokenStream } from '../../src/tokens';
@@ -418,5 +420,46 @@ describe('Undefined behavior', () => {
     });
     // `limit.steps` during the run has the stack too.
     expect(ub(main('while (1) ;'), { steps: 20 })?.stack?.frames[0]?.function).toBe('main');
+  });
+
+  it('handles huge call argument lists in sequencing analysis and resets marks across expressions', () => {
+    const range = at(1, 1, 2);
+    const callee: Expression = { kind: 'name', name: 'printf', range };
+    const slotOf = (node: Expression) => (node.kind === 'name' ? Number(node.name) : 0);
+
+    const constantArgs: Expression[] = Array.from({ length: 130_000 }, () => ({
+      kind: 'constant',
+      value: 0,
+      range,
+    }));
+    const largeConstantCall: Expression = { kind: 'call', callee, args: constantArgs, range };
+    expect(conflicts(largeConstantCall, slotOf).size).toBe(0);
+
+    const assignArgs: Expression[] = Array.from({ length: 14_000 }, (_, i) => ({
+      kind: 'assign',
+      operator: '=',
+      target: { kind: 'name', name: String(i), range },
+      value: { kind: 'constant', value: 1, range },
+      range,
+    }));
+    assignArgs.push({
+      kind: 'assign',
+      operator: '=',
+      target: { kind: 'name', name: '0', range },
+      value: { kind: 'constant', value: 2, range },
+      range,
+    });
+    const largeAssignCall: Expression = { kind: 'call', callee, args: assignArgs, range };
+    expect([...(conflicts(largeAssignCall, slotOf).get(largeAssignCall) ?? [])]).toEqual([0]);
+
+    expect(
+      run(main('int i = 1, j = 1; i = (i++ && 1); j = (j++ && 1); return i + j;')).status,
+    ).toBe(2);
+    expect(
+      ub(main('int i = 1, j = 0; i = (i++ && 1); j = (j++ && 1); return i + j;')),
+    ).toMatchObject({
+      code: 'ub.unsequenced',
+      args: { name: 'j' },
+    });
   });
 });

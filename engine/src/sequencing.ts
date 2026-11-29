@@ -72,32 +72,42 @@ export function conflicts(
         ];
         // The test is sequenced before either branch, and only one branch is evaluated.
         return {
-          reads: union(test.reads, consequent.reads, alternative.reads),
-          writes: union(test.writes, consequent.writes, alternative.writes),
-          loose: union(consequent.loose, alternative.loose),
+          reads: union([test.reads, consequent.reads, alternative.reads]),
+          writes: union([test.writes, consequent.writes, alternative.writes]),
+          loose: union([consequent.loose, alternative.loose]),
         };
       }
       case 'binary':
       case 'call': {
         const operands =
           node.kind === 'call' ? node.args.map(visit) : [visit(node.left), visit(node.right)];
-        const reads = union(...operands.map((o) => o.reads));
-        const writes = union(...operands.map((o) => o.writes));
+        const reads = union(operands.map((o) => o.reads));
+        const writes = union(operands.map((o) => o.writes));
         if (!isUnsequenced(node)) {
           // `,` sequences its left operand before its right one; `&&` and `||` only when they
           // evaluate the right one (C17 6.5.13p4), so the left one's writes may stay loose.
           const [left, right] = operands as [Accesses, Accesses];
           const comma = node.kind === 'binary' && node.operator === ',';
-          const loose = comma ? right.loose : union(left.loose, right.loose);
+          const loose = comma ? right.loose : union([left.loose, right.loose]);
           return { reads, writes, loose };
         }
+        const touches = new Map<number, number>();
+        for (const operand of operands) {
+          for (const variable of operand.reads) {
+            touches.set(variable, (touches.get(variable) ?? 0) + 1);
+          }
+          for (const variable of operand.writes) {
+            if (!operand.reads.has(variable)) {
+              touches.set(variable, (touches.get(variable) ?? 0) + 1);
+            }
+          }
+        }
         for (const variable of writes) {
-          const touching = operands.filter((o) => o.reads.has(variable) || o.writes.has(variable));
-          if (touching.length > 1) add(node, variable);
+          if ((touches.get(variable) ?? 0) > 1) add(node, variable);
         }
         // A call's arguments are all evaluated before the call returns its value.
         const loose =
-          node.kind === 'call' ? new Set<number>() : union(...operands.map((o) => o.loose));
+          node.kind === 'call' ? new Set<number>() : union(operands.map((o) => o.loose));
         return { reads, writes, loose };
       }
     }
@@ -107,7 +117,7 @@ export function conflicts(
   return found;
 }
 
-function union(...sets: Set<number>[]): Set<number> {
+function union(sets: readonly Set<number>[]): Set<number> {
   const result = new Set<number>();
   for (const set of sets) for (const value of set) result.add(value);
   return result;
