@@ -18,7 +18,7 @@ There is no server code, no account and no stored data outside the user's browse
 
 ## Headers
 
-static-web-server sends these on every response ([deployment](deployment.md)):
+static-web-server sends these on every response, except its fixed `405` page for methods other than `GET`, `HEAD` and `OPTIONS` ([deployment](deployment.md#what-the-repository-ships)):
 
 | Header | Value |
 |---|---|
@@ -35,6 +35,6 @@ static-web-server sends these on every response ([deployment](deployment.md)):
 ## Dependencies
 
 - The pnpm lockfile pins every dependency, and CI installs with the lockfile frozen.
-- **Install scripts** run only for the packages listed in pnpm's `onlyBuiltDependencies`; every other package's are skipped.
+- **Install scripts** are skipped by default by pnpm; a package's install script runs only if it is explicitly allowed in `pnpm-workspace.yaml` (currently none).
 - **CI** pins its actions by commit hash, and runs pull requests with a read-only token and no secrets ([testing](testing.md#ci)). It holds no credentials for the official instance, which is deployed by hand ([deployment](deployment.md#the-official-instance)). The only thing CI deploys is the docs site, to GitHub Pages on pushes to `main`, with the short-lived token GitHub Actions issues to that job ([docs site](docs-site.md#hosting)).
 - Nothing else applies: there are no secrets, tokens or user data to protect, and `localStorage` holds only the user's own code and preferences.

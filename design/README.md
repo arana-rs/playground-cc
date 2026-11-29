@@ -2,7 +2,7 @@
 
 Browser-based C playground for learning and teaching C.
 
-License: **AGPL-3.0** (see [LICENSE](../LICENSE), [licensing](licensing.md)).
+License: **AGPL-3.0-or-later** (see [LICENSE](../LICENSE), [licensing](licensing.md)).
 
 **How to read this spec.** This page holds the principles and a map. Each topic lives in its own file next to this one, short enough to read on its own: read this page first, then only the fragments your task needs. Decisions live here; research notes and benchmarks do not.
 
@@ -43,10 +43,10 @@ Nothing is built for these, and the architecture does not account for them.
 | [debugger](debugger.md) | The gdb-style command console (1.0): session, pausing with Ctrl+C and diagnostics while debugging, commands, expressions, value printing, where it lives, its messages |
 | [engine](engine.md) | The C engine's execution model: resumable interpreter, interactive `stdin`, stepping, Stop, the step budget and the output limit; steps and the nesting limit before the run |
 | [deployment](deployment.md) | The Docker Compose file with static-web-server only, its image pinned by digest, no route fallback; hosting left to the host (published address, an origin of its own, HTTPS for offline, `pnpm dev` only on one's own machine); the official instance behind the owner's reverse proxy, built and started by hand on the VPS; the docs site on GitHub Pages |
-| [language](language.md) | The C accepted: C17 on x86-64 Linux, type sizes and implementation-defined behavior, supported constructs by phase, unsupported constructs and their keys, detected undefined behavior |
+| [language](language.md) | The C accepted: C17 on x86-64 Linux, type sizes and implementation-defined behavior, supported constructs by phase, keys for constructs before their phase, directives, unsupported constructs and their keys, detected undefined behavior, the checks before the run |
 | [memory](memory.md) | Blocks, per-byte initialization, pointers as block and offset, deterministic addresses, static data, stack and heap sizes, detected memory errors, the leak report |
 | [memory-view](memory-view.md) | The memory view window (1.0): stepping forward and back by replay, play speed, I/O switch, detail level, boxes with address, value and name, sections, heap blocks without a type, pointer highlighting, its messages |
-| [libc](libc.md) | The standard library subset by phase, headers and functions outside it, `printf` and `scanf` behavior and format checks, interactive input, `fgets` and end of input, overlapping copies, `calloc` and `realloc`, math precision, deterministic `rand`, `time` and `clock`, `assert` |
+| [libc](libc.md) | The standard library subset by phase, headers and functions outside it, `printf` and `scanf` behavior and format checks, output writes, steps and return values, interactive input, `fgets` and end of input, overlapping copies, `calloc` and `realloc`, math precision, deterministic `rand`, `time` and `clock`, `assert` |
 | [worker-protocol](worker-protocol.md) | Messages between the UI and the Worker (`run`, `input`, `end_input`, `stop`; `output`, `waiting_input`, `ended`), run ids on both sides, Stop and crash handling |
 | [testing](testing.md) | Unit, oracle, engine and minimal end-to-end tests, and what is reviewed by hand; how oracle cases get their expected results from GCC and Clang; cases by phase; robustness; CI |
 | [sharing](sharing.md) | Share links in the URL fragment (format, length, opening, bounds), export as files or a `.zip` without a library, file-name rule (1.0); import of `.c` files (planned) |
@@ -81,7 +81,7 @@ Terms with a meaning of their own in this spec, in alphabetical order.
 - **Run**: one execution of the program, from Run until it ends. A debug session and a memory view session each count as one run for the [worker protocol](worker-protocol.md#rules).
 - **Slice**: the steps the Worker loop runs before it yields to handle messages; output is sent once per slice ([architecture](architecture.md#components)).
 - **Snapshot**: the memory view's data for one pause: sections, frames, blocks and boxes, built by the engine at no cost in steps ([memory view](memory-view.md#where-it-lives)).
-- **Step**: one operation of the program (an operator, a control transfer, a call or a return), one byte or element processed by a library function, one byte copied, zeroed or initialized, or, before the run, one token read or produced by macro expansion, one byte of a pasted or stringized token or of concatenated string literals, one syntax node built or checked, or one type node compared or built. The step budget (`limit.steps`) and slices count them all; `clock` counts only the program's ([engine](engine.md#execution-model), [before the run](engine.md#before-the-run)).
+- **Step**: one operation of the program (a constant, string literal, variable read, operator, control transfer, call or return), one byte or element processed by a library function, one byte copied, zeroed or initialized, or, before the run, one token read or produced by macro expansion, one byte of a pasted or stringized token or of concatenated string literals, one syntax node built or checked, or one type node compared or built. The step budget (`limit.steps`) and slices count them all; `clock` counts only the program's ([engine](engine.md#execution-model), [before the run](engine.md#before-the-run)).
 - **Undefined behavior (UB)**: what C17 leaves undefined. Each case the engine detects stops the program with a `ub.*` diagnostic ([language](language.md#undefined-behavior), [memory](memory.md#detected-errors)).
 - **Unsupported**: a construct, header, library function or format conversion the engine does not accept, yet or ever. It gets an `unsupported.*` diagnostic before the run (during the run for `printf` and `scanf` conversions) instead of a guess ([language](language.md#not-supported), [libc](libc.md#headers-and-functions)).
 - **Unwritten**: a byte that nothing has stored to yet. Reading a value with one stops with `ub.uninitialized_read`, except when bytes are only copied; the debugger shows it as `<unwritten>` and the memory view as `?` ([memory](memory.md#blocks)).

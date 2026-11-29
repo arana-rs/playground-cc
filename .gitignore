@@ -1,8 +1,15 @@
 tmp/
 .env
+.env.*
+*.pem
+*.key
 secrets/
 data/
 __pycache__/
 node_modules/
 dist/
 .astro/
+web/src/paraglide/
+web/project.inlang/cache/
+web/test-results/
+web/playwright-report/

@@ -8,7 +8,7 @@ The subset of the C17 standard library the engine provides, and how it behaves. 
 
 | Phase | Header | Contents |
 |---|---|---|
-| 0.1 | `<stdio.h>` | `printf` (`%d` and `%s`), `putchar`, `puts`, `EOF` |
+| 0.1 | `<stdio.h>` | `printf` (`%d` and `%s`, [printf](#printf)), `putchar`, `puts`, `EOF` |
 | 0.1 | `<stdlib.h>` | `exit`, `EXIT_SUCCESS`, `EXIT_FAILURE` |
 | 0.2 | `<stdio.h>` | Every `printf` conversion ([printf](#printf)) |
 | 0.2 | `<stdbool.h>`, `<limits.h>`, `<stdint.h>`, `<stddef.h>`, `<float.h>` | Their types and macros (`bool`, `INT_MAX`, `int32_t`, `size_t`, `DBL_EPSILON`…); `offsetof` from 0.5 |
@@ -21,15 +21,25 @@ The subset of the C17 standard library the engine provides, and how it behaves. 
 | 0.10 (1.0) | `<time.h>` | `time`, `clock`, `difftime`, `CLOCKS_PER_SEC` ([determinism](#determinism)) |
 | 0.10 (1.0) | `<assert.h>` | `assert`, honoring `NDEBUG` |
 
-- **Outside the subset**, before the run: a C17 standard header the subset does not have yet, or any other system header (`<unistd.h>`, `<pthread.h>`), stops with `unsupported.header`; a call to a C17 standard library function outside the subset stops with `unsupported.function` ([errors](errors.md)), whether or not its header was included: the engine knows every C17 library name, so this comes before the undeclared-function error.
+- **Outside the subset**, before the run: a C17 standard header the subset does not have yet, or any other system header (`<unistd.h>`, `<pthread.h>`), stops with `unsupported.header`; a call to a C17 standard library function outside the subset stops with `unsupported.function` ([errors](errors.md)), whether or not its header was included: the engine knows every C17 library name, so this comes before the undeclared-function error. A function the program defines is its own, whatever its name. One it only declares is the library's: a subset function declared with its type works without its header, and any other C17 library function stops with `unsupported.function` at its first call.
 - **Files** (planned): `fopen` and the other file functions over an in-browser file system. Until then `stdout` is the only output stream and `stdin` the only input stream, read by `scanf`, `getchar` and `fgets`.
 
 ## printf
 
+- **Conversions in 0.1**: only `%d` and `%s`, with no flags, width, precision or length modifier. Any other valid C17 conversion, `%%` included, and any of those on `%d` or `%s`, stops with `unsupported.conversion`.
 - **Conversions**: from 0.2, every C17 conversion except `%n` and the `L` modifier (no `long double`): `d`, `i`, `u`, `o`, `x`, `X`, `c`, `s`, `p`, `f`, `F`, `e`, `E`, `g`, `G`, `a`, `A` and `%%`, with the flags `-`, `+`, space, `#` and `0`, width and precision (`*` included), and the length modifiers `hh`, `h`, `l`, `ll`, `j`, `z` and `t`.
 - **Same bytes as glibc**: floating-point conversions print the exact decimal value of the binary number, rounded half to even, as glibc does. JavaScript's `toFixed` and `toPrecision` round ties up, so they are not used. `%a` prints the normalized form (`0x1.8p+1`). Infinity and NaN print as `inf` and `nan` (with a sign when negative, `-nan` included), uppercase for `F`, `E`, `G` and `A`. `%p` prints `0x` and lowercase hex, and `(nil)` for a null pointer.
-- **Width and precision** are checked against the output limit before the conversion is built: a conversion that would take the output past it stops with `limit.output` at once, so `printf("%999999999d", 1)` never builds its text ([engine](engine.md#execution-model)).
-- **Format checks** (during the run, when the call executes): an argument whose type does not match its conversion (`printf("%d", 2.5)`) stops with `ub.format_mismatch`; fewer arguments than conversions with `ub.format_missing_argument`; a malformed conversion (`%y`) with `ub.format_invalid`. A valid C17 conversion outside the subset (`%n`, `%Lf`) is not undefined behavior: it stops with `unsupported.conversion`. Extra arguments are evaluated and ignored, as C17 allows.
+- **Width and precision** are checked against the output limit before the conversion is built: a conversion that would take the output past it writes only the bytes that fit and stops with `limit.output`, so `printf("%999999999d", 1)` never builds its text ([engine](engine.md#execution-model)).
+- **Format checks** (from 0.1, during the run, when the call executes): an argument whose type does not match its conversion (`printf("%d", "hi")`) stops with `ub.format_mismatch`; fewer arguments than conversions with `ub.format_missing_argument`; a malformed conversion (`%y`) with `ub.format_invalid`. A valid C17 conversion outside the subset (`%n`, `%Lf`) is not undefined behavior: it stops with `unsupported.conversion`. Extra arguments are evaluated and ignored, as C17 allows.
+  - **Malformed** is what C17 leaves undefined (7.21.6.1): an unknown conversion character, `%` at the end of the format, `%%` with anything between its two `%`, and `#`, `0`, a precision or a length modifier on a conversion that does not take it (`%#d`, `%0s`, `%.3c`, `%hs`, `%Ld`), or `%n` with flags, width or precision.
+  - **Order**: `printf` writes its format from left to right and checks each conversion when it reaches it, so the text before a stopping conversion is written. A conversion is checked for being malformed, then for being outside the subset, then for its argument.
+  - **Args and ranges**: `conversion` is the conversion as written, from `%` to its conversion character (`%y`, `%Lf`), or to the end of the format. A malformed or unsupported conversion is marked at the format, a missing argument at the call, and a mismatched argument at that argument; its `type` is the argument's type as C17 gives it (`int`, and `char *` for a string literal).
+
+## Output
+
+- **One byte is one write**: `printf`, `putchar` and `puts` write their output byte by byte, and each byte counts toward the output limit, so a run stopped by `limit.output` has written exactly the limit ([engine](engine.md#execution-model)). A null byte in a string ends it, as in C (`printf("a\0b")` writes `a`).
+- **Steps**: `printf` charges one step per byte of its format it reads and per byte a conversion writes, `puts` one per byte of its string and one for the newline, and `putchar` one for its byte, on top of the call's step.
+- **Return values** are glibc's: `printf` returns the bytes it wrote, `putchar` the byte it wrote (its argument converted to `unsigned char`), and `puts` the length of its string plus one.
 
 ## Input
 

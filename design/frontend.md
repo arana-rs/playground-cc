@@ -9,8 +9,8 @@ The base of the web app: technologies, the single page, diagnostics, preferences
 | Area | Technology | Notes |
 |---|---|---|
 | Base | Vite + React + TypeScript | The `web/` package of the pnpm workspace ([architecture](architecture.md#repository-layout)). The build is static files only: no server-side rendering and no server code |
-| Editor | CodeMirror 6 with `@codemirror/lang-cpp` | Shows diagnostics as lint markers ([diagnostics](#diagnostics)) |
-| UI | Tailwind v4 + shadcn/ui + lucide | shadcn/ui components are copied into the repo; dark and light themes through CSS variables |
+| Editor | CodeMirror 6 with `@codemirror/lang-cpp` | Shows diagnostics as lint markers with `@codemirror/lint` ([diagnostics](#diagnostics)) |
+| UI | Tailwind v4 + shadcn/ui + lucide | shadcn/ui components are copied into the repo; dark and light themes through CSS variables, with the Tokyo Night palettes (Night for dark, Day for light) for the page, the editor's highlighting and the console. Light colors that fall below a 4.5:1 contrast for text are darkened |
 | i18n | Paraglide JS (`es`, `en`) | Typed message functions, one per diagnostic code |
 | State | React state | No state library until shared UI state outgrows React state |
 | C engine | `engine/` package in a Web Worker | [architecture](architecture.md#components) |
@@ -45,6 +45,7 @@ The base of the web app: technologies, the single page, diagnostics, preferences
 ## i18n
 
 - Every UI string comes from the message catalogs; none is hardcoded.
+- The catalogs are `web/messages/es.json` and `web/messages/en.json`, compiled by Paraglide at build time. Its message-format plugin is a pinned development dependency loaded from `node_modules`, never fetched from a CDN during the build.
 - Each diagnostic code has a message function whose parameters are the code's args ([errors](errors.md#format)); a code without a message shows a generic message with the code.
 - Numbers are formatted with the user's locale, and plurals use Paraglide variants over `Intl.PluralRules`, never concatenated text.
 - Program output is never translated: it is shown as the program wrote it.
@@ -53,14 +54,14 @@ The base of the web app: technologies, the single page, diagnostics, preferences
 
 | Keys | Action |
 |---|---|
-| Ctrl+Enter (⌘+Enter on macOS) | Run, or Stop while a run is active (the Run button is the Stop button, [worker protocol](worker-protocol.md#rules)). Works anywhere on the page while Run or Stop is enabled (not during a debug session or with the memory view open), and replaces CodeMirror's own binding for those keys |
+| Ctrl+Enter (⌘+Enter on macOS) | Run, or Stop once the Run button has turned into Stop ([worker protocol](worker-protocol.md#rules)). Works anywhere on the page while Run or Stop is enabled (not during the first second of a plain run, a debug session, or with the memory view open), and replaces CodeMirror's own binding for those keys. A held key's repeats are ignored, so holding it never turns a Run into a Stop. The Run button names the shortcut in `aria-keyshortcuts` and its tooltip |
 | Ctrl+C, in the input field during a debug session | Pause the running program, as in gdb ([debugger](debugger.md#session)). Only with no text selected; with a selection it copies |
 | Ctrl+D, in the input field | End of input, the same as the console's button ([libc](libc.md#input)). Ctrl on macOS too, as in a terminal; it always prevents the browser's default (bookmarking, or deleting forward on macOS) |
 
 ## Accessibility
 
 - Every action is reachable from the keyboard. In the editor, Tab indents; Escape and then Tab moves the focus out, as CodeMirror does.
-- A polite live region announces when a run starts, waits for input and ends, and each diagnostic's message, so a screen reader hears what the console shows.
+- A polite live region announces when a run starts, waits for input and ends (with the console's end line), and each diagnostic's message, so a screen reader hears what the console shows. It is the page's only announcement of a run: the run status in the bar is not a live region, so nothing is heard twice.
 - With `prefers-reduced-motion`, there are no transitions or animations.
 
 ## Browser support

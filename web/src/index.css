@@ -1,0 +1,150 @@
+@import "tailwindcss";
+@import "./tokyonight/tokyonight.css";
+
+/* Dark mode follows the `dark` class on the root, which preferences.ts sets from the theme. */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/*
+ * The shadcn/ui theme variables, plus the editor's and the console's own, from the Tokyo Night
+ * palettes (tokyonight/): Day for light, Night for dark. The colors written out are ours: white,
+ * and light colors darkened to reach a 4.5:1 contrast for text.
+ */
+:root {
+  --radius: 0.625rem;
+  --background: var(--tn-day-bg);
+  --foreground: var(--tn-day-fg);
+  --muted: var(--tn-day-bg-dark);
+  --muted-foreground: #4f5e9e;
+  --primary: #2e6fd9;
+  --primary-foreground: #ffffff;
+  --secondary: var(--tn-day-bg-highlight);
+  --secondary-foreground: var(--tn-day-fg);
+  --accent: var(--tn-day-bg-highlight);
+  --accent-foreground: var(--tn-day-fg);
+  --destructive: #b33a3a;
+  --destructive-foreground: #ffffff;
+  --border: var(--tn-day-bg-highlight);
+  --input: var(--tn-day-bg-highlight);
+  --ring: var(--tn-day-blue);
+  --popover: var(--tn-day-bg-dark);
+  --popover-foreground: var(--tn-day-fg);
+  --console: #ebecf0;
+  --line-number: var(--tn-day-dark5);
+  --line-number-active: var(--tn-day-fg);
+  --active-line: #d5d8e5;
+  --selection: var(--tn-day-bg-visual);
+  --code-cursor: var(--tn-day-fg);
+  --special: #b80d42;
+  --syntax-keyword: var(--tn-day-magenta);
+  --syntax-type: var(--tn-day-blue1);
+  --syntax-function: var(--tn-day-blue);
+  --syntax-string: var(--tn-day-green);
+  --syntax-number: var(--tn-day-orange);
+  --syntax-comment: var(--tn-day-comment);
+  --syntax-preprocessor: var(--tn-day-cyan);
+  --syntax-operator: var(--tn-day-blue5);
+}
+
+.dark {
+  --background: var(--tn-night-bg);
+  --foreground: var(--tn-night-fg);
+  --muted: var(--tn-night-bg-dark);
+  --muted-foreground: var(--tn-night-fg-dark);
+  --primary: var(--tn-night-blue);
+  --primary-foreground: var(--tn-night-bg);
+  --secondary: var(--tn-night-bg-highlight);
+  --secondary-foreground: var(--tn-night-fg);
+  --accent: var(--tn-night-bg-highlight);
+  --accent-foreground: var(--tn-night-fg);
+  --destructive: var(--tn-night-red);
+  --destructive-foreground: var(--tn-night-bg);
+  --border: var(--tn-night-bg-highlight);
+  --input: var(--tn-night-bg-highlight);
+  --ring: var(--tn-night-blue);
+  --popover: var(--tn-night-bg-dark);
+  --popover-foreground: var(--tn-night-fg);
+  --console: var(--tn-night-bg-dark);
+  --line-number: var(--tn-night-fg-gutter);
+  --line-number-active: var(--tn-night-dark5);
+  --active-line: var(--tn-night-bg-highlight);
+  --selection: var(--tn-night-bg-visual);
+  --code-cursor: var(--tn-night-fg);
+  --special: var(--tn-night-red);
+  --syntax-keyword: var(--tn-night-magenta);
+  --syntax-type: var(--tn-night-blue1);
+  --syntax-function: var(--tn-night-blue);
+  --syntax-string: var(--tn-night-green);
+  --syntax-number: var(--tn-night-orange);
+  --syntax-comment: var(--tn-night-comment);
+  --syntax-preprocessor: var(--tn-night-cyan);
+  --syntax-operator: var(--tn-night-blue5);
+}
+
+@theme inline {
+  --radius-md: calc(var(--radius) - 2px);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-console: var(--console);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground;
+  }
+}
+
+/* A control or invisible character's mark in the console, styled apart from program text. */
+.special-char {
+  color: var(--special);
+}
+
+/* The mark after output that does not end in a newline: not program text, never copied. */
+.eol-mark {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: -0.2em;
+  height: 1.2em;
+  margin-left: 0.25em;
+  padding: 0 0.2em;
+  border: 1px solid var(--muted-foreground);
+  border-radius: 0.25em;
+  color: var(--muted-foreground);
+  user-select: none;
+}
+
+/* The line that says how the run ended, set apart from the output above it. */
+.end-line {
+  margin-top: 0.5rem;
+}
+
+/* No transitions or animations for those who ask for less motion (design/frontend.md#accessibility). */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    /* biome-ignore lint/complexity/noImportantStyles: it must win over every animation, CodeMirror's injected cursor blink included. */
+    animation: none !important;
+    /* biome-ignore lint/complexity/noImportantStyles: it must win over every animation, CodeMirror's injected cursor blink included. */
+    transition: none !important;
+    /* biome-ignore lint/complexity/noImportantStyles: it must win over every animation, CodeMirror's injected cursor blink included. */
+    scroll-behavior: auto !important;
+  }
+}

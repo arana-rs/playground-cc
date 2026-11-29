@@ -1,0 +1,42 @@
+{
+  "limits": {
+    "steps": 1000
+  },
+  "output": "",
+  "diagnostic": {
+    "code": "limit.steps",
+    "args": {
+      "limit": 1000
+    },
+    "range": {
+      "file": "main.c",
+      "start": {
+        "line": 4,
+        "column": 9
+      },
+      "end": {
+        "line": 4,
+        "column": 10
+      }
+    },
+    "stack": {
+      "frames": [
+        {
+          "function": "main",
+          "range": {
+            "file": "main.c",
+            "start": {
+              "line": 4,
+              "column": 9
+            },
+            "end": {
+              "line": 4,
+              "column": 10
+            }
+          }
+        }
+      ],
+      "total": 1
+    }
+  }
+}
