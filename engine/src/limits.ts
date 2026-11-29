@@ -20,7 +20,7 @@ export interface Limits {
 }
 
 export const LIMITS: Readonly<Limits> = {
-  steps: 100_000_000, // provisional
+  steps: 50_000_000, // provisional
   source: 256 * 1024, // provisional
   text: 200, // chosen
   nesting: 256, // provisional

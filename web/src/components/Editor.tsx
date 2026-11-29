@@ -23,7 +23,7 @@ import {
 import { tags } from '@lezer/highlight';
 import type { Position, Range } from 'engine';
 import { type Ref, useEffect, useImperativeHandle, useRef } from 'react';
-import { codePoint, markOf, pieces } from '../visible';
+import { codePoint, markOf, marksOf, pieces } from '../visible';
 
 /**
  * Invisible characters drawn as marks, besides CodeMirror's own (C0 and C1 controls among them):
@@ -61,7 +61,7 @@ function renderMessage(message: string): Node {
     } else {
       const mark = document.createElement('span');
       mark.className = 'special-char';
-      mark.textContent = markOf(piece.code);
+      mark.textContent = marksOf(piece.codes);
       fragment.append(mark);
     }
   }

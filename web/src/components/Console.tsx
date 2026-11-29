@@ -7,11 +7,19 @@ import { formatNumber, messageOf, rangeText } from '../diagnostics';
 import { m } from '../paraglide/messages';
 import { runKeysText } from '../shortcut';
 import type { RunStatus } from '../useRun';
-import { codePoint, markOf, pieces } from '../visible';
+import { codePoint, marksOf, pieces } from '../visible';
 import { Button } from './ui/button';
 
 /** How long the copy button shows that it copied. */
 const COPIED_MS = 1500;
+
+/** A lone control character's code point, which its symbol does not show; none for a run. */
+function titleOf(codes: readonly number[]): string | undefined {
+  const [code] = codes;
+  return codes.length === 1 && code !== undefined && (code < 0x20 || code === 0x7f)
+    ? codePoint(code)
+    : undefined;
+}
 
 /** Text with its special characters as marks, styled apart so they never pass for program text. */
 const Visible = memo(function Visible({ text }: { text: string }) {
@@ -23,9 +31,9 @@ const Visible = memo(function Visible({ text }: { text: string }) {
         // biome-ignore lint/suspicious/noArrayIndexKey: the pieces of a text never move.
         key={i}
         className="special-char"
-        title={piece.code < 0x20 || piece.code === 0x7f ? codePoint(piece.code) : undefined}
+        title={titleOf(piece.codes)}
       >
-        {markOf(piece.code)}
+        {marksOf(piece.codes)}
       </span>
     ),
   );

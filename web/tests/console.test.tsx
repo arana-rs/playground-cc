@@ -36,8 +36,11 @@ describe('console output', () => {
   it('shows control and invisible characters as marks, and keeps tabs and newlines', () => {
     const { runner, output } = started();
     act(() => runner.last.output(`a\tb\r${ch(0x1b)}[0m${ch(0x7f)}${ch(0x202e)}z\n`));
-    expect(output().textContent).toBe(`a\tb${ch(0x240d)}${ch(0x241b)}[0m${ch(0x2421)}U+202Ez\n`);
-    expect(output().querySelectorAll('.special-char')).toHaveLength(4);
+    expect(output().textContent).toBe('a\tb\\r\\x1b[0m\\x7f U+202Ez\n');
+    // A run of marks is one element, however long.
+    expect(output().querySelectorAll('.special-char')).toHaveLength(2);
+    act(() => runner.last.output(ch(1).repeat(10_000)));
+    expect(output().querySelectorAll('.special-char').length).toBeLessThan(10);
   });
 
   it('marks output that does not end in a newline once the run ends', () => {
@@ -150,11 +153,11 @@ describe('end of a run', () => {
     act(() =>
       runner.last.ended({
         reason: 'diagnostic',
-        diagnostic: { code: 'limit.steps', args: { limit: 100000000 }, range: at(4, 2) },
+        diagnostic: { code: 'limit.steps', args: { limit: 50000000 }, range: at(4, 2) },
       }),
     );
     expect(screen.getByRole('region', { name: 'Consola' }).textContent).toBe(
-      'El programa agotó sus 100.000.000 pasos. línea 4, columna 2',
+      'El programa agotó sus 50.000.000 pasos. línea 4, columna 2',
     );
   });
 });
