@@ -16,12 +16,27 @@ const corpus = ['oracle', 'engine'].flatMap((folder) => {
 
 /** Pieces a mutation inserts: tokens, edge cases of the lexer, and text in other scripts. */
 const PIECES = [
-  ...'int void return if else while do for switch case default break continue goto char static const short long unsigned signed float double _Bool sizeof _Alignof _Static_assert'.split(
+  ...'int void return if else while do for switch case default break continue goto char static const short long unsigned signed float double _Bool sizeof _Alignof _Static_assert struct union enum typedef'.split(
     ' ',
   ),
   ...'( ) { } [ ] ; , = == + ++ - -- * / % < <= > >= ! && || ? : ... -> . & | ^ ~ << >> &= |= ^= <<= >>= # ##'.split(
     ' ',
   ),
+  'struct S { int x; int y; };',
+  'union U { int a; double b; };',
+  'enum E { NEG = -1, POS };',
+  'typedef struct Node Node;',
+  'offsetof(struct S, y)',
+  'malloc(8)',
+  'calloc(2, 4)',
+  'realloc(p, 16)',
+  'free(p)',
+  'p->next',
+  's.x',
+  '{ .x = 1, [2] = 5 }',
+  '(struct S){ .x = 1 }',
+  'int bit : 3;',
+  'int fam[];',
   '#include <stdio.h>\n',
   '#include <stdlib.h>\n',
   '#include <stdint.h>\n',

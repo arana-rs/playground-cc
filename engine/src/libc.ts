@@ -7,12 +7,15 @@ import type { InputStream } from './input';
 import { type Memory, NULL_POINTER, type PointerValue, type RuntimeValue } from './memory';
 import type { Steps } from './steps';
 import {
+  type EnumType,
   formatType,
   type IntegerBaseType,
+  integerBase,
   isCharType,
   isConstType,
   isSigned,
   isVoid,
+  maxOf,
   type ScalarType,
   type Type,
   unqualify,
@@ -115,6 +118,66 @@ function checkSameBlockOverlap(
   if (aPtr.offset < bPtr.offset + bLen && bPtr.offset < aPtr.offset + aLen) {
     fail('ub.overlapping_copy', range, { function: fnName });
   }
+}
+
+/** `malloc`: allocates `size` uninitialized bytes on the heap, or returns `NULL`. */
+export function* malloc(call: LibraryCall): Task {
+  const size = BigInt.asUintN(64, call.args[0]?.value as bigint);
+  yield* step(call);
+  const block = call.memory.allocHeap(size, false, call.range);
+  return block === null ? NULL_POINTER : call.memory.pointerTo(block);
+}
+
+/** `calloc`: allocates zero-initialized memory for `count * size` bytes, or returns `NULL`. */
+export function* calloc(call: LibraryCall): Task {
+  const count = BigInt.asUintN(64, call.args[0]?.value as bigint);
+  const size = BigInt.asUintN(64, call.args[1]?.value as bigint);
+  yield* step(call);
+  const total = count * size;
+  if (total > maxOf('unsigned long')) return NULL_POINTER;
+  const block = call.memory.allocHeap(total, true, call.range);
+  if (block === null) return NULL_POINTER;
+  for (let i = 1; i < block.size; i++) yield* step(call);
+  return call.memory.pointerTo(block);
+}
+
+/**
+ * `realloc`: resizes a heap block (always moving it to a fresh block and freeing the old one),
+ * behaves as `malloc` for `NULL`, and frees and returns `NULL` when the new size is 0.
+ */
+export function* realloc(call: LibraryCall): Task {
+  const ptr = call.args[0]?.value as PointerValue;
+  const newSize = BigInt.asUintN(64, call.args[1]?.value as bigint);
+  const rPtr = call.ranges[0] ?? call.range;
+  yield* step(call);
+  const old = call.memory.checkHeapFree(ptr, rPtr);
+  if (old === null) {
+    const block = call.memory.allocHeap(newSize, false, call.range);
+    return block === null ? NULL_POINTER : call.memory.pointerTo(block);
+  }
+  if (newSize === 0n) {
+    call.memory.freeBlock(old);
+    return NULL_POINTER;
+  }
+  const next = call.memory.allocHeap(newSize, false, call.range, old);
+  if (next === null) return NULL_POINTER;
+  const copyLen = Math.min(old.size, next.size);
+  for (let i = 0; i < copyLen; i++) {
+    yield* step(call);
+    next.writeRaw(i, old.readRaw(i));
+  }
+  call.memory.freeBlock(old);
+  return call.memory.pointerTo(next);
+}
+
+/** `free`: releases a live heap block (`free(NULL)` does nothing). */
+export function* free(call: LibraryCall): Task {
+  const ptr = call.args[0]?.value as PointerValue;
+  const rPtr = call.ranges[0] ?? call.range;
+  yield* step(call);
+  const block = call.memory.checkHeapFree(ptr, rPtr);
+  if (block !== null) call.memory.freeBlock(block);
+  return undefined;
 }
 
 /** `putchar`: writes its argument converted to `unsigned char`, and returns that value. */
@@ -826,7 +889,10 @@ function isUnsupportedConversion(parsed: ParsedConversion): boolean {
 }
 
 function matchesInt(type: Type): boolean {
-  return type.kind === 'scalar' && (type.base === 'int' || type.base === 'unsigned int');
+  return (
+    type.kind === 'enum' ||
+    (type.kind === 'scalar' && (type.base === 'int' || type.base === 'unsigned int'))
+  );
 }
 
 function matchesLong(type: Type): boolean {
@@ -1480,7 +1546,8 @@ export function* scanf(call: LibraryCall): Task {
     const res = yield* scanIntegerField(call, parsed.specifier, parsed.width);
     if (res.kind === 'fail') return assigned;
     if (target !== undefined) {
-      const scalarTarget = target.targetType as ScalarType & { base: IntegerBaseType };
+      const scalarTarget = target.targetType as (ScalarType & { base: IntegerBaseType }) | EnumType;
+      const targetBase = integerBase(scalarTarget);
       const bits =
         parsed.length === 'hh'
           ? 8
@@ -1489,7 +1556,7 @@ export function* scanf(call: LibraryCall): Task {
             : parsed.length === undefined
               ? 32
               : 64;
-      const converted = isSigned(scalarTarget.base)
+      const converted = isSigned(targetBase)
         ? BigInt.asIntN(bits, res.value)
         : BigInt.asUintN(bits, res.value);
       call.memory.writeScalar(target.ptr, scalarTarget, converted, target.range);

@@ -40,9 +40,36 @@ describe('WorkerLoop', () => {
     ]);
   });
 
-  it('runs the starter program cleanly through the engine', () => {
-    const { queue, messages, run, loop } = setup();
+  it('runs the starter program cleanly through the engine with no leaks', () => {
+    const { queue, messages, run } = setup();
     run(1, STARTER_PROGRAM);
+    queue.run();
+    expect(text(messages)).toBe('10 -> 20 -> 30 -> 40\n');
+    expect(messages.at(-1)).toEqual({ type: 'ended', runId: 1, reason: 'exit', status: 0 });
+  });
+
+  it('forwards interactive stdin prompts and heap leaks through the worker loop', () => {
+    const { queue, messages, run, loop } = setup();
+    run(
+      1,
+      `#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+int main(void) {
+  char name[16];
+  printf("Your name: ");
+  fgets(name, 16, stdin);
+  char *nl = strchr(name, '\\n');
+  if (nl != NULL) *nl = '\\0';
+  printf("Hi %s!\\nNum: ", name);
+  int x = 0;
+  scanf("%d", &x);
+  int *p = malloc((size_t)x);
+  (void)p;
+  return 0;
+}
+`,
+    );
     queue.run();
     expect(messages).toEqual([
       { type: 'output', runId: 1, text: 'Your name: ' },
@@ -51,13 +78,19 @@ describe('WorkerLoop', () => {
     loop.handle({ type: 'input', runId: 1, text: 'Ada' });
     queue.run();
     expect(messages.slice(2)).toEqual([
-      { type: 'output', runId: 1, text: 'Hello, Ada!\nTwo integers: ' },
+      { type: 'output', runId: 1, text: 'Hi Ada!\nNum: ' },
       { type: 'waiting_input', runId: 1, received: 1 },
     ]);
-    loop.handle({ type: 'input', runId: 1, text: '20 22' });
+    loop.handle({ type: 'input', runId: 1, text: '12' });
     queue.run();
-    expect(text(messages)).toBe('Your name: Hello, Ada!\nTwo integers: 20 + 22 = 42\n');
-    expect(messages.at(-1)).toEqual({ type: 'ended', runId: 1, reason: 'exit', status: 0 });
+    expect(text(messages)).toBe('Your name: Hi Ada!\nNum: ');
+    expect(messages.at(-1)).toMatchObject({
+      type: 'ended',
+      runId: 1,
+      reason: 'exit',
+      status: 0,
+      leaks: { totalBlocks: 1, totalBytes: 12 },
+    });
   });
 
   it('sends output once per slice, and yields between slices', () => {

@@ -1,10 +1,31 @@
 // Block-based memory model with lazy 4 KiB pages, per-byte initialization and pointer
-// provenance, deterministic x86-64-like addresses, and memory UB detection
+// provenance, deterministic x86-64-like addresses, heap allocations, and memory UB detection
 // (design/memory.md).
 import { type Diagnostic, DiagnosticError, type Range } from './diagnostic';
-import { bitsOf, isSigned, POINTER_SIZE, type ScalarValue, sizeOf, type Type } from './types';
+import { LIMITS } from './limits';
+import {
+  bitsOf,
+  integerBase,
+  isEnum,
+  isSigned,
+  POINTER_SIZE,
+  type ScalarValue,
+  sizeOf,
+  type Type,
+} from './types';
 
 export type BlockKind = 'local' | 'global' | 'string' | 'heap';
+
+export interface LeakEntry {
+  readonly size: number;
+  readonly range: Range;
+}
+
+export interface LeakReport {
+  readonly entries: LeakEntry[];
+  readonly totalBlocks: number;
+  readonly totalBytes: number;
+}
 
 export interface PointerValue {
   readonly kind: 'pointer';
@@ -37,11 +58,18 @@ export interface ProvenanceByteValue {
   readonly provenance: ByteProvenance;
 }
 
+/** A byte-for-byte copy of a `struct` or `union` value on the operand stack. */
+export interface AggregateValue {
+  readonly kind: 'aggregate';
+  readonly cells: readonly RawCell[];
+}
+
 export type RuntimeValue =
   | ScalarValue
   | PointerValue
   | UnwrittenByteValue
   | ProvenanceByteValue
+  | AggregateValue
   | undefined;
 
 export interface RawCell {
@@ -70,9 +98,78 @@ export function isProvenanceByteValue(value: RuntimeValue): value is ProvenanceB
   return typeof value === 'object' && value !== null && value.kind === 'uchar';
 }
 
+export function isAggregateValue(value: RuntimeValue): value is AggregateValue {
+  return typeof value === 'object' && value !== null && value.kind === 'aggregate';
+}
+
 const PAGE_SIZE = 4096;
 const STATIC_BASE = 0x400000n;
+const HEAP_BASE = 0x10000000n;
+const HEAP_LIMIT_ADDR = 0x700000000000n;
 const STACK_TOP = 0x7ffffff00000n;
+const sharedView = new DataView(new ArrayBuffer(8));
+
+/** Decodes a scalar/pointer/enum runtime value from initialized byte cells (used by both memory and rvalue member extraction). */
+export function decodeScalar(
+  cells: readonly RawCell[],
+  type: Type,
+  range: Range,
+  blockName?: string,
+): RuntimeValue {
+  if (type.kind === 'scalar' && type.base === 'unsigned char') {
+    const cell = cells[0] as RawCell;
+    if (!cell.init) {
+      return {
+        kind: 'unwritten',
+        ...(blockName !== undefined && { name: blockName }),
+      };
+    }
+    if (cell.provenance !== undefined) {
+      return {
+        kind: 'uchar',
+        value: BigInt(cell.byte),
+        provenance: cell.provenance,
+      };
+    }
+    return BigInt(cell.byte);
+  }
+
+  for (const cell of cells) {
+    if (!cell.init) {
+      fail('ub.uninitialized_read', range, blockName !== undefined ? { name: blockName } : {});
+    }
+  }
+
+  if (type.kind === 'pointer') return reconstructPointer(cells);
+  if (type.kind !== 'scalar' && !isEnum(type)) throw new Error('expected scalar type');
+
+  const base = integerBaseOrFloatBase(type);
+  if (base === 'void') throw new Error('expected non-void scalar type');
+  if (base === 'float') {
+    for (let i = 0; i < 4; i++) sharedView.setUint8(i, cells[i]?.byte as number);
+    return sharedView.getFloat32(0, true);
+  }
+  if (base === 'double') {
+    for (let i = 0; i < 8; i++) sharedView.setUint8(i, cells[i]?.byte as number);
+    return sharedView.getFloat64(0, true);
+  }
+
+  let raw = 0n;
+  for (let i = cells.length - 1; i >= 0; i--) {
+    raw = (raw << 8n) | BigInt(cells[i]?.byte as number);
+  }
+  if (base === '_Bool') return raw !== 0n ? 1n : 0n;
+  const bits = bitsOf(base);
+  return isSigned(base) ? BigInt.asIntN(bits, raw) : BigInt.asUintN(bits, raw);
+}
+
+function integerBaseOrFloatBase(
+  type: Type,
+): ReturnType<typeof integerBase> | 'float' | 'double' | 'void' {
+  if (type.kind === 'enum') return integerBase(type);
+  if (type.kind === 'scalar') return type.base;
+  throw new Error('expected arithmetic type');
+}
 
 interface Page {
   readonly bytes: Uint8Array;
@@ -195,11 +292,88 @@ export interface StackAllocSpec {
 }
 
 export class Memory {
+  readonly #heapLimit: number;
+  readonly #heapOverhead: number;
   #nextId = 1;
   #staticCursor = STATIC_BASE;
+  #heapCursor = HEAP_BASE;
+  #heapUsed = 0n;
+  readonly #liveHeap = new Map<number, Block>();
   #stackCursor = STACK_TOP;
   #stdinBlock: Block | undefined;
   readonly #view = new DataView(new ArrayBuffer(8));
+
+  constructor(heapLimit = LIMITS.heap, heapOverhead = LIMITS.heapOverhead) {
+    this.#heapLimit = heapLimit;
+    this.#heapOverhead = heapOverhead;
+  }
+
+  /** Allocates an uninitialized or zeroed heap block, or returns `null` when the heap limit is exceeded. */
+  allocHeap(
+    sizeBig: bigint,
+    defaultInit: boolean,
+    createdAt: Range,
+    replacing?: Block,
+  ): Block | null {
+    if (sizeBig < 0n || sizeBig > BigInt(Number.MAX_SAFE_INTEGER)) return null;
+    const needed = sizeBig + BigInt(this.#heapOverhead);
+    const freed =
+      replacing !== undefined ? BigInt(replacing.size) + BigInt(this.#heapOverhead) : 0n;
+    if (this.#heapUsed - freed + needed > BigInt(this.#heapLimit)) return null;
+
+    const size = Number(sizeBig);
+    const address = alignUp(this.#heapCursor, 16);
+    const nextCursor = address + BigInt(Math.max(size, 1)) + 16n;
+    if (nextCursor > HEAP_LIMIT_ADDR) return null;
+    this.#heapCursor = nextCursor;
+
+    const block = new Block({
+      id: this.#nextId++,
+      address,
+      size,
+      kind: 'heap',
+      readOnly: false,
+      defaultInit,
+      createdAt,
+    });
+    this.#liveHeap.set(block.id, block);
+    this.#heapUsed += needed;
+    return block;
+  }
+
+  /**
+   * Validates a pointer passed to `free` or `realloc`. Returns `null` for `NULL`, the live heap
+   * block for a valid start-of-block pointer, or stops with `ub.double_free` / `ub.invalid_free`.
+   */
+  checkHeapFree(ptr: PointerValue, range: Range): Block | null {
+    if (ptr.invalid) fail('ub.invalid_free', range);
+    if (ptr.block === null) return null;
+    if (ptr.block.kind !== 'heap' || ptr.offset !== 0n) fail('ub.invalid_free', range);
+    if (!ptr.block.alive) fail('ub.double_free', range);
+    return ptr.block;
+  }
+
+  /** Frees a live heap block and releases its heap budget, without ever reusing its address. */
+  freeBlock(block: Block): void {
+    block.kill();
+    if (this.#liveHeap.delete(block.id)) {
+      this.#heapUsed -= BigInt(block.size) + BigInt(this.#heapOverhead);
+    }
+  }
+
+  /** Builds a leak report of all live heap blocks in allocation order, or `undefined` if none leak. */
+  collectLeaks(maxEntries: number): LeakReport | undefined {
+    if (this.#liveHeap.size === 0) return undefined;
+    const entries: LeakEntry[] = [];
+    let totalBytes = 0;
+    for (const block of this.#liveHeap.values()) {
+      totalBytes += block.size;
+      if (entries.length < maxEntries) {
+        entries.push({ size: block.size, range: block.createdAt as Range });
+      }
+    }
+    return { entries, totalBlocks: this.#liveHeap.size, totalBytes };
+  }
 
   /** Sentinel block representing `stdin`, placed below `STATIC_BASE` so static addresses do not shift. */
   get stdinBlock(): Block {
@@ -330,11 +504,28 @@ export class Memory {
     return { kind: 'pointer', block, offset, address: block.address + offset };
   }
 
+  /** Allocates an ephemeral read-only local block holding raw cells (for temporary rvalue array decay). */
+  allocTemp(cells: readonly RawCell[]): Block {
+    const address = alignUp(this.#heapCursor, 16);
+    this.#heapCursor = address + BigInt(Math.max(cells.length, 1)) + 16n;
+    const block = new Block({
+      id: this.#nextId++,
+      address,
+      size: cells.length,
+      kind: 'local',
+      readOnly: true,
+      defaultInit: false,
+    });
+    for (let i = 0; i < cells.length; i++) block.writeRaw(i, cells[i] as RawCell);
+    return block;
+  }
+
   /** Checks that `ptr` is valid, non-null, and refers to a live block. */
   checkUse(ptr: PointerValue, range: Range): Block {
     if (ptr.invalid) fail('ub.invalid_pointer', range);
     if (ptr.block === null) fail('ub.null_dereference', range);
     if (!ptr.block.alive) {
+      if (ptr.block.kind === 'heap') fail('ub.use_after_free', range);
       fail(
         'ub.dangling_pointer',
         range,
@@ -385,63 +576,46 @@ export class Memory {
     return block;
   }
 
-  /** Reads a scalar (arithmetic or pointer) value at `ptr`. */
+  /** Reads a scalar (arithmetic, enum, or pointer) value at `ptr`. */
   readScalar(ptr: PointerValue, type: Type, range: Range): RuntimeValue {
     const size = sizeOf(type);
     const block = this.checkAccess(ptr, size, false, range);
     const start = Number(ptr.offset);
-
-    if (type.kind === 'scalar' && type.base === 'unsigned char') {
-      const cell = block.readRaw(start);
-      if (!cell.init) {
-        return {
-          kind: 'unwritten',
-          ...(block.name !== undefined && { name: block.name }),
-        };
-      }
-      if (cell.provenance !== undefined) {
-        return {
-          kind: 'uchar',
-          value: BigInt(cell.byte),
-          provenance: cell.provenance,
-        };
-      }
-      return BigInt(cell.byte);
-    }
-
-    const cells: RawCell[] = [];
-    for (let i = 0; i < size; i++) {
-      const cell = block.readRaw(start + i);
-      if (!cell.init) {
-        fail('ub.uninitialized_read', range, block.name !== undefined ? { name: block.name } : {});
-      }
-      cells.push(cell);
-    }
-
-    if (type.kind === 'pointer') {
-      return reconstructPointer(cells);
-    }
-    if (type.kind !== 'scalar' || type.base === 'void') throw new Error('expected scalar type');
-
-    if (type.base === 'float') {
-      for (let i = 0; i < 4; i++) this.#view.setUint8(i, cells[i]?.byte as number);
-      return this.#view.getFloat32(0, true);
-    }
-    if (type.base === 'double') {
-      for (let i = 0; i < 8; i++) this.#view.setUint8(i, cells[i]?.byte as number);
-      return this.#view.getFloat64(0, true);
-    }
-
-    let raw = 0n;
-    for (let i = size - 1; i >= 0; i--) {
-      raw = (raw << 8n) | BigInt(cells[i]?.byte as number);
-    }
-    if (type.base === '_Bool') return raw !== 0n ? 1n : 0n;
-    const bits = bitsOf(type.base);
-    return isSigned(type.base) ? BigInt.asIntN(bits, raw) : BigInt.asUintN(bits, raw);
+    const cells: RawCell[] = new Array(size);
+    for (let i = 0; i < size; i++) cells[i] = block.readRaw(start + i);
+    return decodeScalar(cells, type, range, block.name);
   }
 
-  /** Writes a scalar (arithmetic or pointer) value at `ptr`. */
+  /** Reads `size` raw byte cells (preserving unwritten state, provenance, and tags) for struct/union values. */
+  readAggregate(ptr: PointerValue, size: number, range: Range): AggregateValue {
+    const block = this.checkAccess(ptr, size, false, range);
+    const start = Number(ptr.offset);
+    const cells: RawCell[] = new Array(size);
+    for (let i = 0; i < size; i++) cells[i] = block.readRaw(start + i);
+    return { kind: 'aggregate', cells };
+  }
+
+  /** Writes a `struct` or `union` value at `ptr` cell by cell. */
+  writeAggregate(ptr: PointerValue, agg: AggregateValue, range: Range): void {
+    const size = agg.cells.length;
+    const block = this.checkAccess(ptr, size, true, range);
+    const start = Number(ptr.offset);
+    for (let i = 0; i < size; i++) block.writeRaw(start + i, agg.cells[i] as RawCell);
+  }
+
+  /** Initializes a `struct` or `union` directly inside `block`, bypassing `readOnly`. */
+  initAggregateValue(block: Block, offset: number, agg: AggregateValue): void {
+    for (let i = 0; i < agg.cells.length; i++) {
+      block.writeRaw(offset + i, agg.cells[i] as RawCell);
+    }
+  }
+
+  /** Writes zero-initialized bytes without type tags inside `block`, bypassing `readOnly`. */
+  zeroRange(block: Block, offset: number, size: number): void {
+    for (let i = 0; i < size; i++) block.writeRaw(offset + i, { init: true, byte: 0 });
+  }
+
+  /** Writes a scalar (arithmetic, enum, or pointer) value at `ptr`. */
   writeScalar(ptr: PointerValue, type: Type, value: RuntimeValue, range: Range): void {
     const size = sizeOf(type);
     const block = this.checkAccess(ptr, size, true, range);
@@ -503,9 +677,12 @@ export class Memory {
       }
       return;
     }
-    if (type.kind !== 'scalar' || type.base === 'void') throw new Error('expected scalar type');
+    if (type.kind !== 'scalar' && !isEnum(type)) throw new Error('expected scalar type');
 
-    if (type.base === 'float') {
+    const base = integerBaseOrFloatBase(type);
+    if (base === 'void') throw new Error('expected non-void scalar type');
+
+    if (base === 'float') {
       this.#view.setFloat32(0, value as number, true);
       for (let i = 0; i < 4; i++) {
         block.writeRaw(start + i, {
@@ -516,7 +693,7 @@ export class Memory {
       }
       return;
     }
-    if (type.base === 'double') {
+    if (base === 'double') {
       this.#view.setFloat64(0, value as number, true);
       for (let i = 0; i < 8; i++) {
         block.writeRaw(start + i, {
@@ -529,11 +706,11 @@ export class Memory {
     }
 
     const raw =
-      type.base === '_Bool'
+      base === '_Bool'
         ? (value as bigint) !== 0n
           ? 1n
           : 0n
-        : BigInt.asUintN(bitsOf(type.base), value as bigint);
+        : BigInt.asUintN(bitsOf(base), value as bigint);
     let temp = raw;
     for (let i = 0; i < size; i++) {
       block.writeRaw(start + i, {

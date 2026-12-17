@@ -1,6 +1,6 @@
-// The syntax tree of the C that 0.3 accepts (design/language.md#supported-by-phase).
+// The syntax tree of the C that 0.5 accepts (design/language.md#supported-by-phase).
 import type { Range } from './diagnostic';
-import type { ScalarValue, Type } from './types';
+import type { BaseType, ScalarValue, Type } from './types';
 
 export type BinaryOperator =
   | ','
@@ -44,6 +44,14 @@ export type Expression =
   | { kind: 'address'; operand: Expression; range: Range }
   | { kind: 'deref'; operand: Expression; range: Range }
   | { kind: 'subscript'; left: Expression; right: Expression; range: Range }
+  | {
+      kind: 'member';
+      object: Expression;
+      member: string;
+      arrow: boolean;
+      memberRange: Range;
+      range: Range;
+    }
   | { kind: 'unary'; operator: '+' | '-' | '!' | '~'; operand: Expression; range: Range }
   | { kind: 'increment'; operator: '++' | '--'; prefix: boolean; operand: Expression; range: Range }
   | { kind: 'binary'; operator: BinaryOperator; left: Expression; right: Expression; range: Range }
@@ -64,9 +72,20 @@ export type Expression =
   | { kind: 'cast'; type: TypeName; operand: Expression; range: Range }
   | { kind: 'sizeof'; operand: TypeName | Expression; range: Range }
   | { kind: 'alignof'; type: TypeName; range: Range }
+  | { kind: 'offsetof'; type: TypeName; designator: MemberDesignatorPart[]; range: Range }
   | { kind: 'call'; callee: Expression; args: Expression[]; range: Range };
 
-export type Initializer = Expression | { kind: 'list'; items: Initializer[]; range: Range };
+export type MemberDesignatorPart =
+  | { kind: 'field'; name: string; range: Range }
+  | { kind: 'index'; index: Expression; range: Range };
+
+export interface InitializerItem {
+  designators?: MemberDesignatorPart[];
+  value: Initializer;
+  range: Range;
+}
+
+export type Initializer = Expression | { kind: 'list'; items: InitializerItem[]; range: Range };
 
 /** Declarator modifiers ordered innermost-first (closest to the variable/inner type first). */
 export type DeclaratorPart =
@@ -74,9 +93,53 @@ export type DeclaratorPart =
   | { kind: 'array'; size?: Expression; range: Range }
   | { kind: 'function'; params: Parameters; range: Range };
 
+export interface StructDeclarator {
+  name: string;
+  nameRange: Range;
+  parts: DeclaratorPart[];
+  range: Range;
+}
+
+export interface StructMemberDecl {
+  kind: 'member_decl';
+  type: TypeName;
+  declarators: StructDeclarator[];
+  range: Range;
+}
+
+export type StructBodyItem = StructMemberDecl | StaticAssert;
+
+export interface Enumerator {
+  name: string;
+  nameRange: Range;
+  value?: Expression;
+  range: Range;
+}
+
+export type BaseSpecifier =
+  | { kind: 'scalar'; base: BaseType; const?: boolean; range: Range }
+  | { kind: 'typedef_ref'; name: string; const?: boolean; range: Range }
+  | {
+      kind: 'record';
+      recordKind: 'struct' | 'union';
+      tag?: string;
+      tagRange?: Range;
+      items?: StructBodyItem[];
+      const?: boolean;
+      range: Range;
+    }
+  | {
+      kind: 'enum';
+      tag?: string;
+      tagRange?: Range;
+      enumerators?: Enumerator[];
+      const?: boolean;
+      range: Range;
+    };
+
 export interface TypeName {
   kind: 'type_name';
-  base: Type;
+  specifier: BaseSpecifier;
   parts: DeclaratorPart[];
   range: Range;
 }
@@ -105,7 +168,7 @@ export interface Declarator {
 
 export interface Declaration {
   kind: 'declaration';
-  storage?: 'static';
+  storage?: 'static' | 'typedef';
   type: TypeName;
   declarators: Declarator[];
   range: Range;

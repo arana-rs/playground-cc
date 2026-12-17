@@ -1,0 +1,27 @@
+{
+  "limits": { "leakEntries": 2 },
+  "output": "",
+  "status": 0,
+  "leaks": {
+    "entries": [
+      {
+        "size": 10,
+        "range": {
+          "file": "main.c",
+          "start": { "line": 5, "column": 15 },
+          "end": { "line": 5, "column": 25 }
+        }
+      },
+      {
+        "size": 10,
+        "range": {
+          "file": "main.c",
+          "start": { "line": 5, "column": 15 },
+          "end": { "line": 5, "column": 25 }
+        }
+      }
+    ],
+    "totalBlocks": 4,
+    "totalBytes": 40
+  }
+}

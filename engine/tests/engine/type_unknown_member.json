@@ -1,0 +1,12 @@
+{
+  "output": "",
+  "diagnostic": {
+    "code": "type.unknown_member",
+    "args": { "member": "missing", "type": "struct S" },
+    "range": {
+      "file": "main.c",
+      "start": { "line": 6, "column": 12 },
+      "end": { "line": 6, "column": 19 }
+    }
+  }
+}

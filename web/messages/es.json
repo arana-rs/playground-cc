@@ -56,8 +56,10 @@
   "diagnostic_syntax_expected_declaration": "Se esperaba una declaración.",
   "diagnostic_syntax_expected_statement": "Aquí no puede ir una declaración, solo una sentencia.",
   "diagnostic_syntax_invalid_type_specifiers": "Combinación de especificadores de tipo no válida en esta declaración.",
-  "diagnostic_syntax_invalid_storage_class": "«static» no está permitido aquí.",
+  "diagnostic_syntax_invalid_storage_class": "Este especificador de clase de almacenamiento no está permitido aquí.",
   "diagnostic_syntax_empty_declaration": "Esta declaración no declara nada.",
+  "diagnostic_syntax_empty_struct": "Un «struct» o «union» debe tener al menos un miembro.",
+  "diagnostic_syntax_empty_enum": "Un «enum» debe tener al menos un enumerador.",
   "diagnostic_syntax_break_outside_loop": "«break» fuera de un bucle o de un «switch».",
   "diagnostic_syntax_continue_outside_loop": "«continue» fuera de un bucle.",
   "diagnostic_syntax_case_outside_switch": "«case» o «default» fuera de un «switch».",
@@ -77,6 +79,9 @@
   "diagnostic_type_invalid_sizeof": "No se puede aplicar «{operator}» a este tipo.",
   "diagnostic_type_static_assert": "Falló la aserción estática: {message}",
   "diagnostic_type_not_pointer": "No se puede desreferenciar ni indexar el tipo «{type}».",
+  "diagnostic_type_not_struct": "Se esperaba un «struct» o «union», no «{type}».",
+  "diagnostic_type_unknown_member": "«{type}» no tiene ningún miembro llamado «{member}».",
+  "diagnostic_type_function_member": "El miembro «{name}» no puede tener un tipo de función.",
   "diagnostic_type_not_addressable": "No se puede tomar la dirección de esta expresión.",
   "diagnostic_type_incomplete_type": "El tipo «{type}» está incompleto aquí.",
   "diagnostic_type_invalid_array_size": "El tamaño de un array no puede ser negativo.",
@@ -121,6 +126,9 @@
   "diagnostic_ub_string_literal_write": "No se puede escribir en una cadena literal.",
   "diagnostic_ub_const_write": "No se puede escribir en el objeto «const» «{name}».",
   "diagnostic_ub_const_write_unnamed": "No se puede escribir en un objeto «const».",
+  "diagnostic_ub_use_after_free": "Uso de un puntero a memoria que ya fue liberada.",
+  "diagnostic_ub_double_free": "Se intenta liberar memoria que ya fue liberada.",
+  "diagnostic_ub_invalid_free": "Se intenta liberar un puntero que no apunta al inicio de un bloque asignado en el heap.",
   "diagnostic_ub_overlapping_copy": "El origen y el destino se solapan en «{function}».",
   "diagnostic_ub_missing_return": "«{function}» terminó sin «return», pero se usa su valor.",
   "diagnostic_ub_format_mismatch": "«{conversion}» no admite un argumento de tipo «{type}».",
@@ -161,6 +169,47 @@
       "match": {
         "countPlural=one": "1 marco más",
         "countPlural=*": "{count: number} marcos más"
+      }
+    }
+  ],
+  "console_leaks_summary": "Fuga de memoria: {blocks} sin liberar ({bytes}).",
+  "console_leak_blocks": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "1 bloque",
+        "countPlural=*": "{count: number} bloques"
+      }
+    }
+  ],
+  "console_leak_bytes": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "1 byte",
+        "countPlural=*": "{count: number} bytes"
+      }
+    }
+  ],
+  "console_leak_entry": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "1 byte asignado en",
+        "countPlural=*": "{count: number} bytes asignados en"
+      }
+    }
+  ],
+  "console_more_leaks": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "1 bloque más",
+        "countPlural=*": "{count: number} bloques más"
       }
     }
   ],

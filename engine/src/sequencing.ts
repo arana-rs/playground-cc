@@ -23,16 +23,27 @@ export function isUnsequenced(expression: Expression): boolean {
  * Whether a full expression has both an indirect memory access (`*` / `[]`) and at least one
  * modification, so runtime byte-range sequencing checks are needed during its execution.
  */
-export function needsRuntimeSequencing(expression: Expression): boolean {
+export function needsRuntimeSequencing(
+  expression: Expression,
+  isAggregate?: (name: Expression) => boolean,
+): boolean {
   let hasIndirect = false;
   let hasWrite = false;
   const walk = (node: Expression): void => {
     switch (node.kind) {
       case 'constant':
       case 'string':
+        return;
       case 'name':
+        if (isAggregate?.(node)) hasIndirect = true;
+        return;
       case 'sizeof':
       case 'alignof':
+      case 'offsetof':
+        return;
+      case 'member':
+        hasIndirect = true;
+        walk(node.object);
         return;
       case 'deref':
         hasIndirect = true;
@@ -101,6 +112,8 @@ export function conflicts(
         return empty();
       case 'deref':
         return visit(node.operand);
+      case 'member':
+        return node.arrow ? visit(node.object) : visitAddress(node.object);
       case 'subscript':
         return combineBinary(node, node.left, node.right);
       default:
@@ -149,7 +162,8 @@ export function conflicts(
       case 'string':
       case 'sizeof':
       case 'alignof':
-        // `sizeof` does not evaluate its operand.
+      case 'offsetof':
+        // `sizeof`, `_Alignof`, and `offsetof` do not evaluate an expression at run time.
         return empty();
       case 'address':
         return visitAddress(node.operand);
@@ -161,6 +175,8 @@ export function conflicts(
       }
       case 'deref':
         return visit(node.operand);
+      case 'member':
+        return node.arrow ? visit(node.object) : visitAddress(node.object);
       case 'subscript':
         return combineBinary(node, node.left, node.right);
       case 'increment': {

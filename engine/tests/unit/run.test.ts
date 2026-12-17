@@ -106,4 +106,92 @@ describe('Run', () => {
       end: { diagnostic: { args: { number: '1😀😀' } } },
     });
   });
+
+  it('reports heap leaks on normal exit and exit(), never on diagnostic, and truncates past limit', () => {
+    const drain = (text: string, limits = LIMITS) => {
+      const run = new Run({ files: [{ name: 'main.c', text }], limits });
+      for (;;) {
+        const state = run.advance(1000);
+        if (state.state === 'ended') return state.end;
+      }
+    };
+
+    expect(
+      drain(`
+        #include <stdlib.h>
+        int main(void) {
+          void *a = malloc(12);
+          void *b = calloc(2, 4);
+          (void)a;
+          (void)b;
+          return 0;
+        }
+      `),
+    ).toEqual({
+      reason: 'exit',
+      status: 0,
+      leaks: {
+        entries: [
+          {
+            size: 12,
+            range: { file: 'main.c', start: { line: 4, column: 21 }, end: { line: 4, column: 31 } },
+          },
+          {
+            size: 8,
+            range: { file: 'main.c', start: { line: 5, column: 21 }, end: { line: 5, column: 33 } },
+          },
+        ],
+        totalBlocks: 2,
+        totalBytes: 20,
+      },
+    });
+
+    expect(
+      drain(`
+        #include <stdlib.h>
+        int main(void) {
+          void *a = malloc(5);
+          (void)a;
+          exit(3);
+        }
+      `),
+    ).toMatchObject({
+      reason: 'exit',
+      status: 3,
+      leaks: { totalBlocks: 1, totalBytes: 5 },
+    });
+
+    expect(
+      drain(`
+        #include <stdlib.h>
+        int main(void) {
+          int *a = malloc(4);
+          (void)a;
+          return 1 / 0;
+        }
+      `),
+    ).toMatchObject({
+      reason: 'diagnostic',
+      diagnostic: { code: 'ub.division_by_zero' },
+    });
+
+    const truncated = drain(
+      `
+      #include <stdlib.h>
+      int main(void) {
+        for (int i = 0; i < 4; i++) (void)malloc(10);
+        return 0;
+      }
+      `,
+      { ...LIMITS, leakEntries: 2 },
+    );
+    expect(truncated).toMatchObject({
+      reason: 'exit',
+      status: 0,
+      leaks: { totalBlocks: 4, totalBytes: 40 },
+    });
+    if (truncated.reason === 'exit') {
+      expect(truncated.leaks?.entries).toHaveLength(2);
+    }
+  });
 });

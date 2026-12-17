@@ -4,6 +4,7 @@ import { InputStream } from './input';
 import { Interpreter } from './interpreter';
 import { Lexer } from './lexer';
 import type { Limits } from './limits';
+import type { LeakReport } from './memory';
 import { Parser } from './parser';
 import { Preprocessor } from './preprocessor';
 import { SourceFile, utf8Length } from './source';
@@ -23,7 +24,7 @@ export interface RunOptions {
 
 /** How a run ended: on its own with an exit status, or with a diagnostic. */
 export type RunEnd =
-  | { reason: 'exit'; status: number }
+  | { reason: 'exit'; status: number; leaks?: LeakReport }
   | { reason: 'diagnostic'; diagnostic: Diagnostic };
 
 export type RunState =
@@ -97,7 +98,8 @@ export class Run {
         if (status === undefined) {
           return this.#interpreter.waitingInput ? { state: 'waiting_input' } : { state: 'running' };
         }
-        this.#end = { reason: 'exit', status };
+        const leaks = this.#interpreter.leaks();
+        this.#end = { reason: 'exit', status, ...(leaks !== undefined && { leaks }) };
       } catch (error) {
         if (!(error instanceof DiagnosticError)) throw error;
         this.#end = {

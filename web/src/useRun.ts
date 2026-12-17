@@ -1,5 +1,5 @@
 // The state of the runs: the status the top bar shows and the output the console shows.
-import type { Diagnostic, SourceInput } from 'engine';
+import type { Diagnostic, LeakReport, SourceInput } from 'engine';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { RunCallbacks } from './runner';
 import type { RunEnded } from './worker/protocol';
@@ -22,7 +22,7 @@ export type RunStatus =
   | { kind: 'ready' }
   /** `stoppable` once the run has lasted {@link STOP_DELAY_MS}. */
   | { kind: 'running'; stoppable: boolean; waitingInput: boolean }
-  | { kind: 'exited'; status: number }
+  | { kind: 'exited'; status: number; leaks?: LeakReport }
   | { kind: 'stopped' }
   | { kind: 'diagnostic'; diagnostic: Diagnostic };
 
@@ -33,7 +33,11 @@ export type ConsoleEntry =
 function ended(end: RunEnded): RunStatus {
   switch (end.reason) {
     case 'exit':
-      return { kind: 'exited', status: end.status };
+      return {
+        kind: 'exited',
+        status: end.status,
+        ...(end.leaks !== undefined && { leaks: end.leaks }),
+      };
     case 'stopped':
       return { kind: 'stopped' };
     case 'diagnostic':

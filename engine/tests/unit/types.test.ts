@@ -18,18 +18,23 @@ import {
   commonPointerType,
   compatibleTypes,
   compositeType,
+  containsConst,
   convertValue,
   DOUBLE_TYPE,
   decay,
   defaultPromote,
+  enumType,
   FLOAT_TYPE,
   formatType,
   INT_TYPE,
   integerPromote,
+  isConstType,
   LONG_LONG_TYPE,
   LONG_TYPE,
   pointerType,
   qualifyConst,
+  type RecordDef,
+  recordType,
   SIZE_T_TYPE,
   sameType,
   scalarType,
@@ -43,6 +48,7 @@ import {
   usualArithmetic,
   VOID_PTR_TYPE,
   VOID_TYPE,
+  withAlias,
 } from '../../src/types';
 
 const RANGE: Range = {
@@ -181,5 +187,60 @@ describe('types', () => {
     ] as const) {
       expect(() => convertValue(val, DOUBLE_TYPE, target, RANGE)).toThrow(DiagnosticError);
     }
+  });
+
+  it('handles struct, union, enum, and user typedefs without cycles', () => {
+    const nodeDef: RecordDef = {
+      id: 1,
+      kind: 'struct',
+      tag: 'Node',
+      complete: true,
+      members: [],
+      size: 16n,
+      align: 8,
+      hasConstMember: false,
+    };
+    const nodeStruct = recordType(nodeDef);
+    nodeDef.members = [
+      { name: 'val', type: INT_TYPE, offset: 0n },
+      { name: 'next', type: pointerType(nodeStruct), offset: 8n },
+    ];
+    expect(sizeOf(nodeStruct)).toBe(16);
+    expect(alignOf(nodeStruct)).toBe(8);
+    expect(typeDepth(pointerType(nodeStruct))).toBe(2);
+    expect(sameType(nodeStruct, nodeStruct)).toBe(true);
+    expect(formatType(nodeStruct)).toBe('struct Node');
+    expect(formatType(qualifyConst(withAlias(nodeStruct, 'Node')))).toBe('const Node');
+    expect(formatType(withAlias(pointerType(INT_TYPE), 'IntPtr'))).toBe('IntPtr');
+    expect(formatType(pointerType(qualifyConst(withAlias(pointerType(INT_TYPE), 'IntPtr'))))).toBe(
+      'const IntPtr *',
+    );
+
+    const constMemberDef: RecordDef = {
+      id: 2,
+      kind: 'struct',
+      complete: true,
+      members: [{ name: 'c', type: scalarType('int', { const: true }), offset: 0n }],
+      size: 4n,
+      align: 4,
+      hasConstMember: true,
+    };
+    const recWithConstMember = recordType(constMemberDef);
+    expect(isConstType(recWithConstMember)).toBe(false);
+    expect(containsConst(recWithConstMember)).toBe(true);
+    expect(formatType(recWithConstMember)).toBe('struct <anonymous>');
+
+    const uEnum = enumType({ id: 3, tag: 'Color', complete: true, underlying: 'unsigned int' });
+    const sEnum = enumType({ id: 4, tag: 'Signed', complete: true, underlying: 'int' });
+    expect(sizeOf(uEnum)).toBe(4);
+    expect(alignOf(uEnum)).toBe(4);
+    expect(integerPromote(uEnum)).toEqual(UNSIGNED_INT_TYPE);
+    expect(integerPromote(sEnum)).toEqual(INT_TYPE);
+    expect(compatibleTypes(uEnum, UNSIGNED_INT_TYPE)).toBe(true);
+    expect(compatibleTypes(uEnum, INT_TYPE)).toBe(false);
+    expect(sameType(uEnum, UNSIGNED_INT_TYPE)).toBe(false);
+    expect(compositeType(UNSIGNED_INT_TYPE, uEnum)).toEqual(uEnum);
+    expect(formatType(uEnum)).toBe('enum Color');
+    expect(convertValue(-1n, INT_TYPE, uEnum, RANGE)).toBe(0xffffffffn);
   });
 });

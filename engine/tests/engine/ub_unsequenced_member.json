@@ -1,0 +1,25 @@
+{
+  "output": "",
+  "diagnostic": {
+    "code": "ub.unsequenced",
+    "args": { "name": "p" },
+    "range": {
+      "file": "main.c",
+      "start": { "line": 8, "column": 3 },
+      "end": { "line": 8, "column": 14 }
+    },
+    "stack": {
+      "frames": [
+        {
+          "function": "main",
+          "range": {
+            "file": "main.c",
+            "start": { "line": 8, "column": 3 },
+            "end": { "line": 8, "column": 14 }
+          }
+        }
+      ],
+      "total": 1
+    }
+  }
+}

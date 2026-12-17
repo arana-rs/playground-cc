@@ -5,6 +5,7 @@ import {
   type ArithmeticOperator,
   type Check,
   compile,
+  type InitOp,
   type Instruction,
   startup,
 } from './bytecode';
@@ -13,9 +14,12 @@ import { type Diagnostic, DiagnosticError, type Range, type Stack } from './diag
 import { InputStream } from './input';
 import {
   type Argument,
+  calloc,
   fgets,
+  free,
   getchar,
   type LibraryCall,
+  malloc,
   memcmp,
   memcpy,
   memmove,
@@ -23,6 +27,7 @@ import {
   printf,
   putchar,
   puts,
+  realloc,
   scanf,
   strcat,
   strchr,
@@ -39,9 +44,12 @@ import {
 import type { Limits } from './limits';
 import {
   type Block,
+  decodeScalar,
+  isAggregateValue,
   isPointerValue,
   isProvenanceByteValue,
   isUnwrittenValue,
+  type LeakReport,
   Memory,
   NULL_POINTER,
   type PointerValue,
@@ -56,12 +64,14 @@ import {
   convertValue,
   formatType,
   INT_TYPE,
-  type IntegerBaseType,
+  integerBase,
   integerPromote,
   isConstType,
+  isEnum,
   isFloating,
   isInteger,
   isPointer,
+  isRecord,
   isSigned,
   maxOf,
   minOf,
@@ -111,6 +121,8 @@ interface Frame {
   children: number[];
   /** Runtime byte-range accesses recorded under indirect-sequencing marks in this expression. */
   memSeq: Map<number, MemAccess[]>;
+  /** Ephemeral blocks backing array decay on non-lvalue member accesses in this full expression. */
+  temps: Block[];
 }
 
 /** The return address and the saved frame pointer, as on x86-64 (design/memory.md). */
@@ -137,6 +149,10 @@ const LIBRARY: Readonly<Record<string, (call: LibraryCall) => Task>> = {
   memmove,
   memset,
   memcmp,
+  malloc,
+  calloc,
+  realloc,
+  free,
 };
 
 function fail(code: Diagnostic['code'], range: Range, args: Diagnostic['args'] = {}): never {
@@ -148,7 +164,7 @@ export class Interpreter {
   readonly #steps: Steps;
   readonly #limits: Readonly<Limits>;
   readonly #input: InputStream;
-  readonly #memory = new Memory();
+  readonly #memory: Memory;
   readonly #code = new Map<FunctionSymbol, Instruction[]>();
   readonly #frames: Frame[];
   readonly #stringBlocks: Block[];
@@ -178,6 +194,7 @@ export class Interpreter {
     this.#steps = steps;
     this.#limits = limits;
     this.#input = input;
+    this.#memory = new Memory(limits.heap, limits.heapOverhead);
 
     this.#stringBlocks = program.stringLiterals.map((bytes) => this.#memory.allocString(bytes));
     this.#staticBlocks = program.statics.map((entry) =>
@@ -191,6 +208,14 @@ export class Interpreter {
     for (const [slot, entry] of program.statics.entries()) {
       const block = this.#staticBlocks[slot] as Block;
       for (const write of entry.writes) {
+        if (write.kind === 'bytes') {
+          this.#memory.initBytes(block, write.bytes, write.byteOffset);
+          continue;
+        }
+        if (write.kind === 'zero') {
+          this.#memory.zeroRange(block, write.byteOffset, write.size);
+          continue;
+        }
         let runtimeVal: RuntimeValue;
         if (write.value.kind === 'scalar') runtimeVal = write.value.value;
         else if (write.value.kind === 'null') runtimeVal = NULL_POINTER;
@@ -260,6 +285,11 @@ export class Interpreter {
     const output = Uint8Array.from(this.#output);
     this.#output = [];
     return output;
+  }
+
+  /** Live heap allocations remaining at normal exit, or undefined when none leak. */
+  leaks(): LeakReport | undefined {
+    return this.#memory.collectLeaks(this.#limits.leakEntries);
   }
 
   /** Pushes an operand; with `range`, checks that it fits in the stack first. */
@@ -335,21 +365,18 @@ export class Interpreter {
         return;
       case 'load': {
         const block = this.#block(frame, instruction.storage, instruction.slot);
-        const value = this.#memory.readScalar(
-          this.#memory.pointerTo(block),
-          instruction.type,
-          instruction.range,
-        );
+        const size = sizeOf(instruction.type);
+        const ptr = this.#memory.pointerTo(block);
+        let value: RuntimeValue;
+        if (isRecord(instruction.type)) {
+          if (size > 1) this.#steps.charge(size - 1, instruction.range);
+          value = this.#memory.readAggregate(ptr, size, instruction.range);
+        } else {
+          value = this.#memory.readScalar(ptr, instruction.type, instruction.range);
+        }
         this.#sequence(frame, instruction, instruction.range);
-        this.#memSequence(
-          frame,
-          instruction.memChecks,
-          block,
-          0,
-          sizeOf(instruction.type),
-          instruction.range,
-        );
-        this.#push(value, sizeOf(instruction.type), instruction.range);
+        this.#memSequence(frame, instruction.memChecks, block, 0, size, instruction.range);
+        this.#push(value, size, instruction.range);
         return;
       }
       case 'load_mem': {
@@ -364,29 +391,30 @@ export class Interpreter {
           size,
           instruction.range,
         );
-        const value = this.#memory.readScalar(ptr, instruction.type, instruction.range);
+        let value: RuntimeValue;
+        if (isRecord(instruction.type)) {
+          if (size > 1) this.#steps.charge(size - 1, instruction.range);
+          value = this.#memory.readAggregate(ptr, size, instruction.range);
+        } else {
+          value = this.#memory.readScalar(ptr, instruction.type, instruction.range);
+        }
         this.#push(value, size, instruction.range);
         return;
       }
       case 'store': {
         const value = this.#pop().value;
         const block = this.#block(frame, instruction.storage, instruction.slot);
+        const size = sizeOf(instruction.type);
         this.#sequence(frame, instruction, instruction.range);
-        this.#memSequence(
-          frame,
-          instruction.memChecks,
-          block,
-          0,
-          sizeOf(instruction.type),
-          instruction.range,
-        );
-        this.#memory.writeScalar(
-          this.#memory.pointerTo(block),
-          instruction.type,
-          value,
-          instruction.range,
-        );
-        this.#push(value, sizeOf(instruction.type));
+        this.#memSequence(frame, instruction.memChecks, block, 0, size, instruction.range);
+        const ptr = this.#memory.pointerTo(block);
+        if (isAggregateValue(value)) {
+          if (size > 1) this.#steps.charge(size - 1, instruction.range);
+          this.#memory.writeAggregate(ptr, value, instruction.range);
+        } else {
+          this.#memory.writeScalar(ptr, instruction.type, value, instruction.range);
+        }
+        this.#push(value, size);
         return;
       }
       case 'store_mem': {
@@ -402,7 +430,12 @@ export class Interpreter {
           size,
           instruction.range,
         );
-        this.#memory.writeScalar(ptr, instruction.type, value, instruction.range);
+        if (isAggregateValue(value)) {
+          if (size > 1) this.#steps.charge(size - 1, instruction.range);
+          this.#memory.writeAggregate(ptr, value, instruction.range);
+        } else {
+          this.#memory.writeScalar(ptr, instruction.type, value, instruction.range);
+        }
         this.#push(value, size);
         return;
       }
@@ -554,8 +587,10 @@ export class Interpreter {
         if (instruction.operator === '+') {
           this.#push(operand, sizeOf(instruction.type));
         } else if (instruction.operator === '~') {
-          if (instruction.type.kind !== 'scalar') throw new Error('expected scalar');
-          const base = instruction.type.base as IntegerBaseType;
+          if (instruction.type.kind !== 'scalar' && !isEnum(instruction.type)) {
+            throw new Error('expected integer');
+          }
+          const base = integerBase(instruction.type as Parameters<typeof integerBase>[0]);
           const bits = bitsOf(base);
           const inv = ~(operand as bigint);
           const val = isSigned(base) ? BigInt.asIntN(bits, inv) : BigInt.asUintN(bits, inv);
@@ -644,9 +679,44 @@ export class Interpreter {
         this.#push(cond ? 1n : 0n, sizeOf(INT_TYPE));
         return;
       }
+      case 'member_ptr': {
+        const ptr = this.#pointer(this.#pop().value);
+        if (instruction.arrow) this.#memory.checkUse(ptr, instruction.range);
+        this.#push(
+          this.#memory.pointerAdd(ptr, instruction.offset, instruction.range),
+          POINTER_SIZE,
+        );
+        return;
+      }
+      case 'extract_member': {
+        const val = this.#pop().value;
+        if (!isAggregateValue(val)) throw new Error('expected aggregate value');
+        const size = sizeOf(instruction.type);
+        const slice = val.cells.slice(instruction.offset, instruction.offset + size);
+        if (isRecord(instruction.type)) {
+          this.#push({ kind: 'aggregate', cells: slice }, size, instruction.range);
+          return;
+        }
+        if (instruction.type.kind === 'array') {
+          const temp = this.#memory.allocTemp(slice);
+          frame.temps.push(temp);
+          this.#push(this.#memory.pointerTo(temp), POINTER_SIZE, instruction.range);
+          return;
+        }
+        this.#push(
+          decodeScalar(slice, instruction.type, instruction.range),
+          size,
+          instruction.range,
+        );
+        return;
+      }
       case 'convert': {
         const entry = this.#pop();
         const { from, to, at } = instruction;
+        if (isRecord(from) && isRecord(to)) {
+          this.#push(entry.value, sizeOf(to), at);
+          return;
+        }
         if (to.kind === 'scalar' && to.base === 'void') {
           this.#push(undefined, 0);
           return;
@@ -655,16 +725,16 @@ export class Interpreter {
           this.#push(entry.value, POINTER_SIZE, at);
           return;
         }
-        if (from.kind === 'pointer' && to.kind === 'scalar') {
+        if (from.kind === 'pointer' && (to.kind === 'scalar' || isEnum(to))) {
           const ptr = this.#pointer(entry.value);
-          if (to.base === '_Bool') {
+          if (to.kind === 'scalar' && to.base === '_Bool') {
             this.#push(ptr.address !== 0n ? 1n : 0n, sizeOf(to), at);
           } else {
             this.#push(convertValue(ptr.address, SIZE_T_TYPE, to, at), sizeOf(to), at);
           }
           return;
         }
-        if (from.kind === 'scalar' && to.kind === 'pointer') {
+        if ((from.kind === 'scalar' || isEnum(from)) && to.kind === 'pointer') {
           const val = this.#unboxScalar(entry.value, at);
           if (val === 0n) {
             this.#push(NULL_POINTER, POINTER_SIZE, at);
@@ -720,6 +790,10 @@ export class Interpreter {
       case 'pop':
         this.#pop();
         return;
+      case 'clear_temps':
+        for (const temp of frame.temps) temp.kill();
+        frame.temps.length = 0;
+        return;
       case 'comma':
         this.#pop();
         if (instruction.memClears !== undefined) {
@@ -729,12 +803,17 @@ export class Interpreter {
       case 'declare': {
         const block = this.#ensureLocalBlock(frame, instruction.slot);
         if (instruction.initKind === 'none') return;
-        if (instruction.initKind === 'scalar') {
+        const totalSize = sizeOf(instruction.type);
+        if (instruction.initKind === 'value') {
           const val = this.#pop().value;
-          this.#memory.initScalar(block, 0, instruction.type, val);
+          if (isAggregateValue(val)) {
+            if (totalSize > 1) this.#steps.charge(totalSize - 1, instruction.range);
+            this.#memory.initAggregateValue(block, 0, val);
+          } else {
+            this.#memory.initScalar(block, 0, instruction.type, val);
+          }
           return;
         }
-        const totalSize = sizeOf(instruction.type);
         if (instruction.initKind === 'string') {
           const task = this.#initStringArray(
             block,
@@ -745,12 +824,14 @@ export class Interpreter {
           if (!task.next().done) this.#initTask = task;
           return;
         }
-        const entries = instruction.initEntries ?? [];
-        const popped = this.#values.splice(this.#values.length - entries.length, entries.length);
+        const ops = instruction.initOps ?? [];
+        let valueCount = 0;
+        for (const op of ops) if (op.kind === 'value') valueCount++;
+        const popped = this.#values.splice(this.#values.length - valueCount, valueCount);
         for (const entry of popped) this.#valueBytes -= entry.bytes;
         const task = this.#initAggregate(
           block,
-          entries,
+          ops,
           popped.map((e) => e.value),
           totalSize,
           instruction.range,
@@ -807,31 +888,32 @@ export class Interpreter {
 
   *#initAggregate(
     block: Block,
-    entries: readonly { byteOffset: number; type: Type }[],
+    ops: readonly InitOp[],
     values: readonly RuntimeValue[],
     totalSize: number,
     range: Range,
   ): Generator<void, void, void> {
-    let entryIdx = 0;
-    let activeEnd = -1;
     for (let pos = 0; pos < totalSize; pos++) {
       if (pos > 0) {
         yield;
         this.#steps.charge(1, range);
       }
-      const next = entries[entryIdx];
-      if (next !== undefined && pos === next.byteOffset) {
-        activeEnd = pos + sizeOf(next.type) - 1;
-      }
-      if (activeEnd >= 0) {
-        if (pos === activeEnd) {
-          const entry = entries[entryIdx] as { byteOffset: number; type: Type };
-          this.#memory.initScalar(block, entry.byteOffset, entry.type, values[entryIdx]);
-          entryIdx++;
-          activeEnd = -1;
+      this.#memory.initByte(block, pos, 0);
+    }
+    let valIdx = 0;
+    for (const op of ops) {
+      if (op.kind === 'value') {
+        const val = values[valIdx++] as RuntimeValue;
+        if (isAggregateValue(val)) {
+          this.#memory.initAggregateValue(block, op.byteOffset, val);
+        } else {
+          this.#memory.initScalar(block, op.byteOffset, op.type, val);
         }
+      } else if (op.kind === 'bytes') {
+        this.#memory.zeroRange(block, op.byteOffset, op.padSize);
+        this.#memory.initBytes(block, op.bytes.subarray(0, op.padSize), op.byteOffset);
       } else {
-        this.#memory.initByte(block, pos, 0);
+        this.#memory.zeroRange(block, op.byteOffset, op.size);
       }
     }
   }
@@ -1020,7 +1102,14 @@ export class Interpreter {
       const block = templates[i] as Block;
       const local = fn.locals[i];
       if (local === undefined) throw new Error('missing parameter local');
-      this.#memory.initScalar(block, 0, local.type, (entries[i] as StackEntry).value);
+      const val = (entries[i] as StackEntry).value;
+      if (isAggregateValue(val)) {
+        const size = sizeOf(local.type);
+        if (size > 1) this.#steps.charge(size - 1, call.range);
+        this.#memory.initAggregateValue(block, 0, val);
+      } else {
+        this.#memory.initScalar(block, 0, local.type, val);
+      }
       blocks[i] = block;
     }
     this.#frames.push(
@@ -1030,6 +1119,7 @@ export class Interpreter {
 
   #return(value: RuntimeValue, bytes: number): void {
     const popped = this.#frames.pop() as Frame;
+    for (const temp of popped.temps) temp.kill();
     for (const block of popped.blocks) block?.kill();
     this.#memory.restoreStack(popped.previousCursor);
     this.#stackBytes -= popped.bytes;
@@ -1091,6 +1181,7 @@ function frame(
     epochs: [],
     children: [],
     memSeq: new Map(),
+    temps: [],
   };
 }
 
@@ -1104,8 +1195,8 @@ function comparison(operator: ArithmeticOperator): boolean {
 }
 
 function checkedInteger(value: bigint, type: Type, range: Range): bigint {
-  if (type.kind !== 'scalar') throw new Error('expected scalar');
-  const base = type.base as IntegerBaseType;
+  if (type.kind !== 'scalar' && !isEnum(type)) throw new Error('expected integer');
+  const base = integerBase(type as Parameters<typeof integerBase>[0]);
   if (isSigned(base)) {
     if (value < minOf(base) || value > maxOf(base)) {
       fail('ub.signed_overflow', range, { type: formatType(type) });
@@ -1161,10 +1252,10 @@ function arithmetic(
     return type.kind === 'scalar' && type.base === 'float' ? Math.fround(res) : res;
   }
 
-  if (type.kind !== 'scalar') throw new Error('expected scalar');
+  if (type.kind !== 'scalar' && !isEnum(type)) throw new Error('expected integer');
   const l = left as bigint;
   const r = right as bigint;
-  const base = type.base as IntegerBaseType;
+  const base = integerBase(type as Parameters<typeof integerBase>[0]);
   const bits = bitsOf(base);
   const signed = isSigned(base);
 

@@ -1,0 +1,12 @@
+{
+  "output": "",
+  "diagnostic": {
+    "code": "unsupported.construct",
+    "args": { "construct": "flexible_array_member" },
+    "range": {
+      "file": "main.c",
+      "start": { "line": 3, "column": 8 },
+      "end": { "line": 3, "column": 14 }
+    }
+  }
+}

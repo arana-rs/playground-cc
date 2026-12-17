@@ -1,0 +1,5 @@
+{
+  "limits": { "heap": 64 },
+  "output": "a=1 b=1 c=1\n",
+  "status": 0
+}

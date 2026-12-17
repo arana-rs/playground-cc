@@ -1,0 +1,25 @@
+{
+  "output": "",
+  "diagnostic": {
+    "code": "ub.invalid_free",
+    "args": {},
+    "range": {
+      "file": "main.c",
+      "start": { "line": 5, "column": 8 },
+      "end": { "line": 5, "column": 10 }
+    },
+    "stack": {
+      "frames": [
+        {
+          "function": "main",
+          "range": {
+            "file": "main.c",
+            "start": { "line": 5, "column": 8 },
+            "end": { "line": 5, "column": 10 }
+          }
+        }
+      ],
+      "total": 1
+    }
+  }
+}

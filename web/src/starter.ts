@@ -1,23 +1,36 @@
 /** The program the editor starts with (design/frontend.md#saving-the-code). */
 export const STARTER_PROGRAM = `#include <stdio.h>
-#include <string.h>
+#include <stdlib.h>
+
+enum Step { ITEM_VALUE = 10, ITEM_COUNT = 4 };
+
+typedef struct Node {
+  int value;
+  struct Node *next;
+} Node;
+
+static Node *push_front(Node *head, int value) {
+  Node *node = malloc(sizeof(*node));
+  if (node == NULL) return head;
+  Node init = { .value = value, .next = head };
+  *node = init;
+  return node;
+}
 
 int main(void) {
-  char name[64];
-  printf("Your name: ");
-  if (fgets(name, (int)sizeof(name), stdin) == NULL) {
-    puts("Hello, world!");
-    return 0;
+  Node *head = NULL;
+  for (int i = ITEM_COUNT; i >= 1; i--) {
+    head = push_front(head, i * ITEM_VALUE);
   }
 
-  char *nl = strchr(name, '\\n');
-  if (nl != NULL) *nl = '\\0';
-  printf("Hello, %s!\\n", name[0] != '\\0' ? name : "world");
+  for (Node *cur = head; cur != NULL; cur = cur->next) {
+    printf("%d%s", cur->value, cur->next != NULL ? " -> " : "\\n");
+  }
 
-  int a = 0, b = 0;
-  printf("Two integers: ");
-  if (scanf("%d %d", &a, &b) == 2) {
-    printf("%d + %d = %d\\n", a, b, a + b);
+  while (head != NULL) {
+    Node *next = head->next;
+    free(head);
+    head = next;
   }
   return 0;
 }

@@ -148,15 +148,17 @@ Each check of a constraint violation before the run ([standard and target](#stan
 | `syntax.expected_declaration` | Something other than a declaration or a function definition at file scope (a stray `}` or `;`) |
 | `syntax.expected_statement` | A declaration where only a statement may go: the body of `if`, `while`, `do` or `for`, or after a `case` or `default` label |
 | `syntax.invalid_type_specifiers` | An invalid combination of type specifiers (`int int`, `void int`, `short double`, `unsigned float`) |
-| `syntax.invalid_storage_class` | `static` repeated, on a parameter, in a `for` declaration, in a type name, or on `main` |
-| `syntax.empty_declaration` | A declaration that declares nothing (`int;`) |
+| `syntax.invalid_storage_class` | `static` or `typedef` where forbidden (repeated, combined, on a parameter, in a `for` declaration, in a type name, on a member, `typedef` on a function definition, or `static main`) |
+| `syntax.empty_declaration` | A declaration that declares no declarator, no tag and no enumerators (`int;`, `typedef int;`, `struct { int x; };`) |
+| `syntax.empty_struct` | A `struct` or `union` definition with no members (`struct S {};`) |
+| `syntax.empty_enum` | An `enum` definition with no enumerators (`enum E {};`) |
 | `syntax.break_outside_loop` | A `break` outside a loop or a `switch` |
 | `syntax.continue_outside_loop` | A `continue` outside a loop |
 | `syntax.case_outside_switch` | A `case` or `default` label outside a `switch`; the range is the label |
 | `syntax.duplicate_default` | A second `default` label in one `switch` |
 | `syntax.for_declaration` | A function declared in the first clause of a `for` |
 | `name.undeclared` | A name used where no declaration of it is in scope, a function included (C11 has no implicit declarations); carries `name` |
-| `name.redefined` | A name declared twice in one scope, other than repeated declarations of a function, or a function defined twice; carries `name`. Parameters share a scope with the outermost block of their function |
+| `name.redefined` | A name declared twice in one scope, other than repeated declarations of a function, a function defined twice, a duplicate `struct` or `union` member, a duplicate enumerator, or a `struct`, `union` or `enum` tag redefined in one scope; carries `name`. Parameters share a scope with the outermost block of their function |
 | `name.unnamed_parameter` | A parameter without a name in a function definition |
 | `name.undefined_function` | A function called but defined nowhere, which a native build reports when linking; carries `name`; the range is its first call |
 | `name.missing_main` | A program without a definition of `main`; no range |
@@ -168,6 +170,9 @@ Each check of a constraint violation before the run ([standard and target](#stan
 | `type.invalid_sizeof` | `sizeof` of `void`, a function or an incomplete array, or `_Alignof` of `void` or an incomplete array; carries `operator` (`sizeof` or `_Alignof`) |
 | `type.static_assert` | A `_Static_assert` whose condition evaluates to 0; carries `message` |
 | `type.not_pointer` | Dereferencing `*` or subscripting `[]` a non-pointer and non-array; carries `type` |
+| `type.not_struct` | `.` on something other than a `struct` or `union`, `->` on something other than a pointer to one, or `offsetof` on a non-`struct` and non-`union`; carries `type` |
+| `type.unknown_member` | Accessing a member a `struct` or `union` does not have (`.`, `->`, designated initializer or `offsetof`); carries `member` and `type` |
+| `type.function_member` | A `struct` or `union` member declared as a function; carries `name` |
 | `type.not_addressable` | Taking the address `&` of something other than an lvalue |
 | `type.incomplete_type` | Using an incomplete type where a complete object type is required (`*void_ptr`, `void_ptr + 1`, a local `int a[];`); carries `type` |
 | `type.invalid_array_size` | A negative array size (`int a[-1];`) |
@@ -181,7 +186,7 @@ Each check of a constraint violation before the run ([standard and target](#stan
 | `type.argument_type` | An argument of the wrong type for a function's parameter (`puts(42)`, passing an incompatible pointer); carries `function` and `position`, from 1 |
 | `type.return_value_in_void` | A `return` with a value, even a `void` one, in a `void` function; carries `function` |
 | `type.missing_return_value` | A `return` without a value in a non-`void` function; carries `function` |
-| `type.conflicting_types` | A function or global variable declared again with another type, a header's declaration included; carries `name` |
+| `type.conflicting_types` | A function, global, `typedef` or tag declared again with another type or tag kind, a header's declaration included; carries `name` |
 | `type.invalid_void_parameter` | `void` as a parameter other than the whole list (`(void x)`, `(int a, void)`) |
 | `type.function_returning_function` | A declarator with two parameter lists (`f(void)(void)`); carries `name` |
 | `type.invalid_initializer` | An initializer for a function, a scalar's braced initializer holding other than one expression, an initializer with too many elements, or a string literal longer than its target array |

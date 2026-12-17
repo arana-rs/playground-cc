@@ -1,5 +1,5 @@
-// C11 LP64 scalar, pointer, and array types, promotions, usual arithmetic conversions,
-// compatibility, and runtime scalar value conversions
+// C11 LP64 scalar, pointer, array, struct, union, and enum types, promotions, usual arithmetic
+// conversions, compatibility, and runtime scalar value conversions
 // (design/language.md#types, design/libc.md#headers-and-functions).
 import { DiagnosticError, type Range } from './diagnostic';
 import type { Steps } from './steps';
@@ -53,7 +53,45 @@ export interface OpaqueType {
   readonly alias?: string;
 }
 
-export type Type = ScalarType | PointerType | ArrayType | OpaqueType;
+export interface MemberInfo {
+  readonly name: string;
+  readonly type: Type;
+  readonly offset: bigint;
+}
+
+export interface RecordDef {
+  readonly id: number;
+  readonly kind: 'struct' | 'union';
+  readonly tag?: string;
+  complete: boolean;
+  members: MemberInfo[];
+  size: bigint;
+  align: number;
+  hasConstMember: boolean;
+}
+
+export interface RecordType {
+  readonly kind: 'struct' | 'union';
+  readonly def: RecordDef;
+  readonly const?: boolean;
+  readonly alias?: string;
+}
+
+export interface EnumDef {
+  readonly id: number;
+  readonly tag?: string;
+  complete: boolean;
+  underlying: 'int' | 'unsigned int';
+}
+
+export interface EnumType {
+  readonly kind: 'enum';
+  readonly def: EnumDef;
+  readonly const?: boolean;
+  readonly alias?: string;
+}
+
+export type Type = ScalarType | PointerType | ArrayType | OpaqueType | RecordType | EnumType;
 
 export type ScalarValue = bigint | number;
 
@@ -93,6 +131,31 @@ export function arrayType(
     ...(options?.const && { const: true }),
     ...(options?.alias !== undefined && { alias: options.alias }),
   };
+}
+
+export function recordType(
+  def: RecordDef,
+  options?: { const?: boolean; alias?: string },
+): RecordType {
+  return {
+    kind: def.kind,
+    def,
+    ...(options?.const && { const: true }),
+    ...(options?.alias !== undefined && { alias: options.alias }),
+  };
+}
+
+export function enumType(def: EnumDef, options?: { const?: boolean; alias?: string }): EnumType {
+  return {
+    kind: 'enum',
+    def,
+    ...(options?.const && { const: true }),
+    ...(options?.alias !== undefined && { alias: options.alias }),
+  };
+}
+
+export function withAlias<T extends Type>(type: T, alias: string): T {
+  return { ...type, alias };
 }
 
 export const VOID_TYPE: ScalarType = scalarType('void');
@@ -301,12 +364,30 @@ export function isFloating(type: Type): type is ScalarType & { base: 'float' | '
   return type.kind === 'scalar' && (type.base === 'float' || type.base === 'double');
 }
 
-export function isInteger(type: Type): type is ScalarType & { base: IntegerBaseType } {
-  return type.kind === 'scalar' && type.base !== 'void' && !isFloating(type);
+export function isRecord(type: Type): type is RecordType {
+  return type.kind === 'struct' || type.kind === 'union';
 }
 
-export function isArithmetic(type: Type): type is ScalarType & { base: Exclude<BaseType, 'void'> } {
-  return type.kind === 'scalar' && type.base !== 'void';
+export function isEnum(type: Type): type is EnumType {
+  return type.kind === 'enum';
+}
+
+export function isInteger(type: Type): type is (ScalarType & { base: IntegerBaseType }) | EnumType {
+  return (
+    type.kind === 'enum' || (type.kind === 'scalar' && type.base !== 'void' && !isFloating(type))
+  );
+}
+
+export function integerBase(
+  type: (ScalarType & { base: IntegerBaseType }) | EnumType,
+): IntegerBaseType {
+  return type.kind === 'enum' ? type.def.underlying : type.base;
+}
+
+export function isArithmetic(
+  type: Type,
+): type is (ScalarType & { base: Exclude<BaseType, 'void'> }) | EnumType {
+  return type.kind === 'enum' || (type.kind === 'scalar' && type.base !== 'void');
 }
 
 export function isPointer(type: Type): type is PointerType {
@@ -325,6 +406,10 @@ export function isScalar(type: Type): boolean {
   return isArithmetic(type) || isPointer(type);
 }
 
+export function isAggregate(type: Type): type is RecordType | ArrayType {
+  return isRecord(type) || type.kind === 'array';
+}
+
 export function isVoidPointer(type: Type): boolean {
   return type.kind === 'pointer' && isVoid(type.target);
 }
@@ -340,11 +425,20 @@ export function isComplete(type: Type): boolean {
   if (type.kind === 'scalar') return type.base !== 'void';
   if (type.kind === 'pointer') return true;
   if (type.kind === 'opaque') return false;
-  return type.length !== undefined && isComplete(type.element);
+  if (type.kind === 'array') return type.length !== undefined && isComplete(type.element);
+  return type.def.complete;
 }
 
+/** Whether objects declared directly with this type reside in read-only storage (`const`). */
 export function isConstType(type: Type): boolean {
   if (type.kind === 'array') return Boolean(type.const) || isConstType(type.element);
+  return Boolean(type.const);
+}
+
+/** Whether modifying a value of this type violates `const` at compile time (`const` members included). */
+export function containsConst(type: Type): boolean {
+  if (type.kind === 'array') return Boolean(type.const) || containsConst(type.element);
+  if (isRecord(type)) return Boolean(type.const) || type.def.hasConstMember;
   return Boolean(type.const);
 }
 
@@ -354,13 +448,15 @@ export function isSigned(base: BaseType): boolean {
   return INTEGER_INFO[base].signed;
 }
 
-/** Exact byte size as `bigint`, never overflowing. Returns `0n` for void, opaque, or incomplete arrays. */
+/** Exact byte size as `bigint`, never overflowing. Returns `0n` for void, opaque, or incomplete types. */
 export function sizeOfBig(type: Type): bigint {
   if (type.kind === 'pointer') return BigInt(POINTER_SIZE);
   if (type.kind === 'array') {
     if (type.length === undefined) return 0n;
     return type.length * sizeOfBig(type.element);
   }
+  if (isRecord(type)) return type.def.complete ? type.def.size : 0n;
+  if (type.kind === 'enum') return 4n;
   if (type.kind === 'opaque') return 0n;
   if (type.base === 'void') return 0n;
   if (type.base === 'float') return 4n;
@@ -373,16 +469,18 @@ export function sizeOf(type: Type): number {
 }
 
 export function alignOf(type: Type): number {
-  // System V x86-64 ABI: every scalar and pointer aligns to its size; arrays align to their element.
+  // System V x86-64 ABI: scalars align to their size; arrays to their element; records to max member.
   if (type.kind === 'array') return alignOf(type.element);
   if (type.kind === 'pointer') return POINTER_SIZE;
+  if (isRecord(type)) return type.def.complete ? type.def.align : 0;
+  if (type.kind === 'enum') return 4;
   return sizeOf(type);
 }
 
 export function typeDepth(type: Type): number {
-  if (type.kind === 'scalar' || type.kind === 'opaque') return 1;
   if (type.kind === 'pointer') return 1 + typeDepth(type.target);
-  return 1 + typeDepth(type.element);
+  if (type.kind === 'array') return 1 + typeDepth(type.element);
+  return 1;
 }
 
 export function bitsOf(base: IntegerBaseType): number {
@@ -415,7 +513,6 @@ export function qualifyConst(type: Type): Type {
       kind: 'array',
       element: qualifyConst(type.element),
       ...(type.length !== undefined && { length: type.length }),
-      ...(type.alias !== undefined && { alias: type.alias }),
     };
   }
   return { ...type, const: true };
@@ -447,6 +544,8 @@ export function sameType(
   if (checkConst && Boolean(a.const) !== Boolean(b.const)) return false;
   if (a.kind === 'scalar' && b.kind === 'scalar') return a.base === b.base;
   if (a.kind === 'opaque' && b.kind === 'opaque') return a.name === b.name;
+  if (isRecord(a) && isRecord(b)) return a.def.id === b.def.id;
+  if (a.kind === 'enum' && b.kind === 'enum') return a.def.id === b.def.id;
   if (a.kind === 'pointer' && b.kind === 'pointer') {
     return sameType(a.target, b.target, true, steps, range);
   }
@@ -456,7 +555,7 @@ export function sameType(
   return false;
 }
 
-/** C11 6.2.7 type compatibility, allowing incomplete arrays to match complete ones. */
+/** C11 6.2.7 type compatibility, including incomplete arrays and enums with their underlying int type. */
 export function compatibleTypes(
   a: Type,
   b: Type,
@@ -465,10 +564,18 @@ export function compatibleTypes(
   range?: Range,
 ): boolean {
   chargeTypeStep(steps, range);
-  if (a.kind !== b.kind) return false;
   if (checkConst && Boolean(a.const) !== Boolean(b.const)) return false;
+  if (a.kind === 'enum' && b.kind === 'scalar') {
+    return a.def.complete && b.base === a.def.underlying;
+  }
+  if (a.kind === 'scalar' && b.kind === 'enum') {
+    return b.def.complete && a.base === b.def.underlying;
+  }
+  if (a.kind !== b.kind) return false;
   if (a.kind === 'scalar' && b.kind === 'scalar') return a.base === b.base;
   if (a.kind === 'opaque' && b.kind === 'opaque') return a.name === b.name;
+  if (isRecord(a) && isRecord(b)) return a.def.id === b.def.id;
+  if (a.kind === 'enum' && b.kind === 'enum') return a.def.id === b.def.id;
   if (a.kind === 'pointer' && b.kind === 'pointer') {
     return compatibleTypes(a.target, b.target, true, steps, range);
   }
@@ -482,13 +589,28 @@ export function compatibleTypes(
 /** Combines two compatible types (completing array lengths) per C11 6.2.7. */
 export function compositeType(a: Type, b: Type, steps?: Steps, range?: Range): Type | undefined {
   chargeTypeStep(steps, range);
-  if (a.kind !== b.kind || Boolean(a.const) !== Boolean(b.const)) return undefined;
+  if (Boolean(a.const) !== Boolean(b.const)) return undefined;
+  if (a.kind === 'enum' && b.kind === 'scalar') {
+    return a.def.complete && b.base === a.def.underlying ? a : undefined;
+  }
+  if (a.kind === 'scalar' && b.kind === 'enum') {
+    return b.def.complete && a.base === b.def.underlying ? b : undefined;
+  }
+  if (a.kind !== b.kind) return undefined;
   if (a.kind === 'scalar' && b.kind === 'scalar') {
     if (a.base !== b.base) return undefined;
     return a.alias !== undefined ? a : b;
   }
   if (a.kind === 'opaque' && b.kind === 'opaque') {
     if (a.name !== b.name) return undefined;
+    return a.alias !== undefined ? a : b;
+  }
+  if (isRecord(a) && isRecord(b)) {
+    if (a.def.id !== b.def.id) return undefined;
+    return a.alias !== undefined ? a : b;
+  }
+  if (a.kind === 'enum' && b.kind === 'enum') {
+    if (a.def.id !== b.def.id) return undefined;
     return a.alias !== undefined ? a : b;
   }
   if (a.kind === 'pointer' && b.kind === 'pointer') {
@@ -512,15 +634,24 @@ export function compositeType(a: Type, b: Type, steps?: Steps, range?: Range): T
   return undefined;
 }
 
-/** Formats a C type like GCC diagnostics, preserving header typedef aliases and declarator syntax. */
+function formatLeafName(type: Type): string | undefined {
+  if (type.alias !== undefined) return type.alias;
+  if (type.kind === 'scalar') return type.base;
+  if (type.kind === 'opaque') return type.name;
+  if (isRecord(type)) return `${type.kind} ${type.def.tag ?? '<anonymous>'}`;
+  if (type.kind === 'enum') return `enum ${type.def.tag ?? '<anonymous>'}`;
+  return undefined;
+}
+
+/** Formats a C type like GCC diagnostics, preserving typedef aliases and declarator syntax. */
 export function formatType(type: Type): string {
   let inner = '';
   let parens = false;
   let cur: Type = type;
   for (;;) {
-    if (cur.kind === 'scalar' || cur.kind === 'opaque') {
-      const name = cur.alias ?? (cur.kind === 'scalar' ? cur.base : cur.name);
-      const base = cur.const ? `const ${name}` : name;
+    const leaf = formatLeafName(cur);
+    if (leaf !== undefined) {
+      const base = cur.const ? `const ${leaf}` : leaf;
       if (inner === '') return base;
       return inner.startsWith('[') ? `${base}${inner}` : `${base} ${inner}`;
     }
@@ -531,11 +662,13 @@ export function formatType(type: Type): string {
       else inner = `*${inner}`;
       parens = true;
       cur = cur.target;
-    } else {
+    } else if (cur.kind === 'array') {
       const sub = cur.length === undefined ? '[]' : `[${cur.length}]`;
       inner = parens ? `(${inner})${sub}` : `${inner}${sub}`;
       parens = false;
       cur = cur.element;
+    } else {
+      throw new Error(`unexpected type kind: ${cur.kind}`);
     }
   }
 }
@@ -543,15 +676,19 @@ export function formatType(type: Type): string {
 /** C11 6.3.1.1p2 integer promotions. */
 export function integerPromote(type: Type): Type {
   if (!isInteger(type)) return unqualify(type);
-  if (INTEGER_INFO[type.base].rank < INTEGER_INFO.int.rank) return INT_TYPE;
-  return unqualify(type);
+  const base = integerBase(type);
+  if (INTEGER_INFO[base].rank < INTEGER_INFO.int.rank) return INT_TYPE;
+  return type.kind === 'enum' ? scalarType(base) : unqualify(type);
 }
 
 /** C11 6.3.1.8 usual arithmetic conversions on LP64. */
 export function usualArithmetic(a: Type, b: Type): Type {
   if (!isArithmetic(a) || !isArithmetic(b)) return INT_TYPE;
-  if (a.base === 'double' || b.base === 'double') return DOUBLE_TYPE;
-  if (a.base === 'float' || b.base === 'float') return FLOAT_TYPE;
+  if (a.kind === 'scalar' && a.base === 'double') return DOUBLE_TYPE;
+  if (b.kind === 'scalar' && b.base === 'double') return DOUBLE_TYPE;
+  if ((a.kind === 'scalar' && a.base === 'float') || (b.kind === 'scalar' && b.base === 'float')) {
+    return FLOAT_TYPE;
+  }
   const left = integerPromote(a) as ScalarType & { base: IntegerBaseType };
   const right = integerPromote(b) as ScalarType & { base: IntegerBaseType };
   if (left.base === right.base) return scalarType(left.base);
@@ -708,16 +845,17 @@ export function convertValue(
   to: Type,
   range: Range,
 ): ScalarValue | undefined {
-  if (to.kind !== 'scalar') return value;
-  if (to.base === 'void') return undefined;
-  if (to.base === '_Bool') {
+  if (to.kind !== 'scalar' && to.kind !== 'enum') return value;
+  const targetBase = to.kind === 'enum' ? to.def.underlying : to.base;
+  if (targetBase === 'void') return undefined;
+  if (targetBase === '_Bool') {
     return (typeof value === 'bigint' ? value !== 0n : value !== 0) ? 1n : 0n;
   }
-  if (to.base === 'double') return typeof value === 'bigint' ? Number(value) : value;
-  if (to.base === 'float') {
+  if (targetBase === 'double') return typeof value === 'bigint' ? Number(value) : value;
+  if (targetBase === 'float') {
     return typeof value === 'bigint' ? bigintToFloat(value) : Math.fround(value);
   }
-  const target = to.base as IntegerBaseType;
+  const target = targetBase as IntegerBaseType;
   const info = INTEGER_INFO[target];
   if (typeof value === 'bigint') {
     return info.signed ? BigInt.asIntN(info.bits, value) : BigInt.asUintN(info.bits, value);

@@ -1,0 +1,25 @@
+{
+  "output": "",
+  "diagnostic": {
+    "code": "ub.double_free",
+    "args": {},
+    "range": {
+      "file": "main.c",
+      "start": { "line": 6, "column": 8 },
+      "end": { "line": 6, "column": 9 }
+    },
+    "stack": {
+      "frames": [
+        {
+          "function": "main",
+          "range": {
+            "file": "main.c",
+            "start": { "line": 6, "column": 8 },
+            "end": { "line": 6, "column": 9 }
+          }
+        }
+      ],
+      "total": 1
+    }
+  }
+}

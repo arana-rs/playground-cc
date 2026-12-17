@@ -398,4 +398,119 @@ describe('library calls, edge cases', () => {
     expect(runStr('char b[4] = "abc"; memcpy(b, b, 0); return b[0] == 97;').status).toBe(1);
     expect(runStr('return strstr("abc", "")[1];').status).toBe(98);
   });
+
+  it('supports malloc, calloc, realloc, free, and enum printf/scanf formatting', () => {
+    const runHeap = (body: string, limits: Partial<Limits> = {}, input = '') => {
+      const text = `#include <stdio.h>\n#include <stdlib.h>\n${body}`;
+      const r = new Run({
+        files: [{ name: 'main.c', text }],
+        limits: { ...LIMITS, ...limits },
+        input,
+      });
+      const bytes: number[] = [];
+      for (;;) {
+        const state = r.advance(10);
+        bytes.push(...r.takeOutput());
+        if (state.state === 'ended') {
+          const output = new TextDecoder().decode(Uint8Array.from(bytes));
+          const { end } = state;
+          return end.reason === 'exit'
+            ? { output, status: end.status, leaks: end.leaks }
+            : { output, diagnostic: end.diagnostic };
+        }
+      }
+    };
+
+    // malloc(0) returns distinct non-NULL pointers; realloc moves & preserves min(old, new) bytes.
+    const ok = runHeap(`
+      int main(void) {
+        void *z1 = malloc(0);
+        void *z2 = malloc(0);
+        if (z1 == NULL || z2 == NULL || z1 == z2) return 1;
+        free(z1);
+        free(z2);
+        free(NULL);
+
+        int *a = calloc(4, sizeof(int));
+        if (a == NULL) return 2;
+        if (a[0] != 0 || a[3] != 0) return 3;
+        a[0] = 10; a[1] = 20; a[2] = 30;
+        int *b = realloc(a, 2 * sizeof(int));
+        if (b == NULL || b == a) return 4;
+        printf("%d %d;", b[0], b[1]);
+        int *c = realloc(b, 5 * sizeof(int));
+        if (c == NULL || c == b) return 5;
+        c[4] = 99;
+        printf("%d %d %d;", c[0], c[1], c[4]);
+        void *d = realloc(NULL, 4);
+        if (d == NULL) return 6;
+        if (realloc(d, 0) != NULL) return 7;
+        free(c);
+        return 0;
+      }
+    `);
+    expect(ok).toEqual({ output: '10 20;10 20 99;', status: 0, leaks: undefined });
+
+    // calloc size multiplication overflow returns NULL cleanly.
+    expect(
+      runHeap('int main(void) { void *p = calloc((size_t)1 << 62, 16); return p == NULL; }').status,
+    ).toBe(1);
+
+    // Full heap returns NULL for malloc/realloc; failed realloc leaves old block intact.
+    const full = runHeap(
+      `
+      int main(void) {
+        int *p = malloc(16);
+        if (p == NULL) return 1;
+        *p = 42;
+        if (malloc(32) != NULL) return 2;
+        if (realloc(p, 48) != NULL) return 3;
+        int x = *p;
+        free(p);
+        return x;
+      }
+      `,
+      { heap: 48, heapOverhead: 16 },
+    );
+    expect(full.status).toBe(42);
+    expect(full.leaks).toBeUndefined();
+
+    // realloc frees the old pointer so subsequent dereference hits ub.use_after_free.
+    expect(
+      runHeap(
+        'int main(void) { int *p = malloc(4); *p = 1; int *q = realloc(p, 8); (void)q; return *p; }',
+      ).diagnostic?.code,
+    ).toBe('ub.use_after_free');
+
+    // Double free / invalid free via realloc or free.
+    expect(
+      runHeap(
+        'int main(void) { int *p = malloc(4); void *q = realloc(p, 0); free(q); free(p); return 0; }',
+      ).diagnostic?.code,
+    ).toBe('ub.double_free');
+    expect(
+      runHeap('int main(void) { int x = 1; return realloc(&x, 8) != NULL; }').diagnostic?.code,
+    ).toBe('ub.invalid_free');
+    expect(
+      runHeap('int main(void) { int *p = malloc(8); free(p + 1); return 0; }').diagnostic?.code,
+    ).toBe('ub.invalid_free');
+
+    // printf and scanf support enum types according to signed/unsigned underlying integer type.
+    const enumIo = runHeap(
+      `
+      enum Color { RED = 1, BLUE = 5 };
+      enum Signed { NEG = -1, POS = 2 };
+      int main(void) {
+        enum Color c = RED;
+        enum Signed s = NEG;
+        scanf("%u %d", &c, &s);
+        printf("%u %d", c, s);
+        return 0;
+      }
+      `,
+      {},
+      '5 -3\n',
+    );
+    expect(enumIo).toEqual({ output: '5 -3', status: 0, leaks: undefined });
+  });
 });

@@ -28,7 +28,9 @@ describe('App', () => {
     expect(screen.getByRole('button', { name: 'End of input' }).hasAttribute('disabled')).toBe(
       true,
     );
-    expect(screen.getByRole('textbox', { name: 'Code' }).textContent).toContain('Hello, world!');
+    expect(screen.getByRole('textbox', { name: 'Code' }).textContent).toContain(
+      'typedef struct Node',
+    );
   });
 
   it('runs the code, shows the output, and the status it ended with', () => {
@@ -201,5 +203,35 @@ describe('App', () => {
     expect(status.textContent).toBe('Waiting for input');
     fireEvent.click(screen.getByRole('button', { name: 'End of input' }));
     expect(status.textContent).toBe('Running');
+  });
+
+  it('announces heap leak summaries in the live region on normal exit', () => {
+    const runner = new FakeRunner();
+    render(<App runner={runner} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Run' }));
+    const live = document.querySelector('[data-announcer]') as HTMLElement;
+    act(() =>
+      runner.last.ended({
+        reason: 'exit',
+        status: 0,
+        leaks: {
+          entries: [
+            {
+              size: 8,
+              range: {
+                file: 'main.c',
+                start: { line: 2, column: 3 },
+                end: { line: 2, column: 12 },
+              },
+            },
+          ],
+          totalBlocks: 1,
+          totalBytes: 8,
+        },
+      }),
+    );
+    expect(live.textContent).toBe(
+      'Program exited with status 0. Memory leak: 1 block not freed (8 bytes).',
+    );
   });
 });

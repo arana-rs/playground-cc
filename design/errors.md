@@ -51,15 +51,17 @@ Every diagnostic, with its code. The engine produces them all, except `engine.in
 | `syntax.expected_declaration` | Before the run: something other than a declaration at file scope | [language](language.md#checks) |
 | `syntax.expected_statement` | Before the run: a declaration where only a statement may go | [language](language.md#checks) |
 | `syntax.invalid_type_specifiers` | Before the run: an invalid combination of type specifiers | [language](language.md#checks) |
-| `syntax.invalid_storage_class` | Before the run: an invalid `static` storage class | [language](language.md#checks) |
+| `syntax.invalid_storage_class` | Before the run: an invalid `static` or `typedef` storage class | [language](language.md#checks) |
 | `syntax.empty_declaration` | Before the run: a declaration that declares nothing | [language](language.md#checks) |
+| `syntax.empty_struct` | Before the run: a `struct` or `union` definition with no members | [language](language.md#checks) |
+| `syntax.empty_enum` | Before the run: an `enum` definition with no enumerators | [language](language.md#checks) |
 | `syntax.break_outside_loop` | Before the run: a `break` outside a loop or `switch` | [language](language.md#checks) |
 | `syntax.continue_outside_loop` | Before the run: a `continue` outside a loop | [language](language.md#checks) |
 | `syntax.case_outside_switch` | Before the run: a `case` or `default` label outside a `switch` | [language](language.md#checks) |
 | `syntax.duplicate_default` | Before the run: a second `default` in one `switch` | [language](language.md#checks) |
 | `syntax.for_declaration` | Before the run: a function declared in a `for` | [language](language.md#checks) |
 | `name.undeclared` | Before the run: a name with no declaration in scope; carries `name` | [language](language.md#checks) |
-| `name.redefined` | Before the run: a name declared twice in one scope, or a function defined twice; carries `name` | [language](language.md#checks) |
+| `name.redefined` | Before the run: a name, member, enumerator or tag defined twice in one scope, or a function defined twice; carries `name` | [language](language.md#checks) |
 | `name.unnamed_parameter` | Before the run: a parameter without a name in a function definition | [language](language.md#checks) |
 | `name.undefined_function` | Before the run: a function called but defined nowhere; carries `name` | [language](language.md#checks) |
 | `name.missing_main` | Before the run: no `main` function | [language](language.md#checks) |
@@ -71,6 +73,9 @@ Every diagnostic, with its code. The engine produces them all, except `engine.in
 | `type.invalid_sizeof` | Before the run: `sizeof` of `void`, a function or an incomplete array, or `_Alignof` of `void` or an incomplete array; carries `operator` | [language](language.md#checks) |
 | `type.static_assert` | Before the run: a `_Static_assert` that failed; carries `message` | [language](language.md#checks) |
 | `type.not_pointer` | Before the run: dereferencing `*` or subscripting `[]` a non-pointer and non-array; carries `type` | [language](language.md#checks) |
+| `type.not_struct` | Before the run: `.`, `->` or `offsetof` on a type that is not a `struct`, `union` or pointer to one; carries `type` | [language](language.md#checks) |
+| `type.unknown_member` | Before the run: accessing a member that does not exist on the `struct` or `union`; carries `member` and `type` | [language](language.md#checks) |
+| `type.function_member` | Before the run: a `struct` or `union` member declared as a function; carries `name` | [language](language.md#checks) |
 | `type.not_addressable` | Before the run: taking the address `&` of something other than an lvalue | [language](language.md#checks) |
 | `type.incomplete_type` | Before the run: using an incomplete type where a complete object type is required; carries `type` | [language](language.md#checks) |
 | `type.invalid_array_size` | Before the run: a negative array size | [language](language.md#checks) |
@@ -84,7 +89,7 @@ Every diagnostic, with its code. The engine produces them all, except `engine.in
 | `type.argument_type` | Before the run: an argument of the wrong type for a function's parameter; carries `function` and `position` | [language](language.md#checks) |
 | `type.return_value_in_void` | Before the run: a `return` with a value in a `void` function; carries `function` | [language](language.md#checks) |
 | `type.missing_return_value` | Before the run: a `return` without a value in a non-`void` function; carries `function` | [language](language.md#checks) |
-| `type.conflicting_types` | Before the run: a function or global declared again with another type; carries `name` | [language](language.md#checks) |
+| `type.conflicting_types` | Before the run: a function, global, `typedef` or tag declared again with another type or tag kind; carries `name` | [language](language.md#checks) |
 | `type.invalid_void_parameter` | Before the run: `void` as a parameter other than the whole list | [language](language.md#checks) |
 | `type.function_returning_function` | Before the run: a function declared to return a function; carries `name` | [language](language.md#checks) |
 | `type.invalid_initializer` | Before the run: an initializer that cannot initialize what it is for | [language](language.md#checks) |

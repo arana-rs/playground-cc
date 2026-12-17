@@ -1,0 +1,4 @@
+sign=-2 pos=3 sizeof=4 cmp=1
+flags=5 sizeof=4 uwrap=0
+outer=3 3 15 inner=2 8
+shadow=42 2.5

@@ -49,7 +49,7 @@ function shape(value: unknown): unknown {
   if (typeof value !== 'object' || value === null) return value;
   return Object.fromEntries(
     Object.entries(value)
-      .filter(([key]) => !['range', 'nameRange', 'label'].includes(key))
+      .filter(([key]) => !['range', 'nameRange', 'tagRange', 'memberRange', 'label'].includes(key))
       .map(([key, item]) => [key, shape(item)]),
   );
 }
@@ -75,7 +75,12 @@ const inMain = (body: string) => construct(`int main(void) { ${body} }`);
 const name = (n: string) => ({ kind: 'name', name: n });
 const typeName = (base: string, extra: Record<string, unknown> = {}, parts: unknown[] = []) => ({
   kind: 'type_name',
-  base: { kind: 'scalar', base, ...extra },
+  specifier: { kind: 'scalar', base, ...extra },
+  parts,
+});
+const typedefRef = (n: string, extra: Record<string, unknown> = {}, parts: unknown[] = []) => ({
+  kind: 'type_name',
+  specifier: { kind: 'typedef_ref', name: n, ...extra },
   parts,
 });
 const constant = (value: number | bigint, base = 'int') => ({
@@ -153,7 +158,7 @@ describe('Parser', () => {
       declarators: [
         { name: 'a', parts: [], init: constant(1n, 'int') },
         { name: 'b', parts: [] },
-        { name: 'c', parts: [], init: { kind: 'list', items: [constant(2n, 'int')] } },
+        { name: 'c', parts: [], init: { kind: 'list', items: [{ value: constant(2n, 'int') }] } },
       ],
     });
     expect(statement('int (x);')).toMatchObject({ declarators: [{ name: 'x', parts: [] }] });
@@ -197,12 +202,12 @@ describe('Parser', () => {
     ).toEqual([
       {
         kind: 'declaration',
-        type: typeName('int', { alias: 'int32_t' }),
+        type: typedefRef('int32_t'),
         declarators: [{ name: 'a', parts: [] }],
       },
       {
         kind: 'declaration',
-        type: typeName('unsigned long', { alias: 'size_t' }),
+        type: typedefRef('size_t'),
         declarators: [{ name: 'b', parts: [] }],
       },
     ]);
@@ -500,18 +505,138 @@ describe('Parser', () => {
     });
   });
 
-  it('answers constructs of later phases with their keys', () => {
-    expect(construct('typedef int t;')).toBe('typedef');
-    expect(construct('extern int x;')).toBe('extern');
-    expect(parseError('struct point { int x; } p;')).toMatchObject({
-      args: { construct: 'struct' },
-      range: { start: { column: 1 }, end: { column: 24 } },
+  it('parses phase 0.5 structs, unions, enums, typedefs, members, designated initializers, and offsetof', () => {
+    expect(
+      shape(
+        parse('typedef struct Point { int x, y; } Point; Point p = { .y = 2, .x = 1 };').unit.items,
+      ),
+    ).toEqual([
+      {
+        kind: 'declaration',
+        storage: 'typedef',
+        type: {
+          kind: 'type_name',
+          specifier: {
+            kind: 'record',
+            recordKind: 'struct',
+            tag: 'Point',
+            items: [
+              {
+                kind: 'member_decl',
+                type: typeName('int'),
+                declarators: [
+                  { name: 'x', parts: [] },
+                  { name: 'y', parts: [] },
+                ],
+              },
+            ],
+          },
+          parts: [],
+        },
+        declarators: [{ name: 'Point', parts: [] }],
+      },
+      {
+        kind: 'declaration',
+        type: typedefRef('Point'),
+        declarators: [
+          {
+            name: 'p',
+            parts: [],
+            init: {
+              kind: 'list',
+              items: [
+                { designators: [{ kind: 'field', name: 'y' }], value: constant(2) },
+                { designators: [{ kind: 'field', name: 'x' }], value: constant(1) },
+              ],
+            },
+          },
+        ],
+      },
+    ]);
+    expect(shape(parse('enum Color { RED, GREEN = 2, };').unit.items[0])).toEqual({
+      kind: 'declaration',
+      type: {
+        kind: 'type_name',
+        specifier: {
+          kind: 'enum',
+          tag: 'Color',
+          enumerators: [{ name: 'RED' }, { name: 'GREEN', value: constant(2) }],
+        },
+        parts: [],
+      },
+      declarators: [],
     });
-    expect(construct('enum e;')).toBe('enum');
-    expect(inMain('x.y = 1;')).toBe('member_access');
-    expect(inMain('x->y = 1;')).toBe('member_access');
-    expect(inMain('int x = { .y = 1 };')).toBe('designated_initializer');
-    expect(inMain('int x = { [0] = 1 };')).toBe('designated_initializer');
+    expect(shape(parse('union U { int i; double d; };').unit.items[0])).toMatchObject({
+      type: { specifier: { kind: 'record', recordKind: 'union', tag: 'U' } },
+      declarators: [],
+    });
+    expect(expression('p->next->x')).toEqual({
+      kind: 'member',
+      arrow: true,
+      member: 'x',
+      object: { kind: 'member', arrow: true, member: 'next', object: name('p') },
+    });
+    expect(statement('int a[3] = { [1].x = 5 };')).toMatchObject({
+      declarators: [
+        {
+          init: {
+            kind: 'list',
+            items: [
+              {
+                designators: [
+                  { kind: 'index', index: constant(1) },
+                  { kind: 'field', name: 'x' },
+                ],
+                value: constant(5),
+              },
+            ],
+          },
+        },
+      ],
+    });
+    expect(
+      shape(
+        parse('#include <stddef.h>\nint main(void) { return (int)offsetof(struct S, a[1].b); }')
+          .unit.items[1],
+      ),
+    ).toMatchObject({
+      body: {
+        items: [
+          {
+            kind: 'return',
+            value: {
+              kind: 'cast',
+              operand: {
+                kind: 'offsetof',
+                designator: [
+                  { kind: 'field', name: 'a' },
+                  { kind: 'index', index: constant(1) },
+                  { kind: 'field', name: 'b' },
+                ],
+              },
+            },
+          },
+        ],
+      },
+    });
+    expect(construct('struct S {};')).toBe('syntax.empty_struct');
+    expect(construct('enum E {};')).toBe('syntax.empty_enum');
+    expect(construct('struct { int x; };')).toBe('syntax.empty_declaration');
+    expect(construct('typedef int;')).toBe('syntax.empty_declaration');
+    expect(construct('typedef int f(void) {}')).toBe('syntax.invalid_storage_class');
+    expect(construct('static struct S { int x; };')).toBe('syntax.invalid_storage_class');
+    expect(construct('unsigned struct S { int x; } x;')).toBe('syntax.invalid_type_specifiers');
+    expect(construct('struct S unsigned x;')).toBe('syntax.invalid_type_specifiers');
+    expect(construct('struct S { int x : 3; };')).toBe('bit_field');
+    expect(construct('struct S { int : 0; };')).toBe('bit_field');
+    expect(construct('struct S { struct { int x; }; int y; };')).toBe('anonymous_member');
+    expect(inMain('typedef struct P { int x; } P; return (P){ .x = 1 }.x;')).toBe(
+      'compound_literal',
+    );
+  });
+
+  it('answers constructs of later phases with their keys', () => {
+    expect(construct('extern int x;')).toBe('extern');
     expect(inMain('int (*f)(int);')).toBe('function_pointer');
     expect(construct('int g(int f(int));')).toBe('function_pointer');
     expect(inMain('int * restrict p;')).toBe('restrict');

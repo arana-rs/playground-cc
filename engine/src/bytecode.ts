@@ -2,7 +2,7 @@
 // whole state is a few indexes and arrays, never the JavaScript call stack
 // (design/engine.md#execution-model).
 import type { BinaryOperator, Block, Declaration, Expression, Statement } from './ast';
-import type { FunctionSymbol, InitPlan, Program, VariableSymbol } from './checker';
+import type { AggregateInitOp, FunctionSymbol, InitPlan, Program, VariableSymbol } from './checker';
 import type { Range } from './diagnostic';
 import { conflicts, isUnsequenced, needsRuntimeSequencing } from './sequencing';
 import {
@@ -10,9 +10,13 @@ import {
   defaultPromote,
   INT_TYPE,
   integerPromote,
+  isAggregate,
+  isEnum,
   isInteger,
   isPointer,
+  isRecord,
   isVoid,
+  type MemberInfo,
   type PointerType,
   type ScalarValue,
   SIZE_T_TYPE,
@@ -24,6 +28,11 @@ import {
 } from './types';
 
 export type ArithmeticOperator = Exclude<BinaryOperator, ',' | '&&' | '||'>;
+
+export type InitOp =
+  | { kind: 'value'; byteOffset: number; type: Type }
+  | { kind: 'bytes'; byteOffset: number; bytes: Uint8Array; padSize: number }
+  | { kind: 'zero'; byteOffset: number; size: number };
 
 /**
  * One instruction. Those with a `range` charge one step there before their work: a constant,
@@ -108,11 +117,9 @@ export type Instruction =
   | { op: 'ptr_add'; elemSize: bigint; subtract: boolean; range: Range }
   | { op: 'ptr_add_rev'; elemSize: bigint; range: Range }
   | { op: 'ptr_diff'; elemSize: bigint; range: Range }
-  | {
-      op: 'ptr_cmp';
-      operator: '==' | '!=' | '<' | '<=' | '>' | '>=';
-      range: Range;
-    }
+  | { op: 'ptr_cmp'; operator: '==' | '!=' | '<' | '<=' | '>' | '>='; range: Range }
+  | { op: 'member_ptr'; offset: bigint; arrow: boolean; range: Range }
+  | { op: 'extract_member'; offset: number; type: Type; range: Range }
   /** Scalar or pointer conversion; `range` is set only for explicit casts (charging one step). */
   | { op: 'convert'; from: Type; to: Type; at: Range; range?: Range }
   /** `&&` or `||` after its left operand: when that decides, the result and a jump past the right. */
@@ -133,16 +140,18 @@ export type Instruction =
   | { op: 'switch'; cases: Map<bigint, number>; otherwise: number; range: Range }
   /** Drops an expression statement's value. */
   | { op: 'pop' }
+  /** Releases ephemeral array-decay blocks created by non-lvalue member accesses. */
+  | { op: 'clear_temps' }
   /** The comma operator: drops its left operand's value. */
   | { op: 'comma'; range: Range; memClears?: number[] }
-  /** Creates a local's block: uninitialized, or initialized from stack/bytes. */
+  /** Creates a local's block: uninitialized, or initialized from value/string/aggregate ops. */
   | {
       op: 'declare';
       slot: number;
       type: Type;
-      initKind: 'none' | 'scalar' | 'string' | 'aggregate';
+      initKind: 'none' | 'value' | 'string' | 'aggregate';
       initBytes?: Uint8Array;
-      initEntries?: { byteOffset: number; type: Type }[];
+      initOps?: InitOp[];
       range: Range;
     }
   /** The end of the scope of the locals in slots `from` to `to`: their blocks die. */
@@ -237,6 +246,7 @@ class Compiler {
   readonly #memMarks = new Map<string, number>();
   readonly #memClears = new Map<Expression, Set<number>>();
   #memMarkCount = 0;
+  #hasArrayTemp = false;
 
   constructor(program: Program, fn: FunctionSymbol) {
     this.#program = program;
@@ -282,7 +292,9 @@ class Compiler {
   #convert(from: Type, to: Type, at: Range, explicitRange?: Range): void {
     const target = unqualify(to);
     if (explicitRange === undefined) {
+      if (isRecord(from) && isRecord(target)) return;
       if (from.kind === 'scalar' && target.kind === 'scalar' && from.base === target.base) return;
+      if (isEnum(from) && isEnum(target) && from.def.id === target.def.id) return;
       if (from.kind === 'pointer' && target.kind === 'pointer') return;
     }
     this.#emit({
@@ -306,6 +318,7 @@ class Compiler {
   }
 
   #declaration(declaration: Declaration): void {
+    if (declaration.storage === 'typedef') return;
     for (const declarator of declaration.declarators) {
       if (declarator.parts[0]?.kind === 'function') continue;
       const symbol = this.#variable(declarator);
@@ -321,14 +334,14 @@ class Compiler {
           initKind: 'none',
           range: declarator.range,
         });
-      } else if (plan.kind === 'scalar') {
+      } else if (plan.kind === 'value') {
         this.#full(plan.expr, true);
         this.#convert(this.#typeOf(plan.expr), symbol.type, plan.expr.range);
         this.#emit({
           op: 'declare',
           slot: symbol.slot,
           type: symbol.type,
-          initKind: 'scalar',
+          initKind: 'value',
           range: declarator.range,
         });
       } else if (plan.kind === 'string') {
@@ -341,16 +354,22 @@ class Compiler {
           range: declarator.range,
         });
       } else {
-        for (const entry of plan.entries) {
-          this.#full(entry.expr, true);
-          this.#convert(this.#typeOf(entry.expr), entry.type, entry.expr.range);
+        const initOps: InitOp[] = [];
+        for (const op of plan.ops as readonly AggregateInitOp[]) {
+          if (op.kind === 'value') {
+            this.#full(op.expr, true);
+            this.#convert(this.#typeOf(op.expr), op.type, op.expr.range);
+            initOps.push({ kind: 'value', byteOffset: op.byteOffset, type: op.type });
+          } else {
+            initOps.push(op);
+          }
         }
         this.#emit({
           op: 'declare',
           slot: symbol.slot,
           type: symbol.type,
           initKind: 'aggregate',
-          initEntries: plan.entries.map((e) => ({ byteOffset: e.byteOffset, type: e.type })),
+          initOps,
           range: declarator.range,
         });
       }
@@ -527,16 +546,21 @@ class Compiler {
   #full(expression: Expression, used: boolean): void {
     this.#conflicts = conflicts(expression, (name) => {
       const sym = this.#program.symbols.get(name);
-      if (sym?.kind !== 'variable' || sym.type.kind === 'array') return undefined;
+      if (sym?.kind !== 'variable' || isAggregate(sym.type)) return undefined;
       return varId(sym);
     });
-    this.#trackMem = needsRuntimeSequencing(expression);
+    this.#trackMem = needsRuntimeSequencing(expression, (name) => {
+      const sym = this.#program.symbols.get(name);
+      return sym?.kind === 'variable' && isRecord(sym.type);
+    });
     if (this.#conflicts.size > 0 || this.#trackMem) {
       this.#emit({ op: 'sequence', ...(this.#trackMem && { trackMem: true }) });
     }
     this.#expression(expression, used);
+    if (this.#hasArrayTemp) this.#emit({ op: 'clear_temps' });
     this.#conflicts = new Map();
     this.#trackMem = false;
+    this.#hasArrayTemp = false;
     this.#marks.clear();
     this.#clears.clear();
     this.#markCount = 0;
@@ -711,8 +735,39 @@ class Compiler {
         }
         return;
       }
+      case 'member': {
+        const info: MemberInfo | undefined = this.#program.members.get(lvalue);
+        if (info === undefined) throw new Error('missing member info');
+        if (lvalue.arrow) {
+          this.#operand(lvalue, 0, lvalue.object, true);
+        } else {
+          this.#address(lvalue.object);
+        }
+        this.#emit({
+          op: 'member_ptr',
+          offset: BigInt(info.offset),
+          arrow: lvalue.arrow,
+          range: stepRange ?? lvalue.range,
+        });
+        return;
+      }
       default:
         throw new Error(`not an lvalue: ${lvalue.kind}`);
+    }
+  }
+
+  #isLvalue(expression: Expression): boolean {
+    switch (expression.kind) {
+      case 'name':
+        return this.#program.symbols.get(expression)?.kind === 'variable';
+      case 'string':
+      case 'deref':
+      case 'subscript':
+        return true;
+      case 'member':
+        return expression.arrow || this.#isLvalue(expression.object);
+      default:
+        return false;
     }
   }
 
@@ -733,6 +788,16 @@ class Compiler {
         return;
       }
       case 'name': {
+        const sym = this.#program.symbols.get(expression);
+        if (sym?.kind === 'enum_constant') {
+          this.#emit({
+            op: 'constant',
+            value: sym.value,
+            type: INT_TYPE,
+            range: expression.range,
+          });
+          return;
+        }
         const symbol = this.#variable(expression);
         if (symbol.builtin === 'stdin') {
           this.#emit({ op: 'stdin_ptr', range: expression.range });
@@ -855,6 +920,46 @@ class Compiler {
           op: 'constant',
           value: BigInt(alignOf(target)),
           type: SIZE_T_TYPE,
+          range: expression.range,
+        });
+        return;
+      }
+      case 'offsetof': {
+        const offset = this.#program.offsetofs.get(expression);
+        if (offset === undefined) throw new Error('missing offsetof value');
+        this.#emit({
+          op: 'constant',
+          value: offset,
+          type: SIZE_T_TYPE,
+          range: expression.range,
+        });
+        return;
+      }
+      case 'member': {
+        const raw = unqualify(this.#rawTypeOf(expression));
+        if (this.#isLvalue(expression)) {
+          this.#address(expression);
+          if (raw.kind === 'array') {
+            this.#emit({ op: 'check_addr', size: sizeOf(raw), range: expression.range });
+            return;
+          }
+          const memChecks = this.#memChecks(true, false);
+          this.#emit({
+            op: 'load_mem',
+            type: raw,
+            range: expression.range,
+            ...(memChecks && { memChecks }),
+          });
+          return;
+        }
+        const info = this.#program.members.get(expression);
+        if (info === undefined) throw new Error('missing member info');
+        if (raw.kind === 'array') this.#hasArrayTemp = true;
+        this.#operand(expression, 0, expression.object, true);
+        this.#emit({
+          op: 'extract_member',
+          offset: Number(info.offset),
+          type: raw,
           range: expression.range,
         });
         return;

@@ -56,8 +56,10 @@
   "diagnostic_syntax_expected_declaration": "Expected a declaration.",
   "diagnostic_syntax_expected_statement": "A declaration cannot go here, only a statement.",
   "diagnostic_syntax_invalid_type_specifiers": "Invalid combination of type specifiers in this declaration.",
-  "diagnostic_syntax_invalid_storage_class": "‘static’ is not allowed here.",
+  "diagnostic_syntax_invalid_storage_class": "This storage class specifier is not allowed here.",
   "diagnostic_syntax_empty_declaration": "This declaration declares nothing.",
+  "diagnostic_syntax_empty_struct": "A ‘struct’ or ‘union’ must have at least one member.",
+  "diagnostic_syntax_empty_enum": "An ‘enum’ must have at least one enumerator.",
   "diagnostic_syntax_break_outside_loop": "‘break’ outside a loop or ‘switch’.",
   "diagnostic_syntax_continue_outside_loop": "‘continue’ outside a loop.",
   "diagnostic_syntax_case_outside_switch": "‘case’ or ‘default’ outside a ‘switch’.",
@@ -77,6 +79,9 @@
   "diagnostic_type_invalid_sizeof": "Cannot apply ‘{operator}’ to this type.",
   "diagnostic_type_static_assert": "Static assertion failed: {message}",
   "diagnostic_type_not_pointer": "Cannot dereference or subscript type ‘{type}’.",
+  "diagnostic_type_not_struct": "Expected a ‘struct’ or ‘union’, not ‘{type}’.",
+  "diagnostic_type_unknown_member": "‘{type}’ has no member named ‘{member}’.",
+  "diagnostic_type_function_member": "Member ‘{name}’ cannot have a function type.",
   "diagnostic_type_not_addressable": "Cannot take the address of this expression.",
   "diagnostic_type_incomplete_type": "Type ‘{type}’ is incomplete here.",
   "diagnostic_type_invalid_array_size": "Array size cannot be negative.",
@@ -121,6 +126,9 @@
   "diagnostic_ub_string_literal_write": "Cannot write into a string literal.",
   "diagnostic_ub_const_write": "Cannot write into the ‘const’ object ‘{name}’.",
   "diagnostic_ub_const_write_unnamed": "Cannot write into a ‘const’ object.",
+  "diagnostic_ub_use_after_free": "Using a pointer to memory after it was freed.",
+  "diagnostic_ub_double_free": "Freeing memory that was already freed.",
+  "diagnostic_ub_invalid_free": "Freeing a pointer that does not point to the start of allocated heap memory.",
   "diagnostic_ub_overlapping_copy": "Overlapping source and destination in ‘{function}’.",
   "diagnostic_ub_missing_return": "‘{function}’ ended without ‘return’, but its value is used.",
   "diagnostic_ub_format_mismatch": "‘{conversion}’ does not take an argument of type ‘{type}’.",
@@ -161,6 +169,47 @@
       "match": {
         "countPlural=one": "1 more frame",
         "countPlural=*": "{count: number} more frames"
+      }
+    }
+  ],
+  "console_leaks_summary": "Memory leak: {blocks} not freed ({bytes}).",
+  "console_leak_blocks": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "1 block",
+        "countPlural=*": "{count: number} blocks"
+      }
+    }
+  ],
+  "console_leak_bytes": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "1 byte",
+        "countPlural=*": "{count: number} bytes"
+      }
+    }
+  ],
+  "console_leak_entry": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "1 byte allocated at",
+        "countPlural=*": "{count: number} bytes allocated at"
+      }
+    }
+  ],
+  "console_more_leaks": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "1 more block",
+        "countPlural=*": "{count: number} more blocks"
       }
     }
   ],

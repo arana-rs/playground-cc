@@ -114,11 +114,28 @@ test.describe('the page', () => {
     await page.goto('/');
   });
 
-  test('runs the interactive starter program in the Worker', async ({ page }) => {
+  test('runs the 0.5 starter program in the Worker with no leaks', async ({ page }) => {
     const input = page.getByRole('textbox', { name: 'Input' });
     const endButton = page.getByRole('button', { name: 'End of input' });
     await expect(input).toBeDisabled();
     await expect(endButton).toBeDisabled();
+
+    await page.getByRole('button', { name: 'Run' }).click();
+    await expect(consoleRegion(page).locator('.overflow-auto')).toHaveText(
+      '10 -> 20 -> 30 -> 40\nProgram exited with status 0.',
+    );
+    await expect(page.getByRole('status')).toHaveText('Exited with status 0');
+    await expect(input).toBeDisabled();
+    await expect(endButton).toBeDisabled();
+  });
+
+  test('runs an interactive stdin program in the Worker', async ({ page }) => {
+    await setCode(
+      page,
+      '#include <stdio.h>\nint main(void) {\nchar name[32];\nprintf("Your name: ");\nif (fgets(name, 32, stdin) == NULL) return 0;\nprintf("Hello, %sTwo: ", name);\nint a = 0;\nif (scanf("%d", &a) == 1) printf("val=%d\\n", a);\nreturn 0;\n}\n',
+    );
+    const input = page.getByRole('textbox', { name: 'Input' });
+    const endButton = page.getByRole('button', { name: 'End of input' });
 
     await page.getByRole('button', { name: 'Run' }).click();
     await expect(page.getByRole('status')).toHaveText('Waiting for input');
@@ -130,17 +147,34 @@ test.describe('the page', () => {
     await input.press('Enter');
     await expect(page.getByRole('status')).toHaveText('Waiting for input');
     await expect(consoleRegion(page).locator('.overflow-auto')).toHaveText(
-      'Your name: Ada\nHello, Ada!\nTwo integers: ',
+      'Your name: Ada\nHello, Ada\nTwo: ',
     );
 
-    await input.fill('20 22');
+    await input.fill('42');
     await input.press('Enter');
     await expect(consoleRegion(page).locator('.overflow-auto')).toHaveText(
-      'Your name: Ada\nHello, Ada!\nTwo integers: 20 22\n20 + 22 = 42\nProgram exited with status 0.',
+      'Your name: Ada\nHello, Ada\nTwo: 42\nval=42\nProgram exited with status 0.',
     );
     await expect(page.getByRole('status')).toHaveText('Exited with status 0');
     await expect(input).toBeDisabled();
     await expect(endButton).toBeDisabled();
+  });
+
+  test('shows a leak report on exit and jumps editor selection to the allocation', async ({
+    page,
+  }) => {
+    await setCode(
+      page,
+      '#include <stdlib.h>\nint main(void) {\nvoid *p = malloc(16);\n(void)p;\nreturn 0;\n}\n',
+    );
+    await page.getByRole('button', { name: 'Run' }).click();
+    await expect(consoleRegion(page).locator('.overflow-auto')).toHaveText(
+      'Program exited with status 0.Memory leak: 1 block not freed (16 bytes).16 bytes allocated at line 3, column 11',
+    );
+    await page.getByRole('button', { name: 'line 3, column 11' }).click();
+    await expect(page.locator('.cm-content')).toBeFocused();
+    const selected = await page.evaluate(() => window.getSelection()?.toString() ?? '');
+    expect(selected).toBe('malloc(16)');
   });
 
   test('stops an infinite loop', async ({ page }) => {

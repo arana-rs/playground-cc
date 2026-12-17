@@ -22,7 +22,7 @@ export interface LibraryFunction {
   variadic: boolean;
 }
 
-/** The functions each supported header declares in 0.4. */
+/** The functions each supported header declares in 0.5. */
 export const HEADER_FUNCTIONS: ReadonlyMap<string, readonly LibraryFunction[]> = new Map([
   [
     'stdio.h',
@@ -40,7 +40,26 @@ export const HEADER_FUNCTIONS: ReadonlyMap<string, readonly LibraryFunction[]> =
       },
     ],
   ],
-  ['stdlib.h', [{ name: 'exit', returns: VOID_TYPE, params: [INT_TYPE], variadic: false }]],
+  [
+    'stdlib.h',
+    [
+      { name: 'malloc', returns: VOID_PTR_TYPE, params: [SIZE_T_TYPE], variadic: false },
+      {
+        name: 'calloc',
+        returns: VOID_PTR_TYPE,
+        params: [SIZE_T_TYPE, SIZE_T_TYPE],
+        variadic: false,
+      },
+      {
+        name: 'realloc',
+        returns: VOID_PTR_TYPE,
+        params: [VOID_PTR_TYPE, SIZE_T_TYPE],
+        variadic: false,
+      },
+      { name: 'free', returns: VOID_TYPE, params: [VOID_PTR_TYPE], variadic: false },
+      { name: 'exit', returns: VOID_TYPE, params: [INT_TYPE], variadic: false },
+    ],
+  ],
   ['stdbool.h', []],
   ['limits.h', []],
   ['stdint.h', []],
@@ -160,7 +179,7 @@ const C11_NAMES = [
   ...'fpclassify isfinite isinf isnan isnormal signbit isgreater isgreaterequal isless islessequal islessgreater isunordered'.split(
     ' ',
   ),
-  ...'setjmp longjmp signal raise va_start va_arg va_end va_copy offsetof'.split(' '),
+  ...'setjmp longjmp signal raise va_start va_arg va_end va_copy'.split(' '),
   ...'atomic_init atomic_thread_fence atomic_signal_fence atomic_is_lock_free kill_dependency atomic_flag_test_and_set atomic_flag_test_and_set_explicit atomic_flag_clear atomic_flag_clear_explicit'.split(
     ' ',
   ),

@@ -1,6 +1,6 @@
 // The messages between the UI and the Worker loop (design/worker-protocol.md). Each one is a plain
 // object with a `type`, and every message about a run carries its `runId`.
-import type { Diagnostic, SourceInput } from 'engine';
+import type { Diagnostic, LeakReport, SourceInput } from 'engine';
 
 /** UI to Worker: start a run, feed stdin lines / EOF, or stop between two steps. */
 export type ToWorker =
@@ -11,7 +11,7 @@ export type ToWorker =
 
 /** How a run ended: on its own, with a diagnostic, or stopped. */
 export type RunEnded =
-  | { reason: 'exit'; status: number }
+  | { reason: 'exit'; status: number; leaks?: LeakReport }
   | { reason: 'diagnostic'; diagnostic: Diagnostic }
   | { reason: 'stopped' };
 

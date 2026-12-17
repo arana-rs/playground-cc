@@ -38,8 +38,15 @@ function announcementOf(status: RunStatus, previous?: RunStatus): string | undef
       }
       if (!previous.waitingInput && status.waitingInput) return m.status_waiting_input();
       return undefined;
-    case 'exited':
-      return m.console_exited({ status: formatNumber(status.status) });
+    case 'exited': {
+      const exited = m.console_exited({ status: formatNumber(status.status) });
+      if (status.leaks === undefined) return exited;
+      const summary = m.console_leaks_summary({
+        blocks: m.console_leak_blocks({ count: status.leaks.totalBlocks }),
+        bytes: m.console_leak_bytes({ count: status.leaks.totalBytes }),
+      });
+      return `${exited} ${summary}`;
+    }
     case 'stopped':
       return m.console_stopped();
     case 'diagnostic':

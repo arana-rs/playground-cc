@@ -1,34 +1,33 @@
-// The parser of the C that 0.3 accepts. Every function is a generator, so parsing pauses between
+// The parser of the C that 0.5 accepts. Every function is a generator, so parsing pauses between
 // slices like the run does (design/engine.md#before-the-run). One step per syntax node built.
 import type {
   AssignOperator,
+  BaseSpecifier,
   BinaryOperator,
   Block,
   Declaration,
   Declarator,
   DeclaratorPart,
+  Enumerator,
   Expression,
   FunctionDefinition,
   Include,
   Initializer,
+  InitializerItem,
+  MemberDesignatorPart,
   Parameter,
   Parameters,
   Statement,
   StaticAssert,
+  StructBodyItem,
+  StructDeclarator,
   TranslationUnit,
   TypeName,
 } from './ast';
 import { DiagnosticError, type Range, type SyntaxCode } from './diagnostic';
 import type { Steps } from './steps';
 import type { Keyword, Token, TokenStream } from './tokens';
-import {
-  type BaseType,
-  HEADER_TYPES,
-  INT_TYPE,
-  qualifyConst,
-  scalarType,
-  type Type,
-} from './types';
+import { type BaseType, HEADER_TYPES, INT_TYPE, scalarType } from './types';
 
 type Gen<T> = Generator<void, T, void>;
 
@@ -44,7 +43,7 @@ const DECLARATION_KEYWORDS: ReadonlySet<string> = new Set([
 ]);
 
 const UNSUPPORTED_SPECIFIERS: ReadonlySet<string> = new Set([
-  ...['struct', 'union', 'enum', 'typedef', 'extern', 'auto', 'register', 'inline', '_Noreturn'],
+  ...['extern', 'auto', 'register', 'inline', '_Noreturn'],
   ...['_Thread_local', '_Alignas', '_Atomic', '_Complex', '_Imaginary', 'volatile', 'restrict'],
 ]);
 
@@ -122,8 +121,9 @@ export class Parser {
   readonly #steps: Steps;
   readonly #nesting: number;
   readonly #buffer: Token[] = [];
-  /** Scopes of typedef names from included headers, shadowed when a declarator uses the name. */
-  readonly #typedefScopes: Map<string, Type | undefined>[] = [new Map()];
+  /** Scopes of typedef names (`true` = typedef, `false` = shadowed by an ordinary identifier). */
+  readonly #typedefScopes: Map<string, boolean>[] = [new Map()];
+  #hasOffsetof = false;
   #depth = 0;
 
   constructor(tokens: TokenStream, steps: Steps, nesting: number) {
@@ -159,16 +159,20 @@ export class Parser {
     return this.#buffer[ahead] as Token;
   }
 
-  #lookupTypedef(name: string): Type | undefined {
+  #isTypedef(name: string): boolean {
     for (let i = this.#typedefScopes.length - 1; i >= 0; i--) {
       const scope = this.#typedefScopes[i];
-      if (scope?.has(name)) return scope.get(name);
+      if (scope?.has(name)) return scope.get(name) === true;
     }
-    return undefined;
+    return false;
+  }
+
+  #addTypedef(name: string): void {
+    this.#typedefScopes[this.#typedefScopes.length - 1]?.set(name, true);
   }
 
   #shadowName(name: string): void {
-    this.#typedefScopes[this.#typedefScopes.length - 1]?.set(name, undefined);
+    this.#typedefScopes[this.#typedefScopes.length - 1]?.set(name, false);
   }
 
   /**
@@ -213,7 +217,7 @@ export class Parser {
   #startsDeclaration(ahead = 0): boolean {
     const token = this.#peek(ahead);
     if (token.kind === 'keyword') return DECLARATION_KEYWORDS.has(token.keyword);
-    return token.kind === 'identifier' && this.#lookupTypedef(token.name) !== undefined;
+    return token.kind === 'identifier' && this.#isTypedef(token.name);
   }
 
   *#expect(punctuator: string): Gen<Token> {
@@ -262,10 +266,11 @@ export class Parser {
 
   *#include(): Gen<Include> {
     const token = (yield* this.#take()) as Token & { kind: 'include' };
+    if (token.header === 'stddef.h') this.#hasOffsetof = true;
     const types = HEADER_TYPES.get(token.header);
     if (types !== undefined) {
       const scope = this.#typedefScopes[this.#typedefScopes.length - 1];
-      for (const [name, type] of Object.entries(types)) scope?.set(name, type);
+      for (const name of Object.keys(types)) scope?.set(name, true);
     }
     return yield* this.#node({ kind: 'include', header: token.header, range: token.range });
   }
@@ -293,17 +298,17 @@ export class Parser {
   }
 
   /**
-   * Parses declaration specifiers: scalar types, qualifiers (`const`), optional `static`, and
-   * typedefs from included headers.
+   * Parses declaration specifiers: scalars, `struct`/`union`/`enum`, `typedef` names, `const`,
+   * and optional storage class (`static` or `typedef`).
    */
   *#specifiers(
     allowStorage: boolean,
-  ): Gen<{ typeName: TypeName; storage?: 'static'; storageRange?: Range }> {
-    let storage: 'static' | undefined;
+  ): Gen<{ typeName: TypeName; storage?: 'static' | 'typedef'; storageRange?: Range }> {
+    let storage: 'static' | 'typedef' | undefined;
     let storageRange: Range | undefined;
     let isConst = false;
-    let baseSpec: 'void' | '_Bool' | 'char' | 'int' | 'float' | 'double' | 'typedef' | undefined;
-    let typedefType: Type | undefined;
+    let baseSpec: 'void' | '_Bool' | 'char' | 'int' | 'float' | 'double' | 'custom' | undefined;
+    let customSpec: BaseSpecifier | undefined;
     let sign: 'signed' | 'unsigned' | undefined;
     let size: 'short' | 'long' | 'long long' | undefined;
     let first: Range | undefined;
@@ -314,11 +319,10 @@ export class Parser {
       if (token.kind === 'identifier') {
         // A typedef name is only a type specifier before any other type specifier is seen.
         if (baseSpec !== undefined || sign !== undefined || size !== undefined) break;
-        const resolved = this.#lookupTypedef(token.name);
-        if (resolved === undefined) break;
+        if (!this.#isTypedef(token.name)) break;
         yield* this.#take();
-        baseSpec = 'typedef';
-        typedefType = resolved;
+        baseSpec = 'custom';
+        customSpec = { kind: 'typedef_ref', name: token.name, range: token.range };
         first ??= token.range;
         last = token.range;
         continue;
@@ -327,27 +331,47 @@ export class Parser {
       const kw = token.keyword;
       if (kw === '_Static_assert') break;
       if (UNSUPPORTED_SPECIFIERS.has(kw)) throw yield* this.#keywordConstruct();
+
+      if (kw === 'struct' || kw === 'union' || kw === 'enum') {
+        if (baseSpec !== undefined || sign !== undefined || size !== undefined) {
+          throw syntaxError('syntax.invalid_type_specifiers', token.range);
+        }
+        yield* this.#take();
+        customSpec =
+          kw === 'enum'
+            ? yield* this.#parseEnumSpecifier(token)
+            : yield* this.#parseRecordSpecifier(kw, token);
+        baseSpec = 'custom';
+        first ??= customSpec.range;
+        last = customSpec.range;
+        continue;
+      }
+
       yield* this.#take();
       first ??= token.range;
       last = token.range;
 
-      if (kw === 'static') {
+      if (kw === 'static' || kw === 'typedef') {
         if (!allowStorage || storage !== undefined) {
           throw syntaxError('syntax.invalid_storage_class', token.range);
         }
-        storage = 'static';
+        storage = kw;
         storageRange = token.range;
       } else if (kw === 'const') {
         isConst = true;
       } else if (kw === 'signed' || kw === 'unsigned') {
-        if (sign !== undefined) throw syntaxError('syntax.invalid_type_specifiers', token.range);
+        if (sign !== undefined || baseSpec === 'custom') {
+          throw syntaxError('syntax.invalid_type_specifiers', token.range);
+        }
         sign = kw;
       } else if (kw === 'short') {
-        if (size !== undefined) throw syntaxError('syntax.invalid_type_specifiers', token.range);
+        if (size !== undefined || baseSpec === 'custom') {
+          throw syntaxError('syntax.invalid_type_specifiers', token.range);
+        }
         size = 'short';
       } else if (kw === 'long') {
         if (baseSpec === 'double') throw unsupported('long_double', span(first, token.range));
-        if (size === 'short' || size === 'long long') {
+        if (size === 'short' || size === 'long long' || baseSpec === 'custom') {
           throw syntaxError('syntax.invalid_type_specifiers', token.range);
         }
         size = size === 'long' ? 'long long' : 'long';
@@ -370,19 +394,205 @@ export class Parser {
       throw syntaxError('syntax.expected_type', this.#peek().range);
     }
 
-    const type = resolveSpecifierType(baseSpec, sign, size, isConst, typedefType, last as Range);
+    const wholeRange = span(first as Range, last as Range);
+    let specifier: BaseSpecifier;
+    if (customSpec !== undefined) {
+      specifier = isConst ? { ...customSpec, const: true } : customSpec;
+    } else {
+      const base = resolveScalarBase(
+        baseSpec as Exclude<typeof baseSpec, 'custom'>,
+        sign,
+        size,
+        last as Range,
+      );
+      specifier = {
+        kind: 'scalar',
+        base,
+        ...(isConst && { const: true }),
+        range: wholeRange,
+      };
+    }
     return {
       typeName: {
         kind: 'type_name',
-        base: type,
+        specifier,
         parts: [],
-        range: span(first as Range, last as Range),
+        range: wholeRange,
       },
       ...(storage !== undefined && { storage, storageRange }),
     };
   }
 
-  /** Parses an abstract type name for casts, `sizeof(type)` and `_Alignof(type)`. */
+  *#parseRecordSpecifier(
+    recordKind: 'struct' | 'union',
+    startToken: Token,
+  ): Gen<BaseSpecifier & { kind: 'record' }> {
+    let tag: string | undefined;
+    let tagRange: Range | undefined;
+    let lastRange = startToken.range;
+    const maybeTag = this.#peek();
+    if (maybeTag.kind === 'identifier') {
+      yield* this.#take();
+      tag = maybeTag.name;
+      tagRange = maybeTag.range;
+      lastRange = maybeTag.range;
+    }
+    if (!this.#is('{')) {
+      if (tag === undefined) {
+        throw syntaxError('syntax.expected_identifier', this.#peek().range);
+      }
+      return {
+        kind: 'record',
+        recordKind,
+        tag,
+        ...(tagRange !== undefined && { tagRange }),
+        range: span(startToken.range, lastRange),
+      };
+    }
+    const open = yield* this.#take();
+    this.#enter(open.range);
+    const items: StructBodyItem[] = [];
+    let hasMemberDecl = false;
+    while (!this.#is('}')) {
+      const tok = this.#peek();
+      if (tok.kind === 'eof') {
+        throw syntaxError('syntax.expected_token', tok.range, { token: '}' });
+      }
+      if (this.#isKeyword('_Static_assert')) {
+        items.push(yield* this.#staticAssert());
+        continue;
+      }
+      const { typeName } = yield* this.#specifiers(false);
+      if (this.#is(';')) {
+        const semi = yield* this.#take();
+        const spec = typeName.specifier;
+        if (spec.kind === 'record' && spec.tag === undefined && spec.items !== undefined) {
+          throw unsupported('anonymous_member', span(typeName.range, semi.range));
+        }
+        throw syntaxError('syntax.empty_declaration', span(typeName.range, semi.range));
+      }
+      if (this.#is(':')) {
+        yield* this.#take();
+        const width = yield* this.#conditional();
+        throw unsupported('bit_field', span(typeName.range, width.range));
+      }
+      const declarators: StructDeclarator[] = [];
+      for (;;) {
+        if (this.#is(':')) {
+          yield* this.#take();
+          const width = yield* this.#conditional();
+          throw unsupported('bit_field', span(typeName.range, width.range));
+        }
+        const declStart = this.#peek();
+        const decl = (yield* this.#declarator(false)) as Declarator;
+        if (hasFunctionPointer(decl.parts, false)) {
+          throw unsupported('function_pointer', span(typeName.range, decl.range));
+        }
+        if (this.#is(':')) {
+          yield* this.#take();
+          const width = yield* this.#conditional();
+          throw unsupported('bit_field', span(declStart.range, width.range));
+        }
+        declarators.push(
+          yield* this.#node({
+            name: decl.name,
+            nameRange: decl.nameRange,
+            parts: decl.parts,
+            range: decl.range,
+          }),
+        );
+        if (!this.#is(',')) break;
+        yield* this.#take();
+      }
+      const semi = yield* this.#expect(';');
+      hasMemberDecl = true;
+      items.push({
+        kind: 'member_decl',
+        type: typeName,
+        declarators,
+        range: span(typeName.range, semi.range),
+      });
+    }
+    const close = yield* this.#take();
+    this.#leave();
+    if (!hasMemberDecl) {
+      throw syntaxError('syntax.empty_struct', span(startToken.range, close.range));
+    }
+    return {
+      kind: 'record',
+      recordKind,
+      ...(tag !== undefined && { tag, tagRange }),
+      items,
+      range: span(startToken.range, close.range),
+    };
+  }
+
+  *#parseEnumSpecifier(startToken: Token): Gen<BaseSpecifier & { kind: 'enum' }> {
+    let tag: string | undefined;
+    let tagRange: Range | undefined;
+    let lastRange = startToken.range;
+    const maybeTag = this.#peek();
+    if (maybeTag.kind === 'identifier') {
+      yield* this.#take();
+      tag = maybeTag.name;
+      tagRange = maybeTag.range;
+      lastRange = maybeTag.range;
+    }
+    if (!this.#is('{')) {
+      if (tag === undefined) {
+        throw syntaxError('syntax.expected_identifier', this.#peek().range);
+      }
+      return {
+        kind: 'enum',
+        tag,
+        ...(tagRange !== undefined && { tagRange }),
+        range: span(startToken.range, lastRange),
+      };
+    }
+    const open = yield* this.#take();
+    this.#enter(open.range);
+    if (this.#is('}')) {
+      const close = yield* this.#take();
+      this.#leave();
+      throw syntaxError('syntax.empty_enum', span(startToken.range, close.range));
+    }
+    const enumerators: Enumerator[] = [];
+    while (!this.#is('}')) {
+      const ident = this.#peek();
+      if (ident.kind !== 'identifier') {
+        throw syntaxError('syntax.expected_identifier', ident.range);
+      }
+      yield* this.#take();
+      let value: Expression | undefined;
+      let endRange = ident.range;
+      if (this.#is('=')) {
+        yield* this.#take();
+        value = yield* this.#conditional();
+        endRange = value.range;
+      }
+      this.#shadowName(ident.name);
+      enumerators.push(
+        yield* this.#node({
+          name: ident.name,
+          nameRange: ident.range,
+          ...(value !== undefined && { value }),
+          range: span(ident.range, endRange),
+        }),
+      );
+      if (!this.#is(',')) break;
+      yield* this.#take();
+    }
+    const close = yield* this.#expect('}');
+    this.#leave();
+    return {
+      kind: 'enum',
+      ...(tag !== undefined && { tag, tagRange }),
+      enumerators,
+      range: span(startToken.range, close.range),
+    };
+  }
+
+  /** Parses an abstract type name for casts, `sizeof(type)`, `_Alignof(type)`, and `offsetof`. */
   *#typeName(): Gen<TypeName> {
     const { typeName } = yield* this.#specifiers(false);
     const declarator = yield* this.#declarator(true);
@@ -394,22 +604,21 @@ export class Parser {
     if (hasFunctionPointer(declarator.parts, true)) {
       throw unsupported('function_pointer', whole);
     }
-    return { kind: 'type_name', base: typeName.base, parts: declarator.parts, range: whole };
+    return {
+      kind: 'type_name',
+      specifier: typeName.specifier,
+      parts: declarator.parts,
+      range: whole,
+    };
   }
 
-  /** A keyword construct of a later phase, or not supported at all, keyed by its keyword. */
+  /** A keyword construct not supported at all or in a later phase, keyed by its keyword. */
   *#keywordConstruct(): Gen<DiagnosticError> {
     const token = (yield* this.#take()) as Token & { kind: 'keyword' };
     const keyword = token.keyword;
     let last: Token = token;
-    if (keyword === 'struct' || keyword === 'union' || keyword === 'enum') {
-      if (this.#peek().kind === 'identifier') last = yield* this.#take();
-      if (this.#is('{')) last = yield* this.#skipGroup();
-    } else if (
-      (keyword === '_Alignas' ||
-        keyword === '_Atomic' ||
-        keyword === '_Alignof' ||
-        keyword === '_Generic') &&
+    if (
+      (keyword === '_Alignas' || keyword === '_Atomic' || keyword === '_Generic') &&
       this.#is('(')
     ) {
       last = yield* this.#skipGroup();
@@ -425,7 +634,24 @@ export class Parser {
       throw syntaxError('syntax.invalid_storage_class', storageRange as Range);
     }
     if (this.#is(';')) {
-      throw syntaxError('syntax.empty_declaration', span(start.range, this.#peek().range));
+      const semi = yield* this.#take();
+      if (storage === 'static') {
+        throw syntaxError('syntax.invalid_storage_class', storageRange as Range);
+      }
+      const spec = typeName.specifier;
+      const declaresTagOrEnum =
+        storage === undefined &&
+        ((spec.kind === 'record' && spec.tag !== undefined) ||
+          (spec.kind === 'enum' && (spec.tag !== undefined || spec.enumerators !== undefined)));
+      if (!declaresTagOrEnum) {
+        throw syntaxError('syntax.empty_declaration', span(start.range, semi.range));
+      }
+      return yield* this.#node({
+        kind: 'declaration',
+        type: typeName,
+        declarators: [],
+        range: span(start.range, semi.range),
+      });
     }
     const declarators: Declarator[] = [];
     for (;;) {
@@ -435,6 +661,9 @@ export class Parser {
       }
       const firstPart = declarator.parts[0];
       if (firstPart?.kind === 'function' && declarators.length === 0 && this.#is('{')) {
+        if (storage === 'typedef') {
+          throw syntaxError('syntax.invalid_storage_class', storageRange as Range);
+        }
         if (!fileScope || firstPart.params.variadic) {
           const whole = span(start.range, (yield* this.#skipGroup()).range);
           throw unsupported(fileScope ? 'variadic_function' : 'extension', whole);
@@ -455,7 +684,8 @@ export class Parser {
           range: span(start.range, body.range),
         });
       }
-      if (!fileScope) this.#shadowName(declarator.name);
+      if (storage === 'typedef') this.#addTypedef(declarator.name);
+      else if (!fileScope) this.#shadowName(declarator.name);
       if (this.#is('=')) {
         yield* this.#take();
         declarator.init = yield* this.#initializer();
@@ -591,7 +821,7 @@ export class Parser {
     if (this.#isKeyword('void') && this.#is(')', 1)) yield* this.#take();
     else {
       const firstParam = this.#peek();
-      if (firstParam.kind === 'identifier' && this.#lookupTypedef(firstParam.name) === undefined) {
+      if (firstParam.kind === 'identifier' && !this.#isTypedef(firstParam.name)) {
         let close: Token = firstParam;
         while (!this.#is(')') && this.#peek().kind !== 'eof') close = yield* this.#take();
         if (this.#is(')')) close = yield* this.#take();
@@ -626,7 +856,7 @@ export class Parser {
     return yield* this.#node({
       type: {
         kind: 'type_name',
-        base: typeName.base,
+        specifier: typeName.specifier,
         parts: declarator.parts,
         range: typeRange,
       },
@@ -635,23 +865,25 @@ export class Parser {
     });
   }
 
-  /** An initializer: an expression, or a braced list (designators are a construct of 0.5). */
+  /** An initializer: an expression, or a braced list (with optional designators). */
   *#initializer(): Gen<Initializer> {
     if (!this.#is('{')) return yield* this.#assignment();
     const open = this.#peek();
     this.#enter(open.range);
     yield* this.#take();
-    const items: Initializer[] = [];
+    const items: InitializerItem[] = [];
     while (!this.#is('}')) {
+      let designators: MemberDesignatorPart[] | undefined;
       if (this.#is('.') || this.#is('[')) {
-        const start = this.#peek();
-        let last = start;
-        while (!this.#is('=') && !this.#is('}') && this.#peek().kind !== 'eof') {
-          last = yield* this.#take();
-        }
-        throw unsupported('designated_initializer', span(start.range, last.range));
+        designators = yield* this.#designatorChain(false);
+        yield* this.#expect('=');
       }
-      items.push(yield* this.#initializer());
+      const value = yield* this.#initializer();
+      const range =
+        designators !== undefined
+          ? span((designators[0] as MemberDesignatorPart).range, value.range)
+          : value.range;
+      items.push({ ...(designators !== undefined && { designators }), value, range });
       if (!this.#is(',')) break;
       yield* this.#take();
     }
@@ -659,6 +891,37 @@ export class Parser {
     const close = yield* this.#expect('}');
     this.#leave();
     return yield* this.#node({ kind: 'list', items, range: span(open.range, close.range) });
+  }
+
+  *#designatorChain(requireLeadingField: boolean): Gen<MemberDesignatorPart[]> {
+    const parts: MemberDesignatorPart[] = [];
+    if (requireLeadingField) {
+      const ident = this.#peek();
+      if (ident.kind !== 'identifier') {
+        throw syntaxError('syntax.expected_identifier', ident.range);
+      }
+      yield* this.#take();
+      parts.push({ kind: 'field', name: ident.name, range: ident.range });
+    }
+    while (this.#is('.') || this.#is('[')) {
+      if (this.#is('.')) {
+        const dot = yield* this.#take();
+        const ident = this.#peek();
+        if (ident.kind !== 'identifier') {
+          throw syntaxError('syntax.expected_identifier', ident.range);
+        }
+        yield* this.#take();
+        parts.push({ kind: 'field', name: ident.name, range: span(dot.range, ident.range) });
+      } else {
+        const lbrack = yield* this.#take();
+        this.#enter(lbrack.range);
+        const index = yield* this.#conditional();
+        const rbrack = yield* this.#expect(']');
+        this.#leave();
+        parts.push({ kind: 'index', index, range: span(lbrack.range, rbrack.range) });
+      }
+    }
+    return parts;
   }
 
   // Statements.
@@ -703,7 +966,7 @@ export class Parser {
       yield* this.#take();
       throw unsupported('goto', span(start.range, (yield* this.#take()).range));
     }
-    if (start.kind === 'identifier' && this.#lookupTypedef(start.name) !== undefined) {
+    if (start.kind === 'identifier' && this.#isTypedef(start.name)) {
       throw syntaxError('syntax.expected_statement', start.range);
     }
     if (start.kind !== 'keyword') return yield* this.#expressionStatement(start);
@@ -1017,7 +1280,7 @@ export class Parser {
     });
   }
 
-  /** Calls, subscripts, and postfix `++` and `--`; member access is of 0.5. */
+  /** Calls, subscripts, `.` / `->` member access, and postfix `++` and `--`. */
   *#postfix(): Gen<Expression> {
     let expression = yield* this.#primary();
     let levels = 0;
@@ -1039,9 +1302,23 @@ export class Parser {
         continue;
       }
       if (token.punctuator === '.' || token.punctuator === '->') {
-        let last = yield* this.#take();
-        if (this.#peek().kind === 'identifier') last = yield* this.#take();
-        throw unsupported('member_access', span(expression.range, last.range));
+        this.#enter(token.range);
+        levels++;
+        yield* this.#take();
+        const ident = this.#peek();
+        if (ident.kind !== 'identifier') {
+          throw syntaxError('syntax.expected_identifier', ident.range);
+        }
+        yield* this.#take();
+        expression = yield* this.#node({
+          kind: 'member',
+          object: expression,
+          member: ident.name,
+          arrow: token.punctuator === '->',
+          memberRange: ident.range,
+          range: span(expression.range, ident.range),
+        });
+        continue;
       }
       if (token.punctuator !== '(' && token.punctuator !== '++' && token.punctuator !== '--') break;
       this.#enter(token.range);
@@ -1078,10 +1355,30 @@ export class Parser {
     return expression;
   }
 
+  *#offsetof(): Gen<Expression> {
+    const start = yield* this.#take();
+    this.#enter(start.range);
+    yield* this.#expect('(');
+    const type = yield* this.#typeName();
+    yield* this.#expect(',');
+    const designator = yield* this.#designatorChain(true);
+    const close = yield* this.#expect(')');
+    this.#leave();
+    return yield* this.#node({
+      kind: 'offsetof',
+      type,
+      designator,
+      range: span(start.range, close.range),
+    });
+  }
+
   *#primary(): Gen<Expression> {
     const token = this.#peek();
     switch (token.kind) {
       case 'identifier':
+        if (token.name === 'offsetof' && this.#hasOffsetof && this.#is('(', 1)) {
+          return yield* this.#offsetof();
+        }
         yield* this.#take();
         return yield* this.#node({ kind: 'name', name: token.name, range: token.range });
       case 'integer':
@@ -1143,24 +1440,12 @@ export class Parser {
   }
 }
 
-function resolveSpecifierType(
-  baseSpec: 'void' | '_Bool' | 'char' | 'int' | 'float' | 'double' | 'typedef' | undefined,
+function resolveScalarBase(
+  baseSpec: 'void' | '_Bool' | 'char' | 'int' | 'float' | 'double' | undefined,
   sign: 'signed' | 'unsigned' | undefined,
   size: 'short' | 'long' | 'long long' | undefined,
-  isConst: boolean,
-  typedefType: Type | undefined,
   range: Range,
-): Type {
-  const withQualifiers = (base: BaseType, alias?: string): Type =>
-    scalarType(base, { ...(isConst && { const: true }), ...(alias !== undefined && { alias }) });
-
-  if (baseSpec === 'typedef') {
-    if (sign !== undefined || size !== undefined) {
-      throw syntaxError('syntax.invalid_type_specifiers', range);
-    }
-    const resolved = typedefType as Type;
-    return isConst ? qualifyConst(resolved) : resolved;
-  }
+): BaseType {
   if (
     baseSpec === 'void' ||
     baseSpec === '_Bool' ||
@@ -1170,17 +1455,14 @@ function resolveSpecifierType(
     if (sign !== undefined || size !== undefined) {
       throw syntaxError('syntax.invalid_type_specifiers', range);
     }
-    return withQualifiers(baseSpec);
+    return baseSpec;
   }
   if (baseSpec === 'char') {
     if (size !== undefined) throw syntaxError('syntax.invalid_type_specifiers', range);
-    const base = sign === 'signed' ? 'signed char' : sign === 'unsigned' ? 'unsigned char' : 'char';
-    return withQualifiers(base);
+    return sign === 'signed' ? 'signed char' : sign === 'unsigned' ? 'unsigned char' : 'char';
   }
-  if (size === 'short') return withQualifiers(sign === 'unsigned' ? 'unsigned short' : 'short');
-  if (size === 'long') return withQualifiers(sign === 'unsigned' ? 'unsigned long' : 'long');
-  if (size === 'long long') {
-    return withQualifiers(sign === 'unsigned' ? 'unsigned long long' : 'long long');
-  }
-  return withQualifiers(sign === 'unsigned' ? 'unsigned int' : 'int');
+  if (size === 'short') return sign === 'unsigned' ? 'unsigned short' : 'short';
+  if (size === 'long') return sign === 'unsigned' ? 'unsigned long' : 'long';
+  if (size === 'long long') return sign === 'unsigned' ? 'unsigned long long' : 'long long';
+  return sign === 'unsigned' ? 'unsigned int' : 'int';
 }

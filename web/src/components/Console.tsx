@@ -54,12 +54,38 @@ function RangeLink({ range, onReveal }: { range: Range; onReveal: (range: Range)
 /** The line after the output: the exit status, Stop, or the diagnostic with its call stack. */
 function End({ status, onReveal }: { status: RunStatus; onReveal: (range: Range) => void }) {
   switch (status.kind) {
-    case 'exited':
+    case 'exited': {
+      const { leaks } = status;
+      if (leaks === undefined) {
+        return (
+          <p className="end-line text-muted-foreground">
+            {m.console_exited({ status: formatNumber(status.status) })}
+          </p>
+        );
+      }
+      const more = leaks.totalBlocks - leaks.entries.length;
       return (
-        <p className="end-line text-muted-foreground">
-          {m.console_exited({ status: formatNumber(status.status) })}
-        </p>
+        <div className="end-line text-muted-foreground">
+          <p>{m.console_exited({ status: formatNumber(status.status) })}</p>
+          <p>
+            {m.console_leaks_summary({
+              blocks: m.console_leak_blocks({ count: leaks.totalBlocks }),
+              bytes: m.console_leak_bytes({ count: leaks.totalBytes }),
+            })}
+          </p>
+          <ol className="ml-4">
+            {leaks.entries.map((entry, i) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: leak entries never reorder once shown.
+              <li key={i}>
+                {m.console_leak_entry({ count: entry.size })}{' '}
+                <RangeLink range={entry.range} onReveal={onReveal} />
+              </li>
+            ))}
+            {more > 0 && <li>{m.console_more_leaks({ count: more })}</li>}
+          </ol>
+        </div>
       );
+    }
     case 'stopped':
       return <p className="end-line text-muted-foreground">{m.console_stopped()}</p>;
     case 'diagnostic': {

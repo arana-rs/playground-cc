@@ -546,6 +546,203 @@ int main() {
     ).toBeUndefined();
   });
 
+  it('checks phase 0.5 structs, unions, layout, offsetof, and member access', () => {
+    expect(
+      code(`#include <stddef.h>
+struct Inner { char c; int i; };
+struct Outer { char tag; struct Inner in; int arr[2]; double d; };
+_Static_assert(sizeof(struct Inner) == 8, "inner size");
+_Static_assert(_Alignof(struct Inner) == 4, "inner align");
+_Static_assert(offsetof(struct Inner, i) == 4, "inner.i");
+_Static_assert(sizeof(struct Outer) == 32, "outer size");
+_Static_assert(offsetof(struct Outer, in.i) == 8, "outer.in.i");
+_Static_assert(offsetof(struct Outer, arr[1]) == 16, "outer.arr[1]");
+_Static_assert(offsetof(struct Outer, d) == 24, "outer.d");
+union U { char bytes[5]; int n; };
+_Static_assert(sizeof(union U) == 8 && _Alignof(union U) == 4, "union layout");
+int main(void) {
+  struct Outer o = { .in.i = 7, .arr[1] = 9 };
+  return (int)offsetof(struct Outer, in) + o.in.i;
+}`),
+    ).toBeUndefined();
+
+    // Forward declaration and self-referential struct pointer.
+    expect(
+      code(`struct Node;
+struct Node *head;
+struct Node { int val; struct Node *next; };
+int main(void) { struct Node n = {1, 0}; head = &n; return head->val; }`),
+    ).toBeUndefined();
+
+    // Tag namespace vs ordinary namespace & block shadowing.
+    expect(
+      code(`struct S { int S; };
+int main(void) {
+  int S = 1;
+  { struct S { double S; } inner = { 2.5 }; S += (int)inner.S; }
+  return S;
+}`),
+    ).toBeUndefined();
+
+    // Constraints & diagnostics on structs/unions/members/offsetof.
+    expect(code('struct S { int x; int x; }; int main(void) { return 0; }')).toBe('name.redefined');
+    expect(code('struct S { int x; }; union S { int y; }; int main(void) { return 0; }')).toBe(
+      'type.conflicting_types',
+    );
+    expect(code('struct S { int x; }; struct S { int x; }; int main(void) { return 0; }')).toBe(
+      'name.redefined',
+    );
+    expect(code('struct S { int f(void); }; int main(void) { return 0; }')).toBe(
+      'type.function_member',
+    );
+    expect(code('struct S { struct S bad; }; int main(void) { return 0; }')).toBe(
+      'type.incomplete_type',
+    );
+    expect(construct('struct S { int n; int a[]; }; int main(void) { return 0; }')).toBe(
+      'flexible_array_member',
+    );
+    expect(code('struct S { int a[]; }; int main(void) { return 0; }')).toBe(
+      'type.incomplete_type',
+    );
+    expect(code('struct S { int a[]; int b; }; int main(void) { return 0; }')).toBe(
+      'type.incomplete_type',
+    );
+    expect(inMain('struct S; struct S s;')).toBe('type.incomplete_type');
+    expect(inMain('int x = 1; x.a;')).toBe('type.not_struct');
+    expect(inMain('int *p = 0; p->a;')).toBe('type.not_struct');
+    expect(inMain('struct S { int x; } s; s.y;')).toBe('type.unknown_member');
+    expect(inMain('struct S { int x; } *p = 0; p->y;')).toBe('type.unknown_member');
+    expect(code('#include <stddef.h>\nint main(void) { return (int)offsetof(int, x); }')).toBe(
+      'type.not_struct',
+    );
+    expect(
+      code(
+        '#include <stddef.h>\nstruct S { int x; }; int main(void) { return (int)offsetof(struct S, y); }',
+      ),
+    ).toBe('type.unknown_member');
+    expect(
+      code(
+        'struct S { int x; }; struct S f(void) { struct S s = {1}; return s; } int main(void) { f().x = 2; return 0; }',
+      ),
+    ).toBe('type.not_assignable');
+    expect(
+      code(
+        'struct S { int x; }; struct S f(void) { struct S s = {1}; return s; } int main(void) { return *&f().x; }',
+      ),
+    ).toBe('type.not_addressable');
+    expect(inMain('const struct S { int x; } s = {1}; s.x = 2;')).toBe('type.const_assign');
+    expect(
+      inMain('struct S { const int c; int m; } s = {1, 2}, t = {3, 4}; s.m = 5; s.c = 6;'),
+    ).toBe('type.const_assign');
+    expect(inMain('struct S { const int c; int m; } s = {1, 2}, t = {3, 4}; s = t;')).toBe(
+      'type.const_assign',
+    );
+    expect(inMain('struct S { int x; } s = {1}; if (s) return 1;')).toBe('type.incompatible_types');
+    expect(inMain('struct S { int x; } s = {1}; return !s;')).toBe('type.invalid_operands');
+    expect(inMain('struct S { int x; } s = {1}; return s == s;')).toBe('type.invalid_operands');
+    expect(inMain('struct S { int x; } s = {1}; s++;')).toBe('type.invalid_operands');
+    expect(inMain('struct S { int x; } s = {1}; s += 1;')).toBe('type.invalid_operands');
+    expect(
+      inMain('struct S { int x; } s = {1}; struct T { int x; } t = {1}; struct S u = 1 ? s : t;'),
+    ).toBe('type.incompatible_types');
+  });
+
+  it('checks phase 0.5 enums, typedefs, designated initializers, and heap stdlib', () => {
+    expect(
+      code(`enum Unsigned { A = 1, B = 5 };
+enum Signed { NEG = -1, POS };
+_Static_assert((enum Unsigned)-1 > 0, "unsigned enum");
+_Static_assert((enum Signed)-1 < 0, "signed enum");
+_Static_assert(NEG == -1 && POS == 0, "enum constants");
+int main(void) { enum Unsigned e = A; switch (e) { case A: return POS; default: return 1; } }`),
+    ).toBeUndefined();
+    expect(code('enum E { A = 2147483647, B }; int main(void) { return 0; }')).toBe(
+      'type.constant_overflow',
+    );
+    expect(code('enum E { A }; struct E { int x; }; int main(void) { return 0; }')).toBe(
+      'type.conflicting_types',
+    );
+    expect(code('enum E; int main(void) { return 0; }')).toBe('type.incomplete_type');
+    expect(inMain('enum E { A }; int *p = &A;')).toBe('type.not_addressable');
+
+    // User typedefs and alias preservation in diagnostics.
+    expect(
+      code(`#include <stdlib.h>
+typedef int Num;
+typedef int Num;
+typedef Num *NumPtr;
+typedef struct Node { Num val; struct Node *next; } Node;
+Num f(const NumPtr p) { return *p; }
+int main(void) {
+  Num x = 1;
+  const NumPtr p = &x;
+  Node *n = malloc(sizeof(Node));
+  n->val = f(p);
+  free(n);
+  return 0;
+}`),
+    ).toBeUndefined();
+    const aliasDiag = checkError(
+      'typedef struct P { int x; } Point; int main(void) { Point p = {1}; return p; }',
+    );
+    expect(aliasDiag).toMatchObject({
+      code: 'type.incompatible_types',
+      args: { from: 'Point', to: 'int' },
+    });
+    expect(inMain('typedef int *IP; int x = 1; const IP p = &x; p = 0;')).toBe('type.const_assign');
+    expect(inMain('typedef int *IP; int x = 1; const IP p = &x; *p = 2;')).toBeUndefined();
+    expect(code('typedef int T; typedef long T; int main(void) { return 0; }')).toBe(
+      'type.conflicting_types',
+    );
+    expect(code('typedef int T = 1; int main(void) { return 0; }')).toBe(
+      'type.invalid_initializer',
+    );
+
+    // Designated initializers + static address initializers + union override ops.
+    expect(
+      code(`struct Inner { int a, b; };
+struct Outer { struct Inner in; int arr[3]; };
+static struct Outer g = { .arr[2] = 9, .in.b = 4 };
+static int *gp = &g.arr[1];
+static int *ga = g.arr;
+int main(void) {
+  int u[] = { [3] = 5, 6 };
+  _Static_assert(sizeof u == 20, "unsized designated array");
+  return *gp + *ga + u[4] + g.arr[2];
+}`),
+    ).toBeUndefined();
+
+    const { program } = check(`
+struct S { union { int a; double b; } u; };
+int main(void) {
+  struct S s = { .u.b = 3.5, .u.a = 7 };
+  return s.u.a;
+}`);
+    const decl =
+      program.main.definition?.body.items.find((i) => i.kind === 'declaration')?.kind ===
+      'declaration'
+        ? program.main.definition.body.items[0]
+        : undefined;
+    if (decl?.kind !== 'declaration' || decl.declarators[0] === undefined)
+      throw new Error('missing decl');
+    const plan = program.initializers.get(decl.declarators[0]);
+    expect(plan?.kind).toBe('aggregate');
+    if (plan?.kind === 'aggregate') {
+      expect(plan.ops.some((op) => op.kind === 'zero')).toBe(true);
+    }
+
+    expect(inMain('int x = { .a = 1 };')).toBe('type.invalid_initializer');
+    expect(inMain('int a[2] = { [2] = 1 };')).toBe('type.invalid_initializer');
+    expect(inMain('int a[2] = { [-1] = 1 };')).toBe('type.invalid_array_size');
+    expect(inMain('struct S { int x; } s = { [0] = 1 };')).toBe('type.invalid_initializer');
+    expect(inMain('struct S { int x; } s = { .y = 1 };')).toBe('type.unknown_member');
+    expect(
+      code(
+        'struct S { int x; }; struct S s = {1}; static struct S g = s; int main(void) { return g.x; }',
+      ),
+    ).toBe('type.not_constant');
+  });
+
   it('charges one step per node and gives the same result in slices', () => {
     const text = `#include <stdio.h>\n${main('int a = 1; while (a < 5) a++; printf("%d", a); return 0;')}`;
     const whole = check(text);

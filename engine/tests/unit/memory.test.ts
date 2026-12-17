@@ -140,4 +140,94 @@ describe('Memory', () => {
     expect(fresh.address).toBe(p1.address);
     expect(fresh.alive).toBe(true);
   });
+
+  it('manages heap allocation limits, non-reused addresses, heap UBs, aggregate copies, and leak reports', () => {
+    const r2: Range = {
+      file: 'main.c',
+      start: { line: 2, column: 3 },
+      end: { line: 2, column: 12 },
+    };
+    const r3: Range = {
+      file: 'main.c',
+      start: { line: 3, column: 3 },
+      end: { line: 3, column: 12 },
+    };
+    // Limit = 40 bytes with 16 bytes overhead per block: 8-byte alloc takes 24 bytes.
+    const mem = new Memory(40, 16);
+    const b1 = mem.allocHeap(8n, false, RANGE);
+    expect(b1).not.toBeNull();
+    // Second 8-byte alloc would need 24 + 24 = 48 > 40 -> null.
+    expect(mem.allocHeap(8n, false, r2)).toBeNull();
+    // A 0-byte alloc takes 16 overhead bytes -> 24 + 16 = 40 <= 40 -> succeeds at higher address.
+    const b0 = mem.allocHeap(0n, true, r2);
+    expect(b0).not.toBeNull();
+    expect((b0 as Block).address).toBeGreaterThan((b1 as Block).address);
+
+    // Freeing restores budget, never reuses address, and catches use-after-free / double-free.
+    const p1 = mem.pointerTo(b1 as Block);
+    mem.freeBlock(b1 as Block);
+    expect(errorCode(() => mem.checkUse(p1, RANGE))).toBe('ub.use_after_free');
+    expect(errorCode(() => mem.checkHeapFree(p1, RANGE))).toBe('ub.double_free');
+    expect(mem.checkHeapFree(NULL_POINTER, RANGE)).toBeNull();
+
+    const b2 = mem.allocHeap(8n, true, r3);
+    expect(b2).not.toBeNull();
+    expect((b2 as Block).address).toBeGreaterThan((b0 as Block).address);
+
+    // checkHeapFree rejects non-heap, interior, and invalid pointers.
+    const g = mem.allocStatic(8, 8, false, 'g');
+    const s = mem.allocString(new Uint8Array([0x61]));
+    const frame = mem.allocFrame([{ size: 4, align: 4, readOnly: false, name: 'x' }]);
+    const l = frame.blocks[0] as Block;
+    expect(errorCode(() => mem.checkHeapFree(mem.pointerTo(g), RANGE))).toBe('ub.invalid_free');
+    expect(errorCode(() => mem.checkHeapFree(mem.pointerTo(s), RANGE))).toBe('ub.invalid_free');
+    expect(errorCode(() => mem.checkHeapFree(mem.pointerTo(l), RANGE))).toBe('ub.invalid_free');
+    expect(errorCode(() => mem.checkHeapFree(mem.pointerTo(b2 as Block, 1n), RANGE))).toBe(
+      'ub.invalid_free',
+    );
+    expect(
+      errorCode(() =>
+        mem.checkHeapFree(
+          { kind: 'pointer', block: null, offset: 0n, address: 123n, invalid: true },
+          RANGE,
+        ),
+      ),
+    ).toBe('ub.invalid_free');
+
+    // readAggregate / writeAggregate preserve unwritten bytes, tags, and provenance across structs.
+    const aggFrame = mem.allocFrame([
+      { size: 16, align: 8, readOnly: false, name: 'src' },
+      { size: 16, align: 8, readOnly: false, name: 'dst' },
+    ]);
+    const [src, dst] = aggFrame.blocks as [Block, Block];
+    mem.initScalar(src, 0, INT_TYPE, 77n);
+    // Leave bytes 4..7 unwritten (padding/uninitialized member), store pointer at offset 8.
+    mem.initScalar(src, 8, CHAR_PTR_TYPE, mem.pointerTo(g));
+    const agg = mem.readAggregate(mem.pointerTo(src), 16, RANGE);
+    mem.writeAggregate(mem.pointerTo(dst), agg, RANGE);
+    expect(mem.readScalar(mem.pointerTo(dst), INT_TYPE, RANGE)).toBe(77n);
+    expect(errorCode(() => mem.readScalar(mem.pointerTo(dst, 4n), INT_TYPE, RANGE))).toBe(
+      'ub.uninitialized_read',
+    );
+    const copiedPtr = mem.readScalar(mem.pointerTo(dst, 8n), CHAR_PTR_TYPE, RANGE);
+    expect(isPointerValue(copiedPtr) && copiedPtr.block === g).toBe(true);
+
+    // collectLeaks preserves allocation order and truncates entries while keeping totals.
+    expect(mem.collectLeaks(10)).toEqual({
+      entries: [
+        { size: 0, range: r2 },
+        { size: 8, range: r3 },
+      ],
+      totalBlocks: 2,
+      totalBytes: 8,
+    });
+    expect(mem.collectLeaks(1)).toEqual({
+      entries: [{ size: 0, range: r2 }],
+      totalBlocks: 2,
+      totalBytes: 8,
+    });
+    mem.freeBlock(b0 as Block);
+    mem.freeBlock(b2 as Block);
+    expect(mem.collectLeaks(10)).toBeUndefined();
+  });
 });

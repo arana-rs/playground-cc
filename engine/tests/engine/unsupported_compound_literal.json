@@ -1,0 +1,12 @@
+{
+  "output": "",
+  "diagnostic": {
+    "code": "unsupported.construct",
+    "args": { "construct": "compound_literal" },
+    "range": {
+      "file": "main.c",
+      "start": { "line": 6, "column": 20 },
+      "end": { "line": 6, "column": 40 }
+    }
+  }
+}

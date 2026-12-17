@@ -19,6 +19,7 @@ const at = (line: number, start: number, end = start) => ({
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
 /** Renders the page and starts a run. */
@@ -131,7 +132,7 @@ describe('end of a run', () => {
     const cases: [Diagnostic, string][] = [
       [{ code: 'unsupported.construct', args: { construct: 'cast' } }, 'Not supported: casts.'],
       [{ code: 'unsupported.construct', args: { construct: 'char' } }, 'Not supported: ‘char’.'],
-      [{ code: 'ub.use_after_free' as Diagnostic['code'], args: {} }, 'Error ub.use_after_free.'],
+      [{ code: 'ub.unknown_code' as Diagnostic['code'], args: {} }, 'Error ub.unknown_code.'],
       [
         { code: 'name.undeclared', args: { name: `a${ch(0x202e)}b` } },
         '‘aU+202Eb’ is not declared.',
@@ -374,5 +375,98 @@ describe('interactive input', () => {
     expect(output().querySelector('.eol-mark')).not.toBeNull();
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Copy output' })));
     expect(writeText).toHaveBeenCalledWith('Name? ');
+  });
+});
+
+describe('leak reports and 0.5 diagnostics', () => {
+  it('renders 0.5 heap diagnostics in English', () => {
+    for (const code of ['ub.use_after_free', 'ub.double_free', 'ub.invalid_free'] as const) {
+      const { runner, console } = started();
+      act(() => runner.last.ended({ reason: 'diagnostic', diagnostic: { code, args: {} } }));
+      expect(console.querySelector('.end-line')?.textContent).not.toContain(`Error ${code}`);
+      cleanup();
+    }
+  });
+
+  it('renders singular/plural leak reports, truncates entries, moves editor on click, and excludes leaks from Copy', async () => {
+    vi.useFakeTimers();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    const { runner, view, console } = started();
+    act(() => {
+      view.dispatch({
+        changes: { from: 0, to: view.state.doc.length, insert: 'line1\n123456789malloc(1);\n' },
+      });
+    });
+    act(() => runner.last.output('hi\n'));
+    act(() =>
+      runner.last.ended({
+        reason: 'exit',
+        status: 0,
+        leaks: {
+          entries: [{ size: 1, range: at(2, 10, 19) }],
+          totalBlocks: 1,
+          totalBytes: 1,
+        },
+      }),
+    );
+    expect(console.textContent).toContain('Program exited with status 0.');
+    expect(console.textContent).toContain('Memory leak: 1 block not freed (1 byte).');
+    expect([...console.querySelectorAll('li')].map((li) => li.textContent)).toEqual([
+      '1 byte allocated at line 2, column 10',
+    ]);
+    fireEvent.click(screen.getByRole('button', { name: 'line 2, column 10' }));
+    const { from, to } = view.state.selection.main;
+    expect([from, to]).toEqual([6 + 9, 6 + 18]);
+
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Copy output' })));
+    expect(writeText).toHaveBeenCalledWith('hi\n');
+    cleanup();
+
+    const second = started();
+    act(() =>
+      second.runner.last.ended({
+        reason: 'exit',
+        status: 0,
+        leaks: {
+          entries: [{ size: 16, range: at(4, 3, 15) }],
+          totalBlocks: 3,
+          totalBytes: 1024,
+        },
+      }),
+    );
+    expect(second.console.textContent).toContain('Memory leak: 3 blocks not freed (1,024 bytes).');
+    expect([...second.console.querySelectorAll('li')].map((li) => li.textContent)).toEqual([
+      '16 bytes allocated at line 4, column 3',
+      '2 more blocks',
+    ]);
+  });
+
+  it('translates leak reports in Spanish with singular/plural grammar', () => {
+    vi.spyOn(navigator, 'languages', 'get').mockReturnValue(['es']);
+    const runner = new FakeRunner();
+    render(<App runner={runner} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Ejecutar' }));
+    act(() =>
+      runner.last.ended({
+        reason: 'exit',
+        status: 0,
+        leaks: {
+          entries: [
+            { size: 1, range: at(2, 5) },
+            { size: 16, range: at(3, 5) },
+          ],
+          totalBlocks: 3,
+          totalBytes: 1000,
+        },
+      }),
+    );
+    const console = screen.getByRole('region', { name: 'Consola' });
+    expect(console.textContent).toContain('Fuga de memoria: 3 bloques sin liberar (1000 bytes).');
+    expect([...console.querySelectorAll('li')].map((li) => li.textContent)).toEqual([
+      '1 byte asignado en línea 2, columna 5',
+      '16 bytes asignados en línea 3, columna 5',
+      '1 bloque más',
+    ]);
   });
 });

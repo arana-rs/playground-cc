@@ -3,7 +3,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { type Diagnostic, LIMITS, type Limits, Run } from '../../src';
+import { type Diagnostic, type LeakReport, LIMITS, type Limits, Run } from '../../src';
 
 /** The expected end of a case. `limits` overrides the release's limits for this case only. */
 interface Expected {
@@ -12,6 +12,7 @@ interface Expected {
   output: string;
   diagnostic?: Diagnostic;
   status?: number;
+  leaks?: LeakReport;
 }
 
 const SLICE = 10_000;
@@ -32,7 +33,11 @@ function runToEnd(text: string, limits: Limits, input: string): Omit<Expected, '
       output += decoder.decode();
       const { end } = state;
       return end.reason === 'exit'
-        ? { output, status: end.status }
+        ? {
+            output,
+            status: end.status,
+            ...(end.leaks !== undefined && { leaks: end.leaks }),
+          }
         : { output, diagnostic: end.diagnostic };
     }
   }

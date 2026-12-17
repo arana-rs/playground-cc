@@ -628,4 +628,91 @@ describe('Undefined behavior', () => {
       ),
     ).toBe(1);
   });
+
+  it('executes 0.5 structs, unions, enums, designated initializers, and runtime sequencing', () => {
+    // Struct/union pass, return, and assign by value, copying uninitialized padding/members cleanly.
+    expect(
+      status(`
+        #include <stddef.h>
+        struct Pair { char tag; int val; char buf[3]; };
+        struct Pair make_pair(int v) {
+          struct Pair p = { .val = v, .buf = "ok", .tag = 'P' };
+          return p;
+        }
+        int take_pair(struct Pair p) {
+          struct Pair q = p;
+          return q.tag == 'P' && q.val == 7 && q.buf[1] == 'k' && make_pair(9).buf[0] == 'o';
+        }
+        int main(void) {
+          struct Pair raw;
+          raw.tag = 5;
+          struct Pair copy = raw;
+          union U { int i; struct { short a; short b; } s; } u = { .i = 0x11223344, .s = { .a = 12 } };
+          return take_pair(make_pair(7)) && copy.tag == 5 && u.s.a == 12 && u.s.b == 0
+            && offsetof(struct Pair, val) == 4 && offsetof(struct Pair, buf[2]) == 10;
+        }
+      `),
+    ).toBe(1);
+
+    // Trapping only on reading uninitialized scalar copied through struct assignment.
+    expect(
+      ub(
+        'struct S { int a; int b; }; int main(void) { struct S x; x.a = 1; struct S y = x; return y.b; }',
+      )?.code,
+    ).toBe('ub.uninitialized_read');
+
+    // Temporary array decay on non-lvalue struct access dies at end of full expression.
+    expect(
+      ub(
+        'struct S { int a[2]; }; struct S f(void) { struct S s = {{4, 5}}; return s; } int main(void) { int *p = f().a; return *p; }',
+      )?.code,
+    ).toBe('ub.dangling_pointer');
+
+    // Disjoint struct member accesses are allowed; overlapping or whole-struct unsequenced accesses fail.
+    expect(
+      status(
+        'struct S { int x; int y; }; int main(void) { struct S s = {1, 2}; s.x = s.y++; return s.x * 10 + s.y; }',
+      ),
+    ).toBe(23);
+    expect(
+      ub(
+        'struct S { int x; int y; }; int main(void) { struct S s = {1, 2}; s.x = s.x++; return 0; }',
+      )?.code,
+    ).toBe('ub.unsequenced');
+    expect(
+      ub('union U { int a; int b; }; int main(void) { union U u = {1}; u.a = u.b++; return 0; }')
+        ?.code,
+    ).toBe('ub.unsequenced');
+    expect(
+      ub(
+        'struct S { int x; }; int main(void) { struct S s = {1}, t = {2}; s = (s = t); return s.x; }',
+      )?.code,
+    ).toBe('ub.unsequenced');
+
+    // const member of non-const struct is not enforced at runtime via cast; const struct object IS.
+    expect(
+      status(
+        'struct S { const int x; int y; }; int main(void) { struct S s = {1, 2}; *(int *)&s.x = 9; return s.x; }',
+      ),
+    ).toBe(9);
+    expect(
+      ub(
+        'struct S { int x; }; int main(void) { const struct S s = {1}; *(int *)&s.x = 9; return s.x; }',
+      ),
+    ).toMatchObject({ code: 'ub.const_write', args: { name: 's' } });
+
+    // Local aggregate initializer yields step by step accurately across small slice sizes.
+    const slow = run(
+      'struct Big { int arr[8]; }; int main(void) { struct Big b = { .arr[5] = 42 }; return b.arr[5]; }',
+      { steps: 100 },
+      3,
+    );
+    expect(slow.status).toBe(42);
+    const out = run(
+      'struct Big { int arr[64]; }; int main(void) { struct Big b = { .arr[5] = 42 }; return b.arr[5]; }',
+      { steps: 10 },
+      3,
+    );
+    expect(out.diagnostic?.code).toBe('limit.steps');
+  });
 });

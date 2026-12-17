@@ -1,0 +1,4 @@
+orig=A:10 ret=Z:110
+head=H 2 3.5 next=T 99
+copy=C head=H
+sizes=12,16,40 offsets=4,16,32
