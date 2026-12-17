@@ -1,5 +1,5 @@
 // The standard library as the checker sees it: the subset's functions, by header, and the name of
-// every other C17 library function (design/libc.md#headers-and-functions).
+// every other C11 library function (design/libc.md#headers-and-functions).
 import { INT_TYPE, type Type, VOID_TYPE } from './types';
 
 /** A parameter type a library function takes: `string` is a `const char *`. */
@@ -38,8 +38,8 @@ export const SUBSET_FUNCTIONS: ReadonlyMap<string, LibraryFunction> = new Map(
 const withFloatVariants = (names: string): string[] =>
   names.split(' ').flatMap((name) => [name, `${name}f`, `${name}l`]);
 
-/** Every C17 library function, and function-like macro, by its name (Annex K excluded). */
-const C17_NAMES = [
+/** Every C11 library function, and function-like macro, by its name (Annex K excluded). */
+const C11_NAMES = [
   'assert',
   ...withFloatVariants(
     'cabs cacos cacosh carg casin casinh catan catanh ccos ccosh cexp cimag clog conj cpow cproj creal csin csinh csqrt ctan ctanh',
@@ -88,9 +88,9 @@ const C17_NAMES = [
   ),
 ];
 
-/** A C17 library function outside the subset: `unsupported.function` when the program uses it. */
+/** A C11 library function outside the subset: `unsupported.function` when the program uses it. */
 export function isUnsupportedFunction(name: string): boolean {
-  return C17_SET.has(name) && !SUBSET_FUNCTIONS.has(name);
+  return C11_SET.has(name) && !SUBSET_FUNCTIONS.has(name);
 }
 
-const C17_SET: ReadonlySet<string> = new Set(C17_NAMES);
+const C11_SET: ReadonlySet<string> = new Set(C11_NAMES);

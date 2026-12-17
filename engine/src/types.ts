@@ -1,4 +1,4 @@
-// C17 LP64 scalar types, promotions, usual arithmetic conversions, and runtime value conversions
+// C11 LP64 scalar types, promotions, usual arithmetic conversions, and runtime value conversions
 // (design/language.md#types, design/libc.md#headers-and-functions).
 import { DiagnosticError, type Range } from './diagnostic';
 
@@ -268,7 +268,7 @@ export function formatType(type: Type): string {
   return type.const ? `const ${name}` : name;
 }
 
-/** C17 6.3.1.1p2 integer promotions. */
+/** C11 6.3.1.1p2 integer promotions. */
 export function integerPromote(type: Type): Type {
   if (!isInteger(type)) return unqualify(type);
   const base = type.base as IntegerBaseType;
@@ -276,7 +276,7 @@ export function integerPromote(type: Type): Type {
   return unqualify(type);
 }
 
-/** C17 6.3.1.8 usual arithmetic conversions on LP64. */
+/** C11 6.3.1.8 usual arithmetic conversions on LP64. */
 export function usualArithmetic(a: Type, b: Type): Type {
   if (a.base === 'double' || b.base === 'double') return DOUBLE_TYPE;
   if (a.base === 'float' || b.base === 'float') return FLOAT_TYPE;
@@ -296,7 +296,7 @@ export function usualArithmetic(a: Type, b: Type): Type {
   return { base: sInfo.unsigned };
 }
 
-/** C17 6.5.2.2p6 default argument promotions for variadic calls. */
+/** C11 6.5.2.2p6 default argument promotions for variadic calls. */
 export function defaultPromote(type: Type): Type {
   if (type.base === 'float') return DOUBLE_TYPE;
   return integerPromote(type);

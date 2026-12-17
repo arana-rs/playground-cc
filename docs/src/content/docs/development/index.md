@@ -32,8 +32,8 @@ before a change is done.
 
 - **Unit tests** (Vitest) for the engine and the site.
 - **Oracle tests**: C programs whose expected output and exit status come from
-  GCC and Clang. `pnpm --filter engine oracle:generate` rewrites them in a
-  container with GCC 14 and Clang 19, building each program at `-O0` and `-O2`
+  GCC. `pnpm --filter engine oracle:generate` rewrites them in a
+  container with GCC 14, building each program at `-O0` and `-O2`
   and with sanitizers; the builds must agree.
 - **Engine tests**: programs with their expected output and diagnostic, at least
   one for every diagnostic.

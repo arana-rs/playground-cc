@@ -62,7 +62,7 @@ const PRECEDENCE: ReadonlyMap<string, number> = new Map([
   ['%', 10],
 ]);
 
-/** GNU extension keywords: in C17 they are reserved identifiers. */
+/** GNU extension keywords: in C11 they are reserved identifiers. */
 const EXTENSION_NAMES: ReadonlySet<string> = new Set([
   ...['__attribute__', '__attribute', '__typeof__', '__typeof', '__extension__', '__asm__'],
   ...['__asm', '__builtin_va_arg', '__label__', '__auto_type'],

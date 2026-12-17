@@ -32,7 +32,7 @@ Run from the repository root.
 - `docker compose -f deploy/compose.yaml up -d`: serves `web/dist/` as a deploy
   does, on port 8080 (`PLAYGROUND_PORT`, `PLAYGROUND_HOST_IP`).
 - `pnpm --filter engine oracle:generate [name...]`: rewrites the oracle tests'
-  expected results from GCC and Clang, in the compiler image (needs Docker).
+  expected results from GCC, in the compiler image (needs Docker).
 
 ## Working on the spec
 - The spec holds decisions only: no research notes, benchmarks, alternatives

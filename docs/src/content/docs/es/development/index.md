@@ -32,8 +32,8 @@ comprobación de enlaces del spec. Debe pasar antes de dar un cambio por hecho.
 
 - **Tests unitarios** (Vitest) del motor y del sitio.
 - **Tests de oráculo**: programas en C cuya salida y estado de salida esperados
-  vienen de GCC y Clang. `pnpm --filter engine oracle:generate` los regenera en
-  un contenedor con GCC 14 y Clang 19, compilando cada programa con `-O0` y `-O2`
+  vienen de GCC. `pnpm --filter engine oracle:generate` los regenera en
+  un contenedor con GCC 14, compilando cada programa con `-O0` y `-O2`
   y con sanitizers; las compilaciones deben coincidir.
 - **Tests del motor**: programas con su salida y diagnóstico esperados, al menos
   uno por cada diagnóstico.
@@ -45,7 +45,7 @@ comprobación de enlaces del spec. Debe pasar antes de dar un cambio por hecho.
   violación de la CSP los hace fallar.
 
 La CI los ejecuta todos en cada push, y regenera los resultados del oráculo
-cuando cambian los programas o la imagen de compiladores.
+cuando cambian los programas o la imagen del compilador.
 
 ## Licencias
 

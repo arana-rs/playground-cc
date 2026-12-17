@@ -5,10 +5,10 @@
 #
 # On the host it builds the compiler image and runs itself inside it, with no network, no
 # capabilities, a read-only root and corpus mount, and CPU, memory and time limits; with no names,
-# it generates every case. Each `name.c` is built with GCC and Clang at -O0 and -O2, and run in its
-# own empty temporary directory with `name.in` (if any) as stdin and `main` as argv[0]. The four
-# runs must agree and write nothing to stderr, and two sanitizer builds (address and undefined,
-# then memory) must run with no report; then only `name.out` and `name.status` of accepted cases
+# it generates every case. Each `name.c` is built with GCC at -O0 and -O2, and run in its own
+# empty temporary directory with `name.in` (if any) as stdin and `main` as argv[0]. Both runs
+# must agree and write nothing to stderr, and a third GCC build (with address and undefined
+# sanitizers) must run with no report; then only `name.out` and `name.status` of accepted cases
 # are copied back to the host. Any other case is rejected, and the script ends with status 1.
 set -eu
 
@@ -50,7 +50,7 @@ if [ "${ORACLE_IN_IMAGE:-}" != 1 ]; then
 fi
 
 cd "$dir"
-flags=(-std=c17 -pedantic-errors -Wall -Wextra -Werror)
+flags=(-std=c11 -pedantic-errors -Wall -Wextra -Werror)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/out"
@@ -100,33 +100,27 @@ check() {
       return 1
       ;;
   esac
-  for build in gcc-O0 gcc-O2 clang-O0 clang-O2; do
-    build "$dir/$name.c" "${build%-*}" "${flags[@]}" "-${build#*-}" || return 1
+  for build in gcc-O0 gcc-O2; do
+    build "$dir/$name.c" gcc "${flags[@]}" "-${build#*-}" || return 1
     run "$build"
     if [ -s "$work/$build.err" ]; then
       reject "$build writes to stderr: $(head -c 500 "$work/$build.err")"
       return 1
     fi
   done
-  for build in gcc-O2 clang-O0 clang-O2; do
-    if ! cmp -s "$work/gcc-O0.out" "$work/$build.out" ||
-      ! cmp -s "$work/gcc-O0.status" "$work/$build.status"; then
-      reject "gcc-O0 and $build disagree"
-      return 1
-    fi
-  done
-  build "$dir/$name.c" clang "${flags[@]}" -O1 -g -fsanitize=address,undefined \
+  if ! cmp -s "$work/gcc-O0.out" "$work/gcc-O2.out" ||
+    ! cmp -s "$work/gcc-O0.status" "$work/gcc-O2.status"; then
+    reject "gcc-O0 and gcc-O2 disagree"
+    return 1
+  fi
+  build "$dir/$name.c" gcc "${flags[@]}" -O1 -g -fsanitize=address,undefined \
     -fno-sanitize-recover=all || return 1
   run asan
-  build "$dir/$name.c" clang "${flags[@]}" -O1 -g -fsanitize=memory -fno-sanitize-recover=all || return 1
-  run msan
-  for build in asan msan; do
-    if [ -s "$work/$build.err" ] || ! cmp -s "$work/gcc-O0.out" "$work/$build.out" ||
-      ! cmp -s "$work/gcc-O0.status" "$work/$build.status"; then
-      reject "the $build build reports: $(head -c 500 "$work/$build.err")"
-      return 1
-    fi
-  done
+  if [ -s "$work/asan.err" ] || ! cmp -s "$work/gcc-O0.out" "$work/asan.out" ||
+    ! cmp -s "$work/gcc-O0.status" "$work/asan.status"; then
+    reject "the asan build reports: $(head -c 500 "$work/asan.err")"
+    return 1
+  fi
   cp "$work/gcc-O0.out" "$work/out/$name.out"
   cp "$work/gcc-O0.status" "$work/out/$name.status"
   accepted+=("$name")

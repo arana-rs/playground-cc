@@ -6,10 +6,10 @@ The C the engine accepts: the standard, the target platform, what is supported i
 
 ## Standard and target
 
-- **Standard**: C17 (ISO/IEC 9899:2018), with no GNU or other extensions.
+- **Standard**: C11 (ISO/IEC 9899:2011), with no GNU or other extensions.
 - **Target**: x86-64 Linux with the System V ABI (LP64). Every implementation-defined behavior is what GCC does there; the oracle tests run on that platform.
-- **Constraint violations are errors**: whatever C17 requires a diagnostic for stops the program before it starts, even where GCC only warns (calling an undeclared function, for example). Those codes (areas `syntax`, `name`, `type`) are added as each check is built, each with its row in [checks](#checks) and in [errors](errors.md).
-- **Order of evaluation**: where C17 leaves it unspecified (operands, function arguments), the engine evaluates left to right. A program whose output depends on that order is outside the GCC and Clang guarantee ([principles](README.md#principles)).
+- **Constraint violations are errors**: whatever C11 requires a diagnostic for stops the program before it starts, even where GCC only warns (calling an undeclared function, for example). Those codes (areas `syntax`, `name`, `type`) are added as each check is built, each with its row in [checks](#checks) and in [errors](errors.md).
+- **Order of evaluation**: where C11 leaves it unspecified (operands, function arguments), the engine evaluates left to right. A program whose output depends on that order is outside the GCC guarantee ([principles](README.md#principles)).
 - **Character set**: source and execution character set are UTF-8, as in GCC; a non-ASCII character in a string literal takes its UTF-8 bytes.
 - **Line breaks**: `\n` is the only one, the one the editor writes; a `\r` is whitespace, like a tab, so a `\` before `\r\n` splices no line. Diagnostic ranges count lines the same way ([errors](errors.md#format)).
 - **Empty parentheses**: `()` in a function declaration or definition means no parameters, like `(void)`; calling such a function with arguments is an error. Old-style (K&R) definitions are not supported.
@@ -39,15 +39,15 @@ Unmarked phases are MVP ([roadmap](roadmap.md)).
 
 | Phase | Constructs |
 |---|---|
-| 0.1 | Every C17 lexical element (comments, constants, escapes, trigraphs, digraphs, line splicing); `int` and `void`; functions with parameters and return values, recursion; local variables and block scope; arithmetic, comparison, logical, assignment and compound assignment operators (the bitwise ones from 0.2), `++`, `--`, `?:` and the comma operator; `if`, `else`, `while`, `do`, `for`, `switch`, `break`, `continue`, `return`; string literals as arguments of library functions; `#include` of the supported standard headers, the null directive and `#error` |
+| 0.1 | Every C11 lexical element (comments, constants, escapes, trigraphs, digraphs, line splicing); `int` and `void`; functions with parameters and return values, recursion; local variables and block scope; arithmetic, comparison, logical, assignment and compound assignment operators (the bitwise ones from 0.2), `++`, `--`, `?:` and the comma operator; `if`, `else`, `while`, `do`, `for`, `switch`, `break`, `continue`, `return`; string literals as arguments of library functions; `#include` of the supported standard headers, the null directive and `#error` |
 | 0.2 | Every integer type, `_Bool`, `float`, `double`; casts, integer promotions and the usual arithmetic conversions; bitwise operators and shifts; `sizeof`, `_Alignof`, `_Static_assert`; global variables, `static` (block and file scope) and `const`; object-like `#define` |
 | 0.3 | Arrays (multidimensional too) and their initializers; pointers, `&`, `*`, pointer arithmetic and comparison, `void *`, pointers to pointers, `NULL`; strings as `char` arrays; the `int main(int argc, char *argv[])` form |
 | 0.5 | `struct`, `union`, `enum`, `typedef`; `.` and `->`; structs assigned, passed and returned by value; designated initializers |
 | 0.9 (1.0) | Several files: `extern`, internal linkage across files (`static` at file scope), `#include "file.h"` up to the include depth ([limits](limits.md#run-limits)); function-like macros, `#undef`, `#if`, `#ifdef`, `#ifndef`, `#elif`, `#else`, `#endif`, `defined` |
 | 0.10 (1.0) | Function pointers |
 
-- **`main`**: `int main(void)` and `int main()` from 0.1 (`main` cannot be `static`). With the `argc`/`argv` form, `argc` is 1, `argv[0]` is a modifiable `"main"` and `argv[1]` is `NULL`, as C17 requires. Reaching the end of `main` returns 0, as C17 says. The exit status is the value returned by `main` or passed to `exit`, modulo 256, as Linux reports it.
-- **Constants in 0.1**: a character constant is an `int`, as C17 says. A floating constant, or an integer constant whose type is not `int` (a suffix, or a value too large for `int`), is a construct of 0.2.
+- **`main`**: `int main(void)` and `int main()` from 0.1 (`main` cannot be `static`). With the `argc`/`argv` form, `argc` is 1, `argv[0]` is a modifiable `"main"` and `argv[1]` is `NULL`, as C11 requires. Reaching the end of `main` returns 0, as C11 says. The exit status is the value returned by `main` or passed to `exit`, modulo 256, as Linux reports it.
+- **Constants in 0.1**: a character constant is an `int`, as C11 says. A floating constant, or an integer constant whose type is not `int` (a suffix, or a value too large for `int`), is a construct of 0.2.
 - **String literals in 0.1 and 0.2** are accepted only as arguments of a library function (`printf`, `puts`), the argument itself and not part of one (`puts(c ? "a" : "b")` is not); anywhere else they are an array, a construct of 0.3. A `0` where a library function takes a string is a null pointer, a construct of 0.3 too.
 - **Directives**: the null directive (`#` alone) does nothing. `#error` stops before the run with `directive.error`, carrying `message`, its tokens as written (empty when there are none). `#line` is not supported. `#include` of a supported standard header declares its functions from that point on and defines its macros as glibc does (`EOF` is `(-1)`).
 
@@ -100,7 +100,7 @@ Each of these stops the program before it starts with `unsupported.construct` ([
 | `wide_char` | Wide and Unicode character constants and strings (`L`, `u`, `U`, `u8` prefixes) |
 | `pragma` | Any `#pragma`, `#pragma once` included (header guards with `#ifndef` replace it), and the `_Pragma` operator |
 | `line_directive` | `#line` |
-| `extension` | GNU extensions (`__attribute__`, statement expressions, `__typeof__`, case ranges, nested functions, zero-length arrays). `typeof` is not one: in C17 it is an ordinary identifier, as GCC reads it with `-std=c17` |
+| `extension` | GNU extensions (`__attribute__`, statement expressions, `__typeof__`, case ranges, nested functions, zero-length arrays). `typeof` is not one: in C11 it is an ordinary identifier, as GCC reads it with `-std=c11` |
 
 ## Undefined behavior
 
@@ -126,25 +126,25 @@ Each check of a constraint violation before the run ([standard and target](#stan
 | `syntax.unterminated_char` | A `'` with no closing `'` on its line; the range runs to the end of the line |
 | `syntax.unterminated_string` | A `"` with no closing `"` on its line; the range runs to the end of the line |
 | `syntax.stray_character` | A character that starts no token (`$`, `@`, `` ` ``, a `\` outside a literal, a character not allowed in identifiers); carries `character` |
-| `syntax.invalid_identifier_character` | A universal character name in an identifier outside C17 Annex D.1, or an identifier starting with a character of Annex D.2; carries `character`, as written. UTF-8 characters of Annex D.1 are accepted in identifiers, as GCC does |
-| `syntax.invalid_ucn` | A universal character name that is incomplete or names a character C17 6.4.3 forbids (below U+00A0 except `$`, `@` and `` ` ``, a surrogate, past U+10FFFF); carries `ucn` |
+| `syntax.invalid_identifier_character` | A universal character name in an identifier outside C11 Annex D.1, or an identifier starting with a character of Annex D.2; carries `character`, as written. UTF-8 characters of Annex D.1 are accepted in identifiers, as GCC does |
+| `syntax.invalid_ucn` | A universal character name that is incomplete or names a character C11 6.4.3 forbids (below U+00A0 except `$`, `@` and `` ` ``, a surrogate, past U+10FFFF); carries `ucn` |
 | `syntax.invalid_escape` | A backslash in a literal followed by no escape sequence (`\q`, `\x` with no digit); carries `escape` |
 | `syntax.escape_out_of_range` | An octal or hex escape whose value does not fit in an `unsigned char`; carries `escape` |
 | `syntax.empty_char_constant` | `''` |
 | `syntax.invalid_number` | A number that is neither an integer nor a floating constant (`09`, `1x`, `0x`, `1e`, `1lL`); carries `number` |
-| `syntax.constant_too_large` | An integer constant no type of its list holds (C17 6.4.4.1); carries `number` |
-| `syntax.invalid_directive` | A `#` starting a line followed by a name C17 has no directive for (`#warning`, `#include_next`, `# 12`); carries `directive` |
+| `syntax.constant_too_large` | An integer constant no type of its list holds (C11 6.4.4.1); carries `number` |
+| `syntax.invalid_directive` | A `#` starting a line followed by a name C11 has no directive for (`#warning`, `#include_next`, `# 12`); carries `directive` |
 | `syntax.invalid_include` | An `#include` not followed by a header name (`<stdio.h>` or `"file.h"`) |
 | `syntax.extra_tokens` | Tokens after a directive's last one (`#include <stdio.h> x`); carries `directive` |
-| `syntax.directive_whitespace` | A form feed or vertical tab between the tokens of a directive (C17 6.10) |
-| `syntax.define_whitespace` | Missing whitespace between the macro name and its replacement list in `#define` (C17 6.10.3p3) |
-| `syntax.macro_redefined` | A macro redefined with a different replacement list (C17 6.10.3p2); carries `name` |
-| `syntax.invalid_paste` | `##` at the start or end of a `#define` replacement list, or producing an invalid preprocessing token (C17 6.10.3.3) |
+| `syntax.directive_whitespace` | A form feed or vertical tab between the tokens of a directive (C11 6.10) |
+| `syntax.define_whitespace` | Missing whitespace between the macro name and its replacement list in `#define` (C11 6.10.3p3) |
+| `syntax.macro_redefined` | A macro redefined with a different replacement list (C11 6.10.3p2); carries `name` |
+| `syntax.invalid_paste` | `##` at the start or end of a `#define` replacement list, or producing an invalid preprocessing token (C11 6.10.3.3) |
 | `syntax.expected_token` | A punctuator or keyword missing where the grammar needs it (`;` after a statement, `)`, `while` after `do`); carries `token`; the range is the token found instead |
 | `syntax.expected_expression` | An expression missing (`x = ;`, `{}` as an initializer) |
 | `syntax.expected_identifier` | A declarator without its name (`int = 1;`) or `#define` without a macro name |
 | `syntax.expected_string` | A string literal missing where expected (`_Static_assert` message) |
-| `syntax.expected_type` | A declaration without a type specifier (`main(void)`, a parameter without one); C17 has no implicit `int` |
+| `syntax.expected_type` | A declaration without a type specifier (`main(void)`, a parameter without one); C11 has no implicit `int` |
 | `syntax.expected_declaration` | Something other than a declaration or a function definition at file scope (a stray `}` or `;`) |
 | `syntax.expected_statement` | A declaration where only a statement may go: the body of `if`, `while`, `do` or `for`, or after a `case` or `default` label |
 | `syntax.invalid_type_specifiers` | An invalid combination of type specifiers (`int int`, `void int`, `short double`, `unsigned float`) |
@@ -155,7 +155,7 @@ Each check of a constraint violation before the run ([standard and target](#stan
 | `syntax.case_outside_switch` | A `case` or `default` label outside a `switch`; the range is the label |
 | `syntax.duplicate_default` | A second `default` label in one `switch` |
 | `syntax.for_declaration` | A function declared in the first clause of a `for` |
-| `name.undeclared` | A name used where no declaration of it is in scope, a function included (C17 has no implicit declarations); carries `name` |
+| `name.undeclared` | A name used where no declaration of it is in scope, a function included (C11 has no implicit declarations); carries `name` |
 | `name.redefined` | A name declared twice in one scope, other than repeated declarations of a function, or a function defined twice; carries `name`. Parameters share a scope with the outermost block of their function |
 | `name.unnamed_parameter` | A parameter without a name in a function definition |
 | `name.undefined_function` | A function called but defined nowhere, which a native build reports when linking; carries `name`; the range is its first call |
@@ -164,7 +164,7 @@ Each check of a constraint violation before the run ([standard and target](#stan
 | `type.void_value` | The value of a `void` expression used: in an operator, a condition, an initializer, an argument or a `return` |
 | `type.not_assignable` | An assignment, `++` or `--` on something other than a variable |
 | `type.const_assign` | Assigning, incrementing or decrementing a `const`-qualified variable; carries `name` |
-| `type.expected_integer` | A non-integer operand where C17 requires an integer (`%`, `~`, `&`, `|`, `^`, `<<`, `>>`, their compound assignments, `switch`, `case`, `_Static_assert`); carries `type` |
+| `type.expected_integer` | A non-integer operand where C11 requires an integer (`%`, `~`, `&`, `|`, `^`, `<<`, `>>`, their compound assignments, `switch`, `case`, `_Static_assert`); carries `type` |
 | `type.invalid_sizeof` | `sizeof` of `void` or a function, or `_Alignof` of `void`; carries `operator` (`sizeof` or `_Alignof`) |
 | `type.static_assert` | A `_Static_assert` whose condition evaluates to 0; carries `message` |
 | `type.not_callable` | A call of something other than a function |

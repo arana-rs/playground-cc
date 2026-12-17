@@ -176,7 +176,7 @@ int main() {
     expect(code('int main(void);')).toBe('name.missing_main');
   });
 
-  it('reports C17 library functions outside the subset, before undeclared names', () => {
+  it('reports C11 library functions outside the subset, before undeclared names', () => {
     expect(checkError(main('return strlen("x");'))).toMatchObject({
       code: 'unsupported.function',
       args: { name: 'strlen' },

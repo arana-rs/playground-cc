@@ -222,7 +222,7 @@ describe('Preprocessor', () => {
     expect(ppError('_Pragma x /*')?.code).toBe('unsupported.construct');
   });
 
-  it('reports directives C17 does not have', () => {
+  it('reports directives C11 does not have', () => {
     expect(ppError('#warning hi')).toEqual({
       code: 'syntax.invalid_directive',
       args: { directive: 'warning' },

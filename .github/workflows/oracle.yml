@@ -27,7 +27,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Builds the compiler image (pinned by digest, compilers from a dated snapshot) and runs every
+      # Builds the compiler image (pinned by digest, GCC from a dated snapshot) and runs every
       # case in it, with no network and with CPU, memory and time limits; a rejected case fails.
       # The expected files are written afresh, so one whose case is gone shows as deleted.
       - run: |

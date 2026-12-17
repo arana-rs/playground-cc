@@ -1,5 +1,5 @@
 // Oracle tests: each `name.c` here must write the bytes of `name.out` and end with the status of
-// `name.status`, which `generate.sh` wrote from GCC and Clang builds (design/testing.md#oracle-tests).
+// `name.status`, which `generate.sh` wrote from GCC builds (design/testing.md#oracle-tests).
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';

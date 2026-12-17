@@ -46,7 +46,7 @@ describe('types', () => {
     expect(defaultPromote(CHAR_TYPE).base).toBe('int');
   });
 
-  it('implements C17 LP64 usual arithmetic conversions', () => {
+  it('implements C11 LP64 usual arithmetic conversions', () => {
     expect(usualArithmetic(UNSIGNED_INT_TYPE, LONG_TYPE).base).toBe('long');
     expect(usualArithmetic(UNSIGNED_LONG_TYPE, LONG_LONG_TYPE).base).toBe('unsigned long long');
     expect(usualArithmetic(UNSIGNED_INT_TYPE, INT_TYPE).base).toBe('unsigned int');

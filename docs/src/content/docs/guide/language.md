@@ -1,24 +1,24 @@
 ---
 title: The C it accepts
-description: The subset of C17 that playground-cc 0.2 runs, and the undefined behavior it detects.
+description: The subset of C11 that playground-cc 0.2 runs, and the undefined behavior it detects.
 sidebar:
   order: 2
 ---
 
-playground-cc follows C17 as GCC and Clang read it with `-std=c17`, on x86-64
+playground-cc follows C11 as GCC reads it with `-std=c11`, on x86-64
 Linux: a program prints what a native build prints. Release 0.2 runs a scalar
 subset of it. Anything outside the subset stops before the run with a
 diagnostic that names it, never with a wrong result.
 
 ## The language
 
-- Every lexical element of C17: comments, constants, escapes, trigraphs,
+- Every lexical element of C11: comments, constants, escapes, trigraphs,
   digraphs and line splicing.
 - All LP64 scalar types: `void`, `_Bool`, `char` (signed, 1 byte),
   `signed char`, `unsigned char`, `short` and `unsigned short` (2 bytes),
   `int` and `unsigned int` (4 bytes), `long` and `unsigned long` (8 bytes),
   `long long` and `unsigned long long` (8 bytes), `float` (IEEE 754 single,
-  4 bytes) and `double` (IEEE 754 double, 8 bytes), with C17 integer promotions,
+  4 bytes) and `double` (IEEE 754 double, 8 bytes), with C11 integer promotions,
   usual arithmetic conversions, explicit casts, `sizeof` and `_Alignof`. A
   character constant (`'a'`) is an `int`, as in C.
 - Functions with parameters and return values, and recursion.
@@ -44,7 +44,7 @@ Everything else, like arrays, pointers, structs, unions, enums, user
 
 | Header | Contents |
 |---|---|
-| `<stdio.h>` | `printf` (all C17 conversions except `%n`, `%lc`, `%ls`, `%p` and `L`), `putchar`, `puts`, `EOF` |
+| `<stdio.h>` | `printf` (all C11 conversions except `%n`, `%lc`, `%ls`, `%p` and `L`), `putchar`, `puts`, `EOF` |
 | `<stdlib.h>` | `exit`, `EXIT_SUCCESS`, `EXIT_FAILURE` |
 | `<stdbool.h>` | `bool`, `true`, `false`, `__bool_true_false_are_defined` |
 | `<limits.h>` | Integer limit macros (`CHAR_BIT`, `INT_MIN`, `INT_MAX`, `LLONG_MAX`…) |
@@ -56,7 +56,7 @@ Everything else, like arrays, pointers, structs, unions, enums, user
   `g`, `G`, `a`, `A` and `%%`, with the flags `-`, `+`, space, `#` and `0`,
   width and precision (`*` included), and the length modifiers `hh`, `h`, `l`,
   `ll`, `j`, `z` and `t`, producing the same bytes as glibc (exact half-to-even
-  rounding for floats). Excluded valid C17 conversions (`%n`, `%lc`, `%ls`, `%p`
+  rounding for floats). Excluded valid C11 conversions (`%n`, `%lc`, `%ls`, `%p`
   and `L`) stop with `unsupported.conversion`.
 - Output is UTF-8 bytes, written as they are. `printf`, `putchar` and `puts`
   return what glibc returns.

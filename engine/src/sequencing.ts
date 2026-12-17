@@ -1,4 +1,4 @@
-// Which variables a full expression may access without sequencing, as C17 6.5p2 has it: a
+// Which variables a full expression may access without sequencing, as C11 6.5p2 has it: a
 // modification unsequenced with another modification or with a read of the same variable
 // (design/language.md#undefined-behavior). The analysis looks at every operand, evaluated or
 // not; the run then checks only what it evaluates.
@@ -89,7 +89,7 @@ export function conflicts(
         const writes = union(operands.map((o) => o.writes));
         if (!isUnsequenced(node)) {
           // `,` sequences its left operand before its right one; `&&` and `||` only when they
-          // evaluate the right one (C17 6.5.13p4), so the left one's writes may stay loose.
+          // evaluate the right one (C11 6.5.13p4), so the left one's writes may stay loose.
           const [left, right] = operands as [Accesses, Accesses];
           const comma = node.kind === 'binary' && node.operator === ',';
           const loose = comma ? right.loose : union([left.loose, right.loose]);

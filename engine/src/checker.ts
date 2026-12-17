@@ -225,7 +225,7 @@ export class Checker {
   }
 
   /**
-   * The symbol a name refers to. Calling an undeclared C17 library function outside the subset
+   * The symbol a name refers to. Calling an undeclared C11 library function outside the subset
    * is `unsupported.function`, not an undeclared name (design/libc.md#headers-and-functions).
    */
   #lookup(name: string, range: Range, called = false): Symbol {
@@ -893,7 +893,7 @@ export class Checker {
     }
   }
 
-  // Constant expressions (C17 6.6).
+  // Constant expressions (C11 6.6).
 
   #convertConstant(value: ScalarValue, from: Type, to: Type, range: Range): ScalarValue {
     try {
@@ -908,7 +908,7 @@ export class Checker {
 
   /**
    * Evaluates a checked constant expression. When `integerOnly` is true (`case`, `_Static_assert`),
-   * C17 6.6p6 forbids floating operands except an immediate floating constant under a cast.
+   * C11 6.6p6 forbids floating operands except an immediate floating constant under a cast.
    */
   #evalConstant(expression: Expression, integerOnly: boolean): ScalarValue {
     const notConstant = () => error('type.not_constant', expression.range);

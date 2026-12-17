@@ -1,4 +1,4 @@
-// Translation phases 1 to 3 (C17 5.1.1.2): trigraphs, line splicing, then preprocessing tokens.
+// Translation phases 1 to 3 (C11 5.1.1.2): trigraphs, line splicing, then preprocessing tokens.
 import { DiagnosticError, type Range } from './diagnostic';
 import type { SourceFile } from './source';
 import type { Steps } from './steps';
@@ -114,7 +114,7 @@ const PUNCTUATORS = [
   [...'[](){}.&*+-~!/%<>^|?:;=,#'],
 ].map((spellings) => new Set(spellings));
 
-/** The characters C17 allows in identifiers (Annex D.1), as inclusive ranges. */
+/** The characters C11 allows in identifiers (Annex D.1), as inclusive ranges. */
 const IDENTIFIER_RANGES = [
   [0xa8, 0xa8],
   [0xaa, 0xaa],
@@ -236,7 +236,7 @@ export class Lexer {
     if (close === undefined) return undefined;
     let end = start + 1;
     while (end < text.length && text.charAt(end) !== close && text.charAt(end) !== '\n') end++;
-    // C17 6.4.7: a header name holds at least one character.
+    // C11 6.4.7: a header name holds at least one character.
     if (text.charAt(end) !== close || end === start + 1) return undefined;
     this.#charge(start);
     return this.#token('header', start, end + 1);

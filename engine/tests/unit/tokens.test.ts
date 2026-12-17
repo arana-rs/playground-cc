@@ -93,7 +93,7 @@ describe('TokenStream', () => {
     );
   });
 
-  it('reads integer constants of every C17 type', () => {
+  it('reads integer constants of every C11 type', () => {
     expect(convert('0 42 017 0x7fffffff 0X1F 2147483647 000000000000000000000000000001')).toEqual([
       { kind: 'integer', value: 0n, type: 'int' },
       { kind: 'integer', value: 42n, type: 'int' },

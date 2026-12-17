@@ -22,7 +22,7 @@ Every diagnostic, with its code. The engine produces them all, except `engine.in
 | Code | When | Rule |
 |---|---|---|
 | `unsupported.construct` | Before the run: a C construct the engine does not support; carries `construct`, a fixed key the catalogs translate (`goto`, `vla`), and its range covers the whole construct. Also answers a construct whose phase has not been released yet | [language](language.md#not-supported) |
-| `unsupported.function` | Before the run: the program calls a C17 standard library function outside the subset; carries `name` | [libc](libc.md#headers-and-functions) |
+| `unsupported.function` | Before the run: the program calls a C11 standard library function outside the subset; carries `name` | [libc](libc.md#headers-and-functions) |
 | `unsupported.header` | Before the run: a standard header outside the subset, or any other system header; carries `header` | [libc](libc.md#headers-and-functions) |
 | `directive.error` | Before the run: an `#error` directive; carries `message`, its tokens as written | [language](language.md#supported-by-phase) |
 | `syntax.unterminated_comment` | Before the run: a comment that never ends | [language](language.md#checks) |
@@ -36,7 +36,7 @@ Every diagnostic, with its code. The engine produces them all, except `engine.in
 | `syntax.empty_char_constant` | Before the run: an empty character constant | [language](language.md#checks) |
 | `syntax.invalid_number` | Before the run: a malformed number; carries `number` | [language](language.md#checks) |
 | `syntax.constant_too_large` | Before the run: an integer constant too large for every type; carries `number` | [language](language.md#checks) |
-| `syntax.invalid_directive` | Before the run: a directive C17 does not have; carries `directive` | [language](language.md#checks) |
+| `syntax.invalid_directive` | Before the run: a directive C11 does not have; carries `directive` | [language](language.md#checks) |
 | `syntax.invalid_include` | Before the run: an `#include` without a header name | [language](language.md#checks) |
 | `syntax.extra_tokens` | Before the run: tokens after the end of a directive; carries `directive` | [language](language.md#checks) |
 | `syntax.directive_whitespace` | Before the run: a form feed or vertical tab inside a directive | [language](language.md#checks) |
@@ -67,7 +67,7 @@ Every diagnostic, with its code. The engine produces them all, except `engine.in
 | `type.void_value` | Before the run: the value of a `void` expression used | [language](language.md#checks) |
 | `type.not_assignable` | Before the run: an assignment, `++` or `--` on something other than a variable | [language](language.md#checks) |
 | `type.const_assign` | Before the run: assigning, incrementing or decrementing a `const` variable; carries `name` | [language](language.md#checks) |
-| `type.expected_integer` | Before the run: a non-integer operand where C17 requires an integer; carries `type` | [language](language.md#checks) |
+| `type.expected_integer` | Before the run: a non-integer operand where C11 requires an integer; carries `type` | [language](language.md#checks) |
 | `type.invalid_sizeof` | Before the run: `sizeof` of `void` or a function, or `_Alignof` of `void`; carries `operator` | [language](language.md#checks) |
 | `type.static_assert` | Before the run: a `_Static_assert` that failed; carries `message` | [language](language.md#checks) |
 | `type.not_callable` | Before the run: a call of something other than a function | [language](language.md#checks) |
@@ -105,7 +105,7 @@ Every diagnostic, with its code. The engine produces them all, except `engine.in
 | `ub.format_mismatch` | During the run: a `printf` or `scanf` argument that does not match its conversion; carries `conversion` and `type` | [libc](libc.md#printf) |
 | `ub.format_missing_argument` | During the run: fewer `printf` or `scanf` arguments than conversions; carries `conversion` | [libc](libc.md#printf) |
 | `ub.format_invalid` | During the run: a malformed conversion in a format; carries `conversion` | [libc](libc.md#printf) |
-| `unsupported.conversion` | During the run: a valid C17 `printf` or `scanf` conversion outside the subset (`%n`, `%Lf`); carries `conversion` | [libc](libc.md#printf) |
+| `unsupported.conversion` | During the run: a valid C11 `printf` or `scanf` conversion outside the subset (`%n`, `%Lf`); carries `conversion` | [libc](libc.md#printf) |
 | `assert.failed` | During the run: a failed `assert` (1.0); carries `expression` | [libc](libc.md#assert) |
 | `limit.output` | During the run: a write that would take the program's output past its size limit; carries `limit`, the limit in bytes | [engine](engine.md#execution-model) |
 | `limit.source` | Before the run: the source, all files together, is larger than its limit; carries `limit` | [limits](limits.md#run-limits) |

@@ -35,7 +35,7 @@ const ZERO = 0x30;
 const DIGITS = /^[0-9]$/;
 const FLAGS = '-+ #0';
 const SPECIFIERS = 'diouxXfFeEgGaAcspn%';
-/** Each length modifier, with the specifiers C17 allows it on (7.21.6.1p7). */
+/** Each length modifier, with the specifiers C11 allows it on (7.21.6.1p7). */
 const LENGTHS: ReadonlyMap<string, string> = new Map([
   ['hh', 'diouxXn'],
   ['h', 'diouxXn'],
@@ -222,7 +222,7 @@ export function* printf(call: LibraryCall): Task {
       yield* emitSegments(segments);
     }
   }
-  // Extra arguments were evaluated and are ignored, as C17 allows.
+  // Extra arguments were evaluated and are ignored, as C11 allows.
   return written;
 }
 

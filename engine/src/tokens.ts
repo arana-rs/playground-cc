@@ -1,4 +1,4 @@
-// Translation phases 5 to 7 (C17 5.1.1.2): escapes, string literal concatenation, and the
+// Translation phases 5 to 7 (C11 5.1.1.2): escapes, string literal concatenation, and the
 // conversion of preprocessing tokens into tokens.
 import { DiagnosticError, type Range, type SyntaxCode } from './diagnostic';
 import { parseFloatLiteral } from './float';
@@ -172,7 +172,7 @@ function strayError(token: PPToken): DiagnosticError {
 
 /**
  * A universal character name at `index` of a token's text (`é`, `\U0001F600`), checked
- * against C17 6.4.3: its code point and length.
+ * against C11 6.4.3: its code point and length.
  */
 function universalCharacter(token: PPToken, index: number): { code: number; length: number } {
   const text = token.text;
@@ -274,7 +274,7 @@ function digitsValue(digits: string, base: 8 | 10 | 16): bigint | undefined {
   return significant === '' ? 0n : BigInt(prefix + significant);
 }
 
-/** The first type of the constant's list (C17 6.4.4.1) that holds its value. */
+/** The first type of the constant's list (C11 6.4.4.1) that holds its value. */
 function integerType(
   value: bigint | undefined,
   decimal: boolean,

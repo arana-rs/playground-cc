@@ -1,25 +1,25 @@
 ---
 title: El C que acepta
-description: El subconjunto de C17 que ejecuta playground-cc 0.2, y el comportamiento indefinido que detecta.
+description: El subconjunto de C11 que ejecuta playground-cc 0.2, y el comportamiento indefinido que detecta.
 sidebar:
   order: 2
 ---
 
-playground-cc sigue C17 tal como lo leen GCC y Clang con `-std=c17`, en Linux
+playground-cc sigue C11 tal como lo lee GCC con `-std=c11`, en Linux
 x86-64: un programa imprime lo que imprime compilado de forma nativa. La versión
 0.2 ejecuta un subconjunto escalar. Todo lo que queda fuera se detiene antes de
 la ejecución con un diagnóstico que lo nombra, nunca con un resultado erróneo.
 
 ## El lenguaje
 
-- Todos los elementos léxicos de C17: comentarios, constantes, escapes,
+- Todos los elementos léxicos de C11: comentarios, constantes, escapes,
   trígrafos, dígrafos y continuación de línea.
 - Todos los tipos escalares LP64: `void`, `_Bool`, `char` (con signo, 1 byte),
   `signed char`, `unsigned char`, `short` y `unsigned short` (2 bytes), `int` y
   `unsigned int` (4 bytes), `long` y `unsigned long` (8 bytes), `long long` y
   `unsigned long long` (8 bytes), `float` (coma flotante simple IEEE 754, 4 bytes)
   y `double` (coma flotante doble IEEE 754, 8 bytes), con las promociones de
-  enteros de C17, las conversiones aritméticas habituales, conversiones
+  enteros de C11, las conversiones aritméticas habituales, conversiones
   explícitas (casts), `sizeof` y `_Alignof`. Una constante de carácter (`'a'`) es
   un `int`, como en C.
 - Funciones con parámetros y valores de retorno, y recursión.
@@ -47,7 +47,7 @@ detiene con `unsupported.construct`.
 
 | Cabecera | Contenido |
 |---|---|
-| `<stdio.h>` | `printf` (todas las conversiones de C17 salvo `%n`, `%lc`, `%ls`, `%p` y `L`), `putchar`, `puts`, `EOF` |
+| `<stdio.h>` | `printf` (todas las conversiones de C11 salvo `%n`, `%lc`, `%ls`, `%p` y `L`), `putchar`, `puts`, `EOF` |
 | `<stdlib.h>` | `exit`, `EXIT_SUCCESS`, `EXIT_FAILURE` |
 | `<stdbool.h>` | `bool`, `true`, `false`, `__bool_true_false_are_defined` |
 | `<limits.h>` | Macros de límites enteros (`CHAR_BIT`, `INT_MIN`, `INT_MAX`, `LLONG_MAX`…) |
@@ -59,7 +59,7 @@ detiene con `unsupported.construct`.
   `g`, `G`, `a`, `A` y `%%`, con los indicadores `-`, `+`, espacio, `#` y `0`,
   ancho y precisión (`*` incluido), y los modificadores de longitud `hh`, `h`,
   `l`, `ll`, `j`, `z` y `t`, produciendo los mismos bytes que glibc (redondeo
-  exacto al par más cercano para coma flotante). Las conversiones válidas de C17
+  exacto al par más cercano para coma flotante). Las conversiones válidas de C11
   excluidas (`%n`, `%lc`, `%ls`, `%p` y `L`) se detienen con
   `unsupported.conversion`.
 - La salida son bytes UTF-8, escritos tal cual. `printf`, `putchar` y `puts`

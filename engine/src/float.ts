@@ -19,7 +19,7 @@ export interface FloatFormatOptions {
 const f32View = new DataView(new ArrayBuffer(4));
 const f64View = new DataView(new ArrayBuffer(8));
 
-/** Parses a C17 decimal or hex floating constant (without its type suffix) to float or double. */
+/** Parses a C11 decimal or hex floating constant (without its type suffix) to float or double. */
 export function parseFloatLiteral(text: string, isFloat: boolean): number {
   if (/^0[xX]/.test(text)) return parseHexFloat(text, isFloat);
   return parseDecimalFloat(text, isFloat);

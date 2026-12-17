@@ -1,4 +1,4 @@
-// Translation phase 4 (C17 5.1.1.2) as 0.2 has it: `#include` of the supported standard headers
+// Translation phase 4 (C11 5.1.1.2) as 0.2 has it: `#include` of the supported standard headers
 // and their macros, object-like `#define` (with `##` pasting and hide-sets), the null directive
 // and `#error`; later directives are reported (design/language.md#supported-by-phase).
 import { DiagnosticError, type Range, type SyntaxCode } from './diagnostic';
