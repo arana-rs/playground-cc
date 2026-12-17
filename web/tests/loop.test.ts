@@ -45,7 +45,7 @@ describe('WorkerLoop', () => {
     run(1, STARTER_PROGRAM);
     queue.run();
     expect(text(messages)).toBe(
-      'Hello, world!\ndouble (64 bits, 15 digits): 3.14159265 | float: 3.14159274\nmask: 0x0f (ready: 1)\n',
+      'Hello, world! (13 chars)\nsum=100, count=4, last=40\nfile=main.c (argc=1), match=world!, end=(nil)\n',
     );
     expect(messages.at(-1)).toEqual({ type: 'ended', runId: 1, reason: 'exit', status: 0 });
   });

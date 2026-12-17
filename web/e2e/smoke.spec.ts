@@ -117,7 +117,7 @@ test.describe('the page', () => {
   test('runs the starter program in the Worker', async ({ page }) => {
     await page.getByRole('button', { name: 'Run' }).click();
     await expect(consoleRegion(page)).toHaveText(
-      /^Hello, world!\ndouble \(64 bits, 15 digits\): 3\.14159265 \| float: 3\.14159274\nmask: 0x0f \(ready: 1\)\nProgram exited with status 0\.$/,
+      /^Hello, world! \(13 chars\)\nsum=100, count=4, last=40\nfile=main\.c \(argc=1\), match=world!, end=\(nil\)\nProgram exited with status 0\.$/,
     );
   });
 

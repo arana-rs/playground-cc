@@ -1,36 +1,32 @@
 /** The program the editor starts with (design/frontend.md#saving-the-code). */
-export const STARTER_PROGRAM = `#include <float.h>
-#include <limits.h>
-#include <stdbool.h>
-#include <stddef.h>
-#include <stdint.h>
+export const STARTER_PROGRAM = `#include <stddef.h>
 #include <stdio.h>
+#include <string.h>
 
-#define BITS 4
-
-const double PI = 3.141592653589793;
-
-static uint32_t next_bit(void) {
-  static uint32_t bit = 1U;
-  uint32_t current = bit;
-  bit <<= 1;
-  return current;
+static int sum_range(const int *begin, const int *end) {
+  int total = 0;
+  for (const int *p = begin; p < end; p++) {
+    total += *p;
+  }
+  return total;
 }
 
-int main(void) {
-  printf("Hello, world!\\n");
+int main(int argc, char *argv[]) {
+  char message[32] = "Hello, world!";
+  printf("%s (%zu chars)\\n", message, strlen(message));
 
-  const size_t double_bits = sizeof(double) * CHAR_BIT;
-  const float pi_f = (float)PI;
-  printf("double (%zu bits, %d digits): %.8f | float: %.8f\\n",
-         double_bits, DBL_DIG, PI, pi_f);
+  int values[] = {10, 20, 30, 40};
+  const size_t count = sizeof(values) / sizeof(values[0]);
+  const int *end = values + count;
+  printf("sum=%d, count=%td, last=%d\\n",
+         sum_range(values, end), end - values, *(end - 1));
 
-  uint32_t mask = 0U;
-  for (int i = 0; i < BITS; i++) {
-    mask |= next_bit();
-  }
-  bool ready = (mask & 0x0fU) == 0x0fU;
-  printf("mask: %#04x (ready: %d)\\n", mask, ready);
+  char label[32];
+  strcpy(label, argv[0]);
+  strcat(label, ".c");
+  const char *word = strstr(message, "world");
+  printf("file=%s (argc=%d), match=%s, end=%p\\n",
+         label, argc, word != NULL ? word : "none", (void *)argv[argc]);
   return 0;
 }
 `;

@@ -10,7 +10,7 @@
 | **In the roadmap** | Will be built after 1.0. The architecture must not block it. The fragments mark it "(planned)" |
 | **Not on the roadmap** | Ideas that could be reconsidered, but nothing is built for them. The architecture does not account for them |
 
-Every phase keeps the tests of the earlier ones green: a phase is done when its own exit tests and all earlier ones pass.
+Every phase keeps the tests of the earlier ones green: a phase is done when its own exit tests and all earlier ones pass, and its default starter program (`web/src/starter.ts`) and release version (`web/package.json`) are updated for that phase.
 
 ## Alpha: up to the MVP
 
