@@ -8,6 +8,7 @@ export const STOP_TIMEOUT_MS = 2000;
 
 export interface RunCallbacks {
   output: (text: string) => void;
+  waitingInput?: () => void;
   /** The run's end; called once, last. */
   ended: (ended: RunEnded) => void;
 }
@@ -15,6 +16,8 @@ export interface RunCallbacks {
 interface Active {
   runId: number;
   callbacks: RunCallbacks;
+  /** Input / end-of-input messages sent by the UI during this run. */
+  sent: number;
   stopTimer?: ReturnType<typeof setTimeout>;
 }
 
@@ -41,8 +44,24 @@ export class Runner {
     // restarts in a loop.
     this.#worker ??= this.#spawn();
     const runId = ++this.#lastRunId;
-    this.#active = { runId, callbacks };
+    this.#active = { runId, callbacks, sent: 0 };
     this.#post({ type: 'run', runId, files });
+  }
+
+  /** Sends one line of input (without `\n`; the Worker appends it) to the active run. */
+  sendInput(text: string): void {
+    const active = this.#active;
+    if (active === undefined) return;
+    active.sent++;
+    this.#post({ type: 'input', runId: active.runId, text });
+  }
+
+  /** Closes `stdin` (EOF) for the active run. */
+  endInput(): void {
+    const active = this.#active;
+    if (active === undefined) return;
+    active.sent++;
+    this.#post({ type: 'end_input', runId: active.runId });
   }
 
   /** Stops the active run; past the timeout, terminates the Worker and ends the run as stopped. */
@@ -76,6 +95,10 @@ export class Runner {
     if (this.#active === undefined || message.runId !== this.#active.runId) return;
     if (message.type === 'output') {
       this.#active.callbacks.output(message.text);
+      return;
+    }
+    if (message.type === 'waiting_input') {
+      if (message.received >= this.#active.sent) this.#active.callbacks.waitingInput?.();
       return;
     }
     const { type: _type, runId: _runId, ...ended } = message;

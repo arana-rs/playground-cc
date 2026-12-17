@@ -21,6 +21,11 @@ const f64View = new DataView(new ArrayBuffer(8));
 
 /** Parses a C11 decimal or hex floating constant (without its type suffix) to float or double. */
 export function parseFloatLiteral(text: string, isFloat: boolean): number {
+  return parseFloatNumber(text, isFloat);
+}
+
+/** Parses a C11 decimal or hex floating-point number string (hex exponent optional) to float/double. */
+export function parseFloatNumber(text: string, isFloat: boolean): number {
   if (/^0[xX]/.test(text)) return parseHexFloat(text, isFloat);
   return parseDecimalFloat(text, isFloat);
 }
@@ -115,11 +120,11 @@ function compareScaled(num: bigint, den: bigint, exp: number): number {
 }
 
 function parseHexFloat(text: string, isFloat: boolean): number {
-  const match = /^0[xX]([0-9a-fA-F]*)(?:\.([0-9a-fA-F]*))?[pP]([+-]?[0-9]+)$/.exec(text);
+  const match = /^0[xX]([0-9a-fA-F]*)(?:\.([0-9a-fA-F]*))?(?:[pP]([+-]?[0-9]+))?$/.exec(text);
   if (match === null) throw new Error(`invalid hex float: ${text}`);
   const intHex = match[1] ?? '';
   const fracHex = match[2] ?? '';
-  const expVal = Number.parseInt(match[3] ?? '0', 10);
+  const expVal = match[3] !== undefined ? Number.parseInt(match[3], 10) : 0;
   const combined = intHex + fracHex;
   const nz = combined.search(/[1-9a-fA-F]/);
   if (nz === -1) return 0;

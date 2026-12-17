@@ -1,0 +1,25 @@
+{
+  "output": "",
+  "diagnostic": {
+    "code": "ub.format_mismatch",
+    "args": { "conversion": "%d", "type": "int" },
+    "range": {
+      "file": "main.c",
+      "start": { "line": 5, "column": 22 },
+      "end": { "line": 5, "column": 23 }
+    },
+    "stack": {
+      "frames": [
+        {
+          "function": "main",
+          "range": {
+            "file": "main.c",
+            "start": { "line": 5, "column": 22 },
+            "end": { "line": 5, "column": 23 }
+          }
+        }
+      ],
+      "total": 1
+    }
+  }
+}

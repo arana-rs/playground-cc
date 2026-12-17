@@ -1,5 +1,6 @@
 import { Checker, type Program } from './checker';
 import { type Diagnostic, DiagnosticError } from './diagnostic';
+import { InputStream } from './input';
 import { Interpreter } from './interpreter';
 import { Lexer } from './lexer';
 import type { Limits } from './limits';
@@ -17,6 +18,7 @@ export interface SourceInput {
 export interface RunOptions {
   files: SourceInput[];
   limits: Readonly<Limits>;
+  input?: string;
 }
 
 /** How a run ended: on its own with an exit status, or with a diagnostic. */
@@ -24,7 +26,10 @@ export type RunEnd =
   | { reason: 'exit'; status: number }
   | { reason: 'diagnostic'; diagnostic: Diagnostic };
 
-export type RunState = { state: 'running' } | { state: 'ended'; end: RunEnd };
+export type RunState =
+  | { state: 'running' }
+  | { state: 'waiting_input' }
+  | { state: 'ended'; end: RunEnd };
 
 /**
  * One run of a program. The caller advances it in slices of steps; between two calls the run
@@ -34,6 +39,7 @@ export class Run {
   readonly #steps: Steps;
   readonly #files: SourceFile[];
   readonly #limits: Readonly<Limits>;
+  readonly #input = new InputStream();
   #parser: Parser | undefined;
   #checker: Checker | undefined;
   #beforeRun: Generator<void, Program, void> | undefined;
@@ -44,6 +50,20 @@ export class Run {
     this.#files = options.files.map((file) => new SourceFile(file.name, file.text));
     this.#limits = options.limits;
     this.#steps = new Steps(options.limits.steps);
+    if (options.input !== undefined) {
+      this.#input.push(options.input);
+      this.#input.close();
+    }
+  }
+
+  /** Appends text to `stdin` (interactive lines usually end with `\n`). */
+  sendInput(text: string): void {
+    this.#input.push(text);
+  }
+
+  /** Signals end-of-file on `stdin` so further reads return EOF instead of waiting. */
+  endInput(): void {
+    this.#input.close();
   }
 
   /** Advances the run by about `maxSteps` steps: one piece of work may take it a little past. */
@@ -66,10 +86,17 @@ export class Run {
           if (this.#checker !== undefined) this.#checker.pauseAt = pauseAt;
           const translated = this.#beforeRun.next();
           if (!translated.done) return { state: 'running' };
-          this.#interpreter = new Interpreter(translated.value, this.#steps, this.#limits);
+          this.#interpreter = new Interpreter(
+            translated.value,
+            this.#steps,
+            this.#limits,
+            this.#input,
+          );
         }
         const status = this.#interpreter.advance(pauseAt);
-        if (status === undefined) return { state: 'running' };
+        if (status === undefined) {
+          return this.#interpreter.waitingInput ? { state: 'waiting_input' } : { state: 'running' };
+        }
         this.#end = { reason: 'exit', status };
       } catch (error) {
         if (!(error instanceof DiagnosticError)) throw error;

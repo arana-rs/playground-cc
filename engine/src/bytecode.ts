@@ -33,6 +33,7 @@ export type ArithmeticOperator = Exclude<BinaryOperator, ',' | '&&' | '||'>;
 export type Instruction =
   | { op: 'constant'; value: ScalarValue; type: Type; range?: Range }
   | { op: 'null_ptr'; range?: Range }
+  | { op: 'stdin_ptr'; range?: Range }
   | { op: 'addr_local'; slot: number; range?: Range }
   | { op: 'addr_static'; slot: number; range?: Range }
   | { op: 'addr_string'; slot: number; range?: Range }
@@ -733,6 +734,10 @@ class Compiler {
       }
       case 'name': {
         const symbol = this.#variable(expression);
+        if (symbol.builtin === 'stdin') {
+          this.#emit({ op: 'stdin_ptr', range: expression.range });
+          return;
+        }
         if (symbol.type.kind === 'array') {
           this.#emit({
             op: symbol.storage === 'local' ? 'addr_local' : 'addr_static',

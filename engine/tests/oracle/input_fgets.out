@@ -1,0 +1,13 @@
+n0=1 neg=1 keep=keep!
+n1=1 b0=0 b1=Y
+line0(len=5):[first]
+line1(len=1):[
+]
+line2(len=5):[long ]
+line3(len=5):[line!]
+line4(len=1):[
+]
+line5(len=5):[tail ]
+line6(len=5):[witho]
+line7(len=5):[ut nl]
+eof=1 untouched=still one_eof=1

@@ -114,11 +114,33 @@ test.describe('the page', () => {
     await page.goto('/');
   });
 
-  test('runs the starter program in the Worker', async ({ page }) => {
+  test('runs the interactive starter program in the Worker', async ({ page }) => {
+    const input = page.getByRole('textbox', { name: 'Input' });
+    const endButton = page.getByRole('button', { name: 'End of input' });
+    await expect(input).toBeDisabled();
+    await expect(endButton).toBeDisabled();
+
     await page.getByRole('button', { name: 'Run' }).click();
-    await expect(consoleRegion(page)).toHaveText(
-      /^Hello, world! \(13 chars\)\nsum=100, count=4, last=40\nfile=main\.c \(argc=1\), match=world!, end=\(nil\)\nProgram exited with status 0\.$/,
+    await expect(page.getByRole('status')).toHaveText('Waiting for input');
+    await expect(input).toBeEnabled();
+    await expect(input).toBeFocused();
+    await expect(consoleRegion(page).locator('.overflow-auto')).toHaveText('Your name: ');
+
+    await input.fill('Ada');
+    await input.press('Enter');
+    await expect(page.getByRole('status')).toHaveText('Waiting for input');
+    await expect(consoleRegion(page).locator('.overflow-auto')).toHaveText(
+      'Your name: Ada\nHello, Ada!\nTwo integers: ',
     );
+
+    await input.fill('20 22');
+    await input.press('Enter');
+    await expect(consoleRegion(page).locator('.overflow-auto')).toHaveText(
+      'Your name: Ada\nHello, Ada!\nTwo integers: 20 22\n20 + 22 = 42\nProgram exited with status 0.',
+    );
+    await expect(page.getByRole('status')).toHaveText('Exited with status 0');
+    await expect(input).toBeDisabled();
+    await expect(endButton).toBeDisabled();
   });
 
   test('stops an infinite loop', async ({ page }) => {
@@ -134,7 +156,19 @@ test.describe('the page', () => {
     );
     await page.clock.fastForward(1000);
     await page.getByRole('button', { name: 'Stop' }).click();
-    await expect(consoleRegion(page)).toHaveText('Program stopped.');
+    await expect(consoleRegion(page).locator('.overflow-auto')).toHaveText('Program stopped.');
+    await expect(page.getByRole('button', { name: 'Run' })).toBeVisible();
+  });
+
+  test('stops a program waiting for input', async ({ page }) => {
+    await page.clock.install();
+    await page.goto('/');
+    await setCode(page, '#include <stdio.h>\nint main(void) {\nreturn getchar();\n}\n');
+    await page.getByRole('button', { name: 'Run' }).click();
+    await expect(page.getByRole('status')).toHaveText('Waiting for input');
+    await page.clock.fastForward(1000);
+    await page.getByRole('button', { name: 'Stop' }).click();
+    await expect(consoleRegion(page).locator('.overflow-auto')).toHaveText('Program stopped.');
     await expect(page.getByRole('button', { name: 'Run' })).toBeVisible();
   });
 

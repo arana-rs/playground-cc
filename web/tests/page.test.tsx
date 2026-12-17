@@ -231,6 +231,24 @@ describe('phones', () => {
     expect(screen.queryByRole('tablist')).toBeNull();
     expect(screen.getByRole('textbox', { name: 'Code' }).textContent).toContain('// kept');
   });
+
+  it('marks the hidden Console tab when waiting for input and focuses input only when revealed', () => {
+    const { runner } = page();
+    fireEvent.click(screen.getByRole('button', { name: 'Run' }));
+    // Switch back to the Code tab while the program runs.
+    const codeTab = screen.getByRole('tab', { name: 'Code' });
+    fireEvent.click(codeTab);
+    codeTab.focus();
+    act(() => runner.last.waitingInput?.());
+    const consoleTab = screen.getByRole('tab', { name: 'Console · Waiting for input' });
+    expect(consoleTab.querySelector('[data-waiting-badge]')).not.toBeNull();
+    expect(document.activeElement).toBe(codeTab);
+    fireEvent.click(consoleTab);
+    expect(consoleTab.querySelector('[data-waiting-badge]')).toBeNull();
+    expect(document.activeElement).toBe(
+      screen.getByRole('textbox', { name: 'Input', hidden: false }),
+    );
+  });
 });
 
 describe('Ctrl+Enter', () => {
@@ -274,16 +292,16 @@ describe('Ctrl+Enter', () => {
     const run = screen.getByRole('button', { name: 'Run' });
     expect(run.getAttribute('aria-keyshortcuts')).toBe('Meta+Enter');
     expect(run.title).toBe('⌘+Enter');
-    expect(screen.getByRole('region', { name: 'Console' }).textContent).toBe(
-      'Press Run or ⌘+Enter to run your program.',
-    );
+    expect(
+      screen.getByRole('region', { name: 'Console' }).querySelector('.overflow-auto')?.textContent,
+    ).toBe('Press Run or ⌘+Enter to run your program.');
   });
 
   it('is named in the console hint and on the Run button', () => {
     page();
-    expect(screen.getByRole('region', { name: 'Console' }).textContent).toBe(
-      'Press Run or Ctrl+Enter to run your program.',
-    );
+    expect(
+      screen.getByRole('region', { name: 'Console' }).querySelector('.overflow-auto')?.textContent,
+    ).toBe('Press Run or Ctrl+Enter to run your program.');
     expect(screen.getByRole('button', { name: 'Run' }).getAttribute('aria-keyshortcuts')).toBe(
       'Control+Enter',
     );
@@ -312,6 +330,10 @@ describe('live region', () => {
       }),
     );
     expect(live().textContent).toBe('The program has no ‘main’ function.');
+    fireEvent.click(screen.getByRole('button', { name: 'Run' }));
+    expect(live().textContent).toBe('Running');
+    act(() => runner.last.waitingInput?.());
+    expect(live().textContent).toBe('Waiting for input');
   });
 
   it('announces the same text again as a new announcement', () => {

@@ -53,12 +53,14 @@ function setup<W extends FakeWorker>(create: () => W) {
   });
   const output: string[] = [];
   const ended: RunEnded[] = [];
+  let waits = 0;
   const start = (text = 'int main(void) { return 0; }') =>
     runner.run([{ name: 'main.c', text }], {
       output: (t) => output.push(t),
+      waitingInput: () => waits++,
       ended: (e) => ended.push(e),
     });
-  return { runner, workers, output, ended, start };
+  return { runner, workers, output, ended, getWaits: () => waits, start };
 }
 
 beforeEach(() => {
@@ -212,5 +214,35 @@ describe('Runner', () => {
     start();
     expect(workers).toHaveLength(2);
     expect(workers[1]?.sent.map((m) => m.type)).toEqual(['run']);
+  });
+
+  it('sends input and end_input through LoopWorker and ignores stale waiting_input counts', () => {
+    const { workers, output, ended, getWaits, start, runner } = setup(() => new LoopWorker());
+    runner.sendInput('ignored');
+    runner.endInput();
+
+    start(
+      '#include <stdio.h>\nint main(void) { int n = 0; scanf("%d", &n); printf("n=%d", n); return 0; }\n',
+    );
+    const worker = workers[0] as LoopWorker;
+    worker.queue.run();
+    expect(getWaits()).toBe(1);
+    runner.sendInput('7');
+    worker.queue.run();
+    expect(output.join('')).toBe('n=7');
+    expect(ended).toEqual([{ reason: 'exit', status: 0 }]);
+
+    // Stale waiting_input with received < sent is dropped.
+    const fake = setup(() => new FakeWorker());
+    fake.start();
+    const w = fake.workers[0] as FakeWorker;
+    fake.runner.sendInput('ahead');
+    fake.runner.endInput();
+    w.answer({ type: 'waiting_input', runId: 0, received: 2 });
+    w.answer({ type: 'waiting_input', runId: 1, received: 0 });
+    w.answer({ type: 'waiting_input', runId: 1, received: 1 });
+    expect(fake.getWaits()).toBe(0);
+    w.answer({ type: 'waiting_input', runId: 1, received: 2 });
+    expect(fake.getWaits()).toBe(1);
   });
 });

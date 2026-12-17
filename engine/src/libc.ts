@@ -2,10 +2,21 @@
 // that charges one step per byte it processes and pauses after each, so a long call runs
 // across slices like any other code (design/engine.md#execution-model).
 import { type Diagnostic, DiagnosticError, type Range } from './diagnostic';
-import { type FormatSegment, formatFloat } from './float';
+import { type FormatSegment, formatFloat, parseFloatNumber } from './float';
+import type { InputStream } from './input';
 import { type Memory, NULL_POINTER, type PointerValue, type RuntimeValue } from './memory';
 import type { Steps } from './steps';
-import { formatType, isCharType, isVoid, type Type } from './types';
+import {
+  formatType,
+  type IntegerBaseType,
+  isCharType,
+  isConstType,
+  isSigned,
+  isVoid,
+  type ScalarType,
+  type Type,
+  unqualify,
+} from './types';
 
 export type ArgumentValue = RuntimeValue;
 
@@ -23,12 +34,14 @@ export interface LibraryCall {
   range: Range;
   steps: Steps;
   memory: Memory;
+  /** Standard input byte stream. */
+  input: InputStream;
   /** Writes one byte of output, or stops with `limit.output`. */
   write(byte: number, range: Range): void;
 }
 
-/** A library function in progress; it ends with its return value. */
-export type Task = Generator<void, RuntimeValue, void>;
+/** A library function in progress; yields `'wait'` while blocked on `stdin`. */
+export type Task = Generator<'wait' | undefined, RuntimeValue, void>;
 
 const PERCENT = 0x25;
 const SPACE = 0x20;
@@ -55,9 +68,33 @@ function fail(code: Diagnostic['code'], range: Range, args: Diagnostic['args'] =
 }
 
 /** Pauses, then charges the step of the work that follows. */
-function* step(call: LibraryCall): Generator<void, void, void> {
+function* step(call: LibraryCall): Generator<undefined, void, void> {
   yield;
   call.steps.charge(1, call.range);
+}
+
+function isSpaceByte(byte: number): boolean {
+  return byte === SPACE || (byte >= 0x09 && byte <= 0x0d);
+}
+
+function* waitForInput(call: LibraryCall): Generator<'wait', void, void> {
+  while (call.input.peek() === 'wait') yield 'wait';
+}
+
+function* peekInput(call: LibraryCall): Generator<'wait', number | 'eof', void> {
+  yield* waitForInput(call);
+  return call.input.peek() as number | 'eof';
+}
+
+function* skipInputWhitespace(
+  call: LibraryCall,
+): Generator<'wait' | undefined, number | 'eof', void> {
+  for (;;) {
+    const ch = yield* peekInput(call);
+    if (ch === 'eof' || !isSpaceByte(ch)) return ch;
+    yield* step(call);
+    call.input.readByte();
+  }
 }
 
 function ptrAt(memory: Memory, base: PointerValue, offset: bigint, range: Range): PointerValue {
@@ -86,6 +123,58 @@ export function* putchar(call: LibraryCall): Task {
   yield* step(call);
   call.write(byte, call.range);
   return BigInt(byte);
+}
+
+/** `getchar`: reads one byte from `stdin`, or returns `EOF` (`-1`). */
+export function* getchar(call: LibraryCall): Task {
+  yield* waitForInput(call);
+  yield* step(call);
+  const byte = call.input.readByte();
+  return byte === 'eof' ? -1n : BigInt(byte as number);
+}
+
+/**
+ * `fgets`: reads at most `n - 1` characters from `stream` (`stdin`) into `s`, stopping after a
+ * newline or EOF, and writes a terminating NUL. Returns `NULL` when `n <= 0` or at immediate EOF.
+ */
+export function* fgets(call: LibraryCall): Task {
+  const s = call.args[0]?.value as PointerValue;
+  const n = BigInt.asIntN(32, call.args[1]?.value as bigint);
+  const stream = call.args[2]?.value as PointerValue;
+  const rS = call.ranges[0] ?? call.range;
+  const rStream = call.ranges[2] ?? call.range;
+
+  call.memory.checkStdin(stream, rStream);
+  if (n <= 0n) {
+    yield* step(call);
+    return NULL_POINTER;
+  }
+  call.memory.checkAccess(s, 1, true, rS);
+  if (n === 1n) {
+    yield* step(call);
+    call.memory.writeByte(s, 0, rS);
+    return s;
+  }
+
+  const first = yield* peekInput(call);
+  if (first === 'eof') {
+    yield* step(call);
+    return NULL_POINTER;
+  }
+
+  let count = 0n;
+  while (count < n - 1n) {
+    const ch = yield* peekInput(call);
+    if (ch === 'eof') break;
+    yield* step(call);
+    call.input.readByte();
+    call.memory.writeByte(ptrAt(call.memory, s, count, rS), ch, rS);
+    count++;
+    if (ch === 0x0a) break;
+  }
+  yield* step(call);
+  call.memory.writeByte(ptrAt(call.memory, s, count, rS), 0, rS);
+  return s;
 }
 
 /** `puts`: writes its string and a newline, and returns what glibc returns, the bytes written. */
@@ -135,7 +224,7 @@ function* copyStringTail(
   rSrc: Range,
   initialCheckDstOffset: bigint,
   fnName: string,
-): Generator<void, void, void> {
+): Generator<undefined, void, void> {
   const srcBlock = call.memory.checkUse(src, rSrc);
   const dstBlock = call.memory.checkUse(dst, rDst);
   if (dstBlock.id !== srcBlock.id) {
@@ -526,13 +615,13 @@ export function* printf(call: LibraryCall): Task {
   const readFormat = (offset: bigint): number =>
     call.memory.readByte(ptrAt(call.memory, formatPtr, offset, formatRange), formatRange);
 
-  const write = function* (byte: number): Generator<void, void, void> {
+  const write = function* (byte: number): Generator<undefined, void, void> {
     yield* step(call);
     call.write(byte, call.range);
     written++;
   };
 
-  const emitSegments = function* (segments: FormatSegment[]): Generator<void, void, void> {
+  const emitSegments = function* (segments: FormatSegment[]): Generator<undefined, void, void> {
     for (const seg of segments) {
       if (seg.kind === 'bytes') {
         for (const byte of seg.bytes) yield* write(byte);
@@ -845,6 +934,31 @@ function formatInteger(
   return segments;
 }
 
+function* readUtf8Tail(
+  readFormat: (offset: bigint) => number,
+  start: bigint,
+  bytes: number[],
+  take: () => Generator<undefined, void, void>,
+): Generator<undefined, void, void> {
+  const lead = readFormat(start + BigInt(bytes.length));
+  if (lead === 0) return;
+  const size =
+    lead >= 0xc2 && lead <= 0xdf
+      ? 2
+      : lead >= 0xe0 && lead <= 0xef
+        ? 3
+        : lead >= 0xf0 && lead <= 0xf4
+          ? 4
+          : 1;
+  const end = bytes.length + size;
+  yield* take();
+  while (bytes.length < end) {
+    const b = readFormat(start + BigInt(bytes.length));
+    if (b === 0 || (b & 0xc0) !== 0x80) break;
+    yield* take();
+  }
+}
+
 /**
  * Reads the conversion at `start`, one step per byte, and returns its bytes and the next offset:
  * after `%`, its flags, width, precision and length modifier, and the next UTF-8 character, or at
@@ -854,14 +968,14 @@ function* readConversion(
   call: LibraryCall,
   readFormat: (offset: bigint) => number,
   start: bigint,
-): Generator<void, { bytes: Uint8Array; nextOffset: bigint }, void> {
+): Generator<undefined, { bytes: Uint8Array; nextOffset: bigint }, void> {
   const bytes: number[] = [];
   const peek = (): number => readFormat(start + BigInt(bytes.length));
   const peekChar = (): string => {
     const b = peek();
     return b === 0 ? '' : String.fromCharCode(b);
   };
-  const take = function* (): Generator<void, void, void> {
+  const take = function* (): Generator<undefined, void, void> {
     yield* step(call);
     bytes.push(peek());
   };
@@ -882,25 +996,507 @@ function* readConversion(
     }),
   );
   for (const _ of length ?? '') yield* take();
-  const lead = peek();
-  if (lead === 0)
-    return { bytes: Uint8Array.from(bytes), nextOffset: start + BigInt(bytes.length) };
-  const size =
-    lead >= 0xc2 && lead <= 0xdf
-      ? 2
-      : lead >= 0xe0 && lead <= 0xef
-        ? 3
-        : lead >= 0xf0 && lead <= 0xf4
-          ? 4
-          : 1;
-  const end = bytes.length + size;
-  yield* take();
-  while (bytes.length < end) {
+  yield* readUtf8Tail(readFormat, start, bytes, take);
+  return { bytes: Uint8Array.from(bytes), nextOffset: start + BigInt(bytes.length) };
+}
+
+const SCAN_SPECIFIERS = 'diouxXaAeEfFgGcspn%';
+const SCAN_LENGTHS: ReadonlyMap<string, string> = new Map([
+  ['hh', 'diouxXn'],
+  ['h', 'diouxXn'],
+  ['l', 'diouxXnaAeEfFgGcs['],
+  ['ll', 'diouxXn'],
+  ['j', 'diouxXn'],
+  ['z', 'diouxXn'],
+  ['t', 'diouxXn'],
+  ['L', 'aAeEfFgG'],
+]);
+
+interface ParsedScanConversion {
+  suppress: boolean;
+  width: bigint | undefined;
+  length: string | undefined;
+  specifier: string;
+  negated?: boolean;
+  scanBytes?: number[];
+}
+
+function matchesScanTarget(specifier: string, length: string | undefined, type: Type): boolean {
+  if (type.kind !== 'pointer' || isConstType(type.target)) return false;
+  const target = type.target;
+  if (specifier === 'c' || specifier === 's' || specifier === '[' || length === 'hh') {
+    return isCharType(target);
+  }
+  if ('fFeEgGaA'.includes(specifier)) {
+    return target.kind === 'scalar' && target.base === (length === 'l' ? 'double' : 'float');
+  }
+  if (length === 'h') {
+    return (
+      target.kind === 'scalar' && (target.base === 'short' || target.base === 'unsigned short')
+    );
+  }
+  if (length === 'll') return matchesLongLong(target);
+  if (length === 'l' || length === 'j' || length === 'z' || length === 't') {
+    return matchesLong(target);
+  }
+  return matchesInt(target);
+}
+
+function buildScanTable(bytes: readonly number[], negated: boolean): boolean[] {
+  const table = new Array<boolean>(256).fill(false);
+  for (let i = 0; i < bytes.length; i++) {
+    const start = bytes[i] as number;
+    if (bytes[i + 1] === 0x2d && i + 2 < bytes.length && start <= (bytes[i + 2] as number)) {
+      const end = bytes[i + 2] as number;
+      for (let b = start; b <= end; b++) table[b] = true;
+      i += 2;
+    } else {
+      table[start] = true;
+    }
+  }
+  if (negated) {
+    for (let b = 0; b < 256; b++) table[b] = !table[b];
+  }
+  return table;
+}
+
+function* readScanConversion(
+  call: LibraryCall,
+  readFormat: (offset: bigint) => number,
+  start: bigint,
+  formatRange: Range,
+): Generator<undefined, { parsed: ParsedScanConversion; nextOffset: bigint }, void> {
+  const bytes: number[] = [];
+  const peek = (): number => readFormat(start + BigInt(bytes.length));
+  const peekChar = (): string => {
     const b = peek();
-    if (b === 0 || (b & 0xc0) !== 0x80) break;
+    return b === 0 ? '' : String.fromCharCode(b);
+  };
+  const take = function* (): Generator<undefined, void, void> {
+    yield* step(call);
+    bytes.push(peek());
+  };
+
+  yield* take(); // '%'
+  let suppress = false;
+  if (peekChar() === '*') {
+    suppress = true;
     yield* take();
   }
-  return { bytes: Uint8Array.from(bytes), nextOffset: start + BigInt(bytes.length) };
+  let widthDigits = '';
+  while (DIGITS.test(peekChar())) {
+    widthDigits += peekChar();
+    yield* take();
+  }
+  const length = ['hh', 'h', 'll', 'l', 'j', 'z', 't', 'L'].find((l) =>
+    [...l].every((c, k) => {
+      const b = readFormat(start + BigInt(bytes.length + k));
+      return b !== 0 && String.fromCharCode(b) === c;
+    }),
+  );
+  for (const _ of length ?? '') yield* take();
+
+  let parsed: ParsedScanConversion | undefined;
+  let specifier = '';
+  if (peekChar() === '[') {
+    yield* take();
+    let negated = false;
+    if (peekChar() === '^') {
+      negated = true;
+      yield* take();
+    }
+    const scanBytes: number[] = [];
+    if (peekChar() === ']') {
+      scanBytes.push(peek());
+      yield* take();
+    }
+    while (peek() !== 0 && peekChar() !== ']') {
+      scanBytes.push(peek());
+      yield* take();
+    }
+    if (peekChar() === ']') {
+      yield* take();
+      specifier = '[';
+      parsed = {
+        suppress,
+        width: widthDigits.length > 0 && widthDigits[0] !== '0' ? BigInt(widthDigits) : undefined,
+        length,
+        specifier,
+        negated,
+        scanBytes,
+      };
+    }
+  } else {
+    const specStart = bytes.length;
+    yield* readUtf8Tail(readFormat, start, bytes, take);
+    specifier = decode(Uint8Array.from(bytes.slice(specStart)));
+    if (SCAN_SPECIFIERS.includes(specifier)) {
+      parsed = {
+        suppress,
+        width: widthDigits.length > 0 && widthDigits[0] !== '0' ? BigInt(widthDigits) : undefined,
+        length,
+        specifier,
+      };
+    }
+  }
+
+  const conversion = decode(Uint8Array.from(bytes));
+  if (
+    parsed === undefined ||
+    (widthDigits.length > 0 && widthDigits[0] === '0') ||
+    (specifier === '%' && conversion !== '%%') ||
+    (specifier === 'n' && (suppress || widthDigits.length > 0)) ||
+    (length !== undefined && !(SCAN_LENGTHS.get(length) ?? '').includes(specifier))
+  ) {
+    fail('ub.format_invalid', formatRange, { conversion });
+  }
+  if (
+    specifier === 'n' ||
+    specifier === 'p' ||
+    length === 'L' ||
+    (length === 'l' && (specifier === 'c' || specifier === 's' || specifier === '['))
+  ) {
+    fail('unsupported.conversion', formatRange, { conversion });
+  }
+  return { parsed, nextOffset: start + BigInt(bytes.length) };
+}
+
+function isDigitByte(byte: number, radix: 8 | 10 | 16): boolean {
+  if (radix === 8) return byte >= 0x30 && byte <= 0x37;
+  if (radix === 10) return byte >= 0x30 && byte <= 0x39;
+  return (
+    (byte >= 0x30 && byte <= 0x39) ||
+    (byte >= 0x41 && byte <= 0x46) ||
+    (byte >= 0x61 && byte <= 0x66)
+  );
+}
+
+function* scanIntegerField(
+  call: LibraryCall,
+  specifier: string,
+  maxWidth: bigint | undefined,
+): Generator<'wait' | undefined, { kind: 'ok'; value: bigint } | { kind: 'fail' }, void> {
+  let rem = maxWidth;
+  const hasMore = () => rem === undefined || rem > 0n;
+  const takeIf = function* (
+    pred: (b: number) => boolean,
+  ): Generator<'wait' | undefined, number | undefined, void> {
+    if (!hasMore()) return undefined;
+    const ch = yield* peekInput(call);
+    if (ch === 'eof' || !pred(ch)) return undefined;
+    yield* step(call);
+    call.input.readByte();
+    if (rem !== undefined) rem--;
+    return ch;
+  };
+
+  let negative = false;
+  const sign = yield* takeIf((b) => b === 0x2b || b === 0x2d);
+  if (sign === 0x2d) negative = true;
+
+  let radix: 8 | 10 | 16 = specifier === 'o' ? 8 : specifier === 'x' || specifier === 'X' ? 16 : 10;
+  let digits = '';
+  if (specifier === 'i' || radix === 16) {
+    const zero = yield* takeIf((b) => b === 0x30);
+    if (zero !== undefined) {
+      digits = '0';
+      const x = yield* takeIf((b) => b === 0x78 || b === 0x58);
+      if (x !== undefined) radix = 16;
+      else if (specifier === 'i') radix = 8;
+    } else if (specifier === 'i') {
+      radix = 10;
+    }
+  }
+
+  for (;;) {
+    const d = yield* takeIf((b) => isDigitByte(b, radix));
+    if (d === undefined) break;
+    digits += String.fromCharCode(d);
+  }
+  if (digits.length === 0) return { kind: 'fail' };
+  const mag = BigInt(radix === 16 ? `0x${digits}` : radix === 8 ? `0o${digits}` : digits);
+  return { kind: 'ok', value: negative ? -mag : mag };
+}
+
+function* scanFloatField(
+  call: LibraryCall,
+  isFloat: boolean,
+  maxWidth: bigint | undefined,
+): Generator<'wait' | undefined, { kind: 'ok'; value: number } | { kind: 'fail' }, void> {
+  let rem = maxWidth;
+  const hasMore = () => rem === undefined || rem > 0n;
+  const takeIf = function* (
+    pred: (b: number) => boolean,
+  ): Generator<'wait' | undefined, number | undefined, void> {
+    if (!hasMore()) return undefined;
+    const ch = yield* peekInput(call);
+    if (ch === 'eof' || !pred(ch)) return undefined;
+    yield* step(call);
+    call.input.readByte();
+    if (rem !== undefined) rem--;
+    return ch;
+  };
+  const takeWord = function* (word: string): Generator<'wait' | undefined, boolean, void> {
+    for (let i = 0; i < word.length; i++) {
+      const target = word.charCodeAt(i);
+      const ch = yield* takeIf((b) => (b | 0x20) === target);
+      if (ch === undefined) return false;
+    }
+    return true;
+  };
+
+  let negative = false;
+  const sign = yield* takeIf((b) => b === 0x2b || b === 0x2d);
+  if (sign === 0x2d) negative = true;
+
+  const peek = hasMore() ? yield* peekInput(call) : 'eof';
+  if (typeof peek === 'number' && (peek | 0x20) === 0x69) {
+    // 'inf' or 'infinity'
+    if (!(yield* takeWord('inf'))) return { kind: 'fail' };
+    // Try matching optional 'inity' greedily if it starts with 'i'/'I'
+    const next = hasMore() ? yield* peekInput(call) : 'eof';
+    if (typeof next === 'number' && (next | 0x20) === 0x69) {
+      if (!(yield* takeWord('inity'))) return { kind: 'fail' };
+    }
+    return { kind: 'ok', value: negative ? Number.NEGATIVE_INFINITY : Number.POSITIVE_INFINITY };
+  }
+  if (typeof peek === 'number' && (peek | 0x20) === 0x6e) {
+    // 'nan' or 'nan(chars)'
+    if (!(yield* takeWord('nan'))) return { kind: 'fail' };
+    if ((yield* takeIf((b) => b === 0x28)) !== undefined) {
+      for (;;) {
+        const close = yield* takeIf((b) => b === 0x29);
+        if (close !== undefined) break;
+        const inner = yield* takeIf(
+          (b) =>
+            (b >= 0x30 && b <= 0x39) ||
+            (b >= 0x41 && b <= 0x5a) ||
+            (b >= 0x61 && b <= 0x7a) ||
+            b === 0x5f,
+        );
+        if (inner === undefined) break;
+      }
+    }
+    return { kind: 'ok', value: Number.NaN };
+  }
+
+  let text = '';
+  let isHex = false;
+  let hasDigits = false;
+  const zero = yield* takeIf((b) => b === 0x30);
+  if (zero !== undefined) {
+    text = '0';
+    hasDigits = true;
+    const x = yield* takeIf((b) => b === 0x78 || b === 0x58);
+    if (x !== undefined) {
+      isHex = true;
+      text = '0x';
+    }
+  }
+  const radix: 10 | 16 = isHex ? 16 : 10;
+  for (;;) {
+    const d = yield* takeIf((b) => isDigitByte(b, radix));
+    if (d === undefined) break;
+    text += String.fromCharCode(d);
+    hasDigits = true;
+  }
+  if ((yield* takeIf((b) => b === 0x2e)) !== undefined) {
+    text += '.';
+    for (;;) {
+      const d = yield* takeIf((b) => isDigitByte(b, radix));
+      if (d === undefined) break;
+      text += String.fromCharCode(d);
+      hasDigits = true;
+    }
+  }
+  if (!hasDigits) return { kind: 'fail' };
+
+  const expChar = isHex
+    ? yield* takeIf((b) => b === 0x70 || b === 0x50)
+    : yield* takeIf((b) => b === 0x65 || b === 0x45);
+  if (expChar !== undefined) {
+    const expSign = yield* takeIf((b) => b === 0x2b || b === 0x2d);
+    let expDigits = '';
+    for (;;) {
+      const d = yield* takeIf((b) => isDigitByte(b, 10));
+      if (d === undefined) break;
+      expDigits += String.fromCharCode(d);
+    }
+    if (expDigits.length > 0) {
+      text += String.fromCharCode(expChar);
+      if (expSign !== undefined) text += String.fromCharCode(expSign);
+      text += expDigits;
+    }
+  }
+
+  const mag = parseFloatNumber(text, isFloat);
+  const signed = negative ? -mag : mag;
+  return { kind: 'ok', value: isFloat ? Math.fround(signed) : signed };
+}
+
+/**
+ * `scanf`: reads formatted input from `stdin` (design/libc.md#stdio), checking conversions
+ * and target pointers before reading each field, and returns the count of assigned items or `EOF`.
+ */
+export function* scanf(call: LibraryCall): Task {
+  const formatPtr = call.args[0]?.value as PointerValue;
+  const [formatRange] = call.ranges as [Range];
+  let assigned = 0n;
+  let nextArg = 1;
+  let i = 0n;
+
+  const readFormat = (offset: bigint): number =>
+    call.memory.readByte(ptrAt(call.memory, formatPtr, offset, formatRange), formatRange);
+
+  const eofResult = (): bigint => (assigned === 0n ? -1n : assigned);
+
+  const takeTarget = (
+    specifier: string,
+    length: string | undefined,
+    conversion: string,
+  ): { ptr: PointerValue; targetType: Type; range: Range } => {
+    if (nextArg >= call.args.length) {
+      fail('ub.format_missing_argument', call.range, { conversion });
+    }
+    const arg = call.args[nextArg] as Argument;
+    const range = call.ranges[nextArg] as Range;
+    nextArg++;
+    if (!matchesScanTarget(specifier, length, arg.type)) {
+      fail('ub.format_mismatch', range, { conversion, type: formatType(arg.type) });
+    }
+    return {
+      ptr: arg.value as PointerValue,
+      targetType: unqualify((arg.type as Type & { kind: 'pointer' }).target),
+      range,
+    };
+  };
+
+  for (;;) {
+    const ch = readFormat(i);
+    if (ch === 0) break;
+
+    if (isSpaceByte(ch)) {
+      while (isSpaceByte(readFormat(i))) {
+        yield* step(call);
+        i++;
+      }
+      yield* skipInputWhitespace(call);
+      continue;
+    }
+
+    if (ch !== PERCENT) {
+      yield* step(call);
+      i++;
+      const inByte = yield* peekInput(call);
+      if (inByte === 'eof') return eofResult();
+      if (inByte !== ch) return assigned;
+      yield* step(call);
+      call.input.readByte();
+      continue;
+    }
+
+    const { parsed, nextOffset } = yield* readScanConversion(call, readFormat, i, formatRange);
+    const conversion = decode(
+      Uint8Array.from({ length: Number(nextOffset - i) }, (_, k) => readFormat(i + BigInt(k))),
+    );
+    i = nextOffset;
+
+    if (parsed.specifier === '%') {
+      const inByte = yield* skipInputWhitespace(call);
+      if (inByte === 'eof') return eofResult();
+      if (inByte !== PERCENT) return assigned;
+      yield* step(call);
+      call.input.readByte();
+      continue;
+    }
+
+    const target = parsed.suppress
+      ? undefined
+      : takeTarget(parsed.specifier, parsed.length, conversion);
+
+    if (parsed.specifier === 'c') {
+      const maxChars = parsed.width ?? 1n;
+      const first = yield* peekInput(call);
+      if (first === 'eof') return eofResult();
+      for (let k = 0n; k < maxChars; k++) {
+        const b = yield* peekInput(call);
+        if (b === 'eof') break;
+        yield* step(call);
+        call.input.readByte();
+        if (target !== undefined) {
+          call.memory.writeByte(ptrAt(call.memory, target.ptr, k, target.range), b, target.range);
+        }
+      }
+      if (target !== undefined) assigned++;
+      continue;
+    }
+
+    if (parsed.specifier === 's' || parsed.specifier === '[') {
+      const isStr = parsed.specifier === 's';
+      const table = isStr
+        ? undefined
+        : buildScanTable(parsed.scanBytes ?? [], Boolean(parsed.negated));
+      const first = isStr ? yield* skipInputWhitespace(call) : yield* peekInput(call);
+      if (first === 'eof') return eofResult();
+      if (!isStr && !(table as boolean[])[first]) return assigned;
+
+      let count = 0n;
+      while (parsed.width === undefined || count < parsed.width) {
+        const b = yield* peekInput(call);
+        if (b === 'eof') break;
+        if (isStr ? isSpaceByte(b) : !(table as boolean[])[b]) break;
+        yield* step(call);
+        call.input.readByte();
+        if (target !== undefined) {
+          call.memory.writeByte(
+            ptrAt(call.memory, target.ptr, count, target.range),
+            b,
+            target.range,
+          );
+        }
+        count++;
+      }
+      if (target !== undefined) {
+        call.memory.writeByte(ptrAt(call.memory, target.ptr, count, target.range), 0, target.range);
+        assigned++;
+      }
+      continue;
+    }
+
+    const first = yield* skipInputWhitespace(call);
+    if (first === 'eof') return eofResult();
+
+    if ('fFeEgGaA'.includes(parsed.specifier)) {
+      const isFloat = parsed.length !== 'l';
+      const res = yield* scanFloatField(call, isFloat, parsed.width);
+      if (res.kind === 'fail') return assigned;
+      if (target !== undefined) {
+        call.memory.writeScalar(target.ptr, target.targetType, res.value, target.range);
+        assigned++;
+      }
+      continue;
+    }
+
+    const res = yield* scanIntegerField(call, parsed.specifier, parsed.width);
+    if (res.kind === 'fail') return assigned;
+    if (target !== undefined) {
+      const scalarTarget = target.targetType as ScalarType & { base: IntegerBaseType };
+      const bits =
+        parsed.length === 'hh'
+          ? 8
+          : parsed.length === 'h'
+            ? 16
+            : parsed.length === undefined
+              ? 32
+              : 64;
+      const converted = isSigned(scalarTarget.base)
+        ? BigInt.asIntN(bits, res.value)
+        : BigInt.asUintN(bits, res.value);
+      call.memory.writeScalar(target.ptr, scalarTarget, converted, target.range);
+      assigned++;
+    }
+  }
+  return assigned;
 }
 
 /** UTF-8 bytes as text; when they are not valid UTF-8, each byte past ASCII is U+FFFD. */

@@ -43,6 +43,7 @@ import {
   compositeType,
   convertValue,
   decay,
+  FILE_PTR_TYPE,
   formatType,
   HEADER_TYPES,
   INT_TYPE,
@@ -54,6 +55,7 @@ import {
   isConstType,
   isFloating,
   isInteger,
+  isOpaque,
   isPointer,
   isScalar,
   isSigned,
@@ -66,7 +68,6 @@ import {
   type ScalarValue,
   SIZE_T_TYPE,
   sameType,
-  scalarType,
   sizeOf,
   sizeOfBig,
   type Type,
@@ -91,6 +92,8 @@ export interface VariableSymbol {
   storage: 'local' | 'static';
   /** Index in `fn.locals` when `local`, or in `Program.statics` when `static`. */
   slot: number;
+  /** Built-in immutable stream object such as `stdin`. */
+  readonly builtin?: 'stdin';
   range: Range;
 }
 
@@ -245,16 +248,14 @@ export class Checker {
     // Tentative incomplete global arrays: complete external ones to size 1, reject static ones.
     for (const global of this.#globals.values()) {
       if (!isComplete(global.symbol.type)) {
-        if (global.storage === 'static') {
+        if (global.storage === 'static' || global.symbol.type.kind !== 'array') {
           throw error('type.incomplete_type', global.symbol.range, {
             type: formatType(global.symbol.type),
           });
         }
-        if (global.symbol.type.kind === 'array') {
-          const completed = arrayType(global.symbol.type.element, 1n);
-          global.symbol.type = completed;
-          (this.#statics[global.symbol.slot] as StaticVariable).type = completed;
-        }
+        const completed = arrayType(global.symbol.type.element, 1n);
+        global.symbol.type = completed;
+        (this.#statics[global.symbol.slot] as StaticVariable).type = completed;
       }
     }
     // What a linker would find: each function called must be defined or be the library's.
@@ -412,7 +413,10 @@ export class Checker {
     range: Range,
   ): { symbol: VariableSymbol; entry: StaticVariable } {
     const existingInScope = this.#scope.get(name);
-    if (existingInScope !== undefined && existingInScope.kind !== 'variable') {
+    if (
+      existingInScope !== undefined &&
+      (existingInScope.kind !== 'variable' || existingInScope.builtin !== undefined)
+    ) {
       throw error('name.redefined', range, { name });
     }
     const existing = this.#globals.get(name);
@@ -519,15 +523,22 @@ export class Checker {
     yield* this.#visit(include.range);
     const types = HEADER_TYPES.get(include.header);
     if (types !== undefined) {
-      for (const [name, base] of Object.entries(types)) {
+      for (const [name, type] of Object.entries(types)) {
         if (!this.#scope.has(name)) {
-          this.#scope.set(name, {
-            kind: 'typedef',
-            name,
-            type: scalarType(base, { alias: name }),
-          });
+          this.#scope.set(name, { kind: 'typedef', name, type });
         }
       }
+    }
+    if (include.header === 'stdio.h' && !this.#scope.has('stdin')) {
+      this.#scope.set('stdin', {
+        kind: 'variable',
+        name: 'stdin',
+        type: FILE_PTR_TYPE,
+        storage: 'static',
+        slot: -2,
+        builtin: 'stdin',
+        range: include.range,
+      });
     }
     for (const library of HEADER_FUNCTIONS.get(include.header) ?? []) {
       const symbol = this.#declareFunction(library.name, library, undefined, include.range);
@@ -642,7 +653,10 @@ export class Checker {
         varType = qualifyConst(unqualify(rawVarType));
       }
 
-      if (declarator.init === undefined && !isComplete(varType) && this.#function !== undefined) {
+      if (
+        !isComplete(varType) &&
+        (declarator.init !== undefined ? varType.kind !== 'array' : this.#function !== undefined)
+      ) {
         throw error('type.incomplete_type', declarator.nameRange, { type: formatType(varType) });
       }
 
@@ -899,6 +913,9 @@ export class Checker {
     }
     symbol.definition = definition;
     symbol.library = undefined;
+    if (!isVoid(type.returns) && !isComplete(type.returns)) {
+      throw error('type.incomplete_type', declarator.nameRange, { type: formatType(type.returns) });
+    }
     if (declarator.name === 'main') this.#mainHasArgs = type.params.length === 2;
     this.#function = symbol;
     this.#returns = type.returns;
@@ -910,6 +927,9 @@ export class Checker {
       yield* this.#visit(param.range);
       if (param.name === undefined) throw error('name.unnamed_parameter', param.range);
       const paramType = this.#resolvedTypes.get(param.type) as Type;
+      if (!isComplete(paramType)) {
+        throw error('type.incomplete_type', param.range, { type: formatType(paramType) });
+      }
       this.#symbols.set(param, this.#declareLocal(param.name, paramType, param.range));
     }
     yield* this.#blockItems(definition.body);
@@ -1162,7 +1182,7 @@ export class Checker {
             type: formatType(opType),
           });
         }
-        if (isVoid(opType.target)) {
+        if (isVoid(opType.target) || isOpaque(opType.target)) {
           throw error('type.incomplete_type', expression.range, {
             type: formatType(opType.target),
           });
@@ -1488,6 +1508,9 @@ export class Checker {
         yield* this.#visit(expression.range);
         const symbol = this.#lookup(expression.name, expression.range);
         if (symbol.kind === 'function') throw unsupported('function_pointer', expression.range);
+        if (symbol.kind === 'variable' && symbol.builtin === 'stdin') {
+          throw error('type.not_addressable', expression.range);
+        }
         this.#symbols.set(expression, symbol);
         this.#rawTypes.set(expression, symbol.type);
         this.#record(expression, decay(symbol.type));
@@ -1535,7 +1558,9 @@ export class Checker {
     if (expression.kind === 'name') {
       yield* this.#visit(expression.range);
       const symbol = this.#lookup(expression.name, expression.range);
-      if (symbol.kind !== 'variable') throw error('type.not_assignable', expression.range);
+      if (symbol.kind !== 'variable' || symbol.builtin !== undefined) {
+        throw error('type.not_assignable', expression.range);
+      }
       this.#symbols.set(expression, symbol);
       this.#rawTypes.set(expression, symbol.type);
       this.#record(expression, decay(symbol.type));

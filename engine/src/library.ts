@@ -4,6 +4,7 @@ import {
   CHAR_PTR_TYPE,
   CONST_CHAR_PTR_TYPE,
   CONST_VOID_PTR_TYPE,
+  FILE_PTR_TYPE,
   INT_TYPE,
   SIZE_T_TYPE,
   type Type,
@@ -21,14 +22,22 @@ export interface LibraryFunction {
   variadic: boolean;
 }
 
-/** The functions each supported header declares in 0.3. */
+/** The functions each supported header declares in 0.4. */
 export const HEADER_FUNCTIONS: ReadonlyMap<string, readonly LibraryFunction[]> = new Map([
   [
     'stdio.h',
     [
       { name: 'printf', returns: INT_TYPE, params: [CONST_CHAR_PTR_TYPE], variadic: true },
+      { name: 'scanf', returns: INT_TYPE, params: [CONST_CHAR_PTR_TYPE], variadic: true },
       { name: 'putchar', returns: INT_TYPE, params: [INT_TYPE], variadic: false },
+      { name: 'getchar', returns: INT_TYPE, params: [], variadic: false },
       { name: 'puts', returns: INT_TYPE, params: [CONST_CHAR_PTR_TYPE], variadic: false },
+      {
+        name: 'fgets',
+        returns: CHAR_PTR_TYPE,
+        params: [CHAR_PTR_TYPE, INT_TYPE, FILE_PTR_TYPE],
+        variadic: false,
+      },
     ],
   ],
   ['stdlib.h', [{ name: 'exit', returns: VOID_TYPE, params: [INT_TYPE], variadic: false }]],

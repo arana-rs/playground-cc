@@ -10,8 +10,11 @@ import {
 } from './bytecode';
 import type { FunctionSymbol, Program } from './checker';
 import { type Diagnostic, DiagnosticError, type Range, type Stack } from './diagnostic';
+import { InputStream } from './input';
 import {
   type Argument,
+  fgets,
+  getchar,
   type LibraryCall,
   memcmp,
   memcpy,
@@ -20,6 +23,7 @@ import {
   printf,
   putchar,
   puts,
+  scanf,
   strcat,
   strchr,
   strcmp,
@@ -114,8 +118,11 @@ const FRAME_OVERHEAD = 16;
 
 const LIBRARY: Readonly<Record<string, (call: LibraryCall) => Task>> = {
   printf,
+  scanf,
   putchar,
+  getchar,
   puts,
+  fgets,
   strlen,
   strcpy,
   strncpy,
@@ -140,6 +147,7 @@ export class Interpreter {
   readonly #program: Program;
   readonly #steps: Steps;
   readonly #limits: Readonly<Limits>;
+  readonly #input: InputStream;
   readonly #memory = new Memory();
   readonly #code = new Map<FunctionSymbol, Instruction[]>();
   readonly #frames: Frame[];
@@ -149,6 +157,7 @@ export class Interpreter {
   readonly #values: StackEntry[] = [];
   #stackBytes = 0;
   #valueBytes = 0;
+  #waitingInput = false;
   #status: number | undefined;
   /** The library call in progress, which takes the next steps until it returns. */
   #task: Task | undefined;
@@ -159,10 +168,16 @@ export class Interpreter {
   #output: number[] = [];
   #outputBytes = 0;
 
-  constructor(program: Program, steps: Steps, limits: Readonly<Limits>) {
+  constructor(
+    program: Program,
+    steps: Steps,
+    limits: Readonly<Limits>,
+    input: InputStream = new InputStream(),
+  ) {
     this.#program = program;
     this.#steps = steps;
     this.#limits = limits;
+    this.#input = input;
 
     this.#stringBlocks = program.stringLiterals.map((bytes) => this.#memory.allocString(bytes));
     this.#staticBlocks = program.statics.map((entry) =>
@@ -206,13 +221,21 @@ export class Interpreter {
     this.#frames = [frame(undefined, call, code, [], [], 0n, 0, true)];
   }
 
+  /** True when the last `advance` paused because a library call is waiting for `stdin`. */
+  get waitingInput(): boolean {
+    return this.#waitingInput;
+  }
+
   /**
-   * Runs until the step count reaches `pauseAt` or the program ends. Returns the exit status
-   * once it has ended, undefined while it is paused. A diagnostic gets the call stack.
+   * Runs until the step count reaches `pauseAt`, waiting for input, or ending. Returns the
+   * exit status once it has ended, undefined while paused. A diagnostic gets the call stack.
    */
   advance(pauseAt: number): number | undefined {
+    this.#waitingInput = false;
     try {
-      while (this.#status === undefined && this.#steps.used < pauseAt) this.#execute();
+      while (this.#status === undefined && !this.#waitingInput && this.#steps.used < pauseAt) {
+        this.#execute();
+      }
     } catch (error) {
       if (!(error instanceof DiagnosticError)) throw error;
       const { diagnostic } = error;
@@ -265,6 +288,8 @@ export class Interpreter {
       if (result.done) {
         this.#task = undefined;
         this.#push(result.value, this.#taskReturnBytes);
+      } else if (result.value === 'wait') {
+        this.#waitingInput = true;
       }
       return;
     }
@@ -279,6 +304,9 @@ export class Interpreter {
         return;
       case 'null_ptr':
         this.#push(NULL_POINTER, POINTER_SIZE, instruction.range);
+        return;
+      case 'stdin_ptr':
+        this.#push(this.#memory.stdinPointer(), POINTER_SIZE, instruction.range);
         return;
       case 'addr_local': {
         const block = this.#ensureLocalBlock(frame, instruction.slot);
@@ -1024,6 +1052,7 @@ export class Interpreter {
       range: call.range,
       steps: this.#steps,
       memory: this.#memory,
+      input: this.#input,
       write: (byte, range) => this.#write(byte, range),
     });
   }

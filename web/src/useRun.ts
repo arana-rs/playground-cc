@@ -7,6 +7,8 @@ import type { RunEnded } from './worker/protocol';
 /** What the UI needs of the Runner. */
 export interface RunControl {
   run(files: SourceInput[], callbacks: RunCallbacks): void;
+  sendInput(text: string): void;
+  endInput(): void;
   stop(): void;
 }
 
@@ -19,10 +21,14 @@ export const STOP_DELAY_MS = 1000;
 export type RunStatus =
   | { kind: 'ready' }
   /** `stoppable` once the run has lasted {@link STOP_DELAY_MS}. */
-  | { kind: 'running'; stoppable: boolean }
+  | { kind: 'running'; stoppable: boolean; waitingInput: boolean }
   | { kind: 'exited'; status: number }
   | { kind: 'stopped' }
   | { kind: 'diagnostic'; diagnostic: Diagnostic };
+
+export type ConsoleEntry =
+  | { readonly kind: 'output'; readonly chunks: readonly string[] }
+  | { readonly kind: 'input'; readonly text: string };
 
 function ended(end: RunEnded): RunStatus {
   switch (end.reason) {
@@ -49,26 +55,38 @@ export function append(chunks: readonly string[], text: string): readonly string
   return [...chunks, text];
 }
 
+function appendOutput(entries: readonly ConsoleEntry[], text: string): readonly ConsoleEntry[] {
+  if (text === '') return entries;
+  const last = entries.at(-1);
+  if (last !== undefined && last.kind === 'output') {
+    return [...entries.slice(0, -1), { kind: 'output', chunks: append(last.chunks, text) }];
+  }
+  return [...entries, { kind: 'output', chunks: [text] }];
+}
+
 export function useRun(runner: RunControl) {
   const [status, setStatus] = useState<RunStatus>({ kind: 'ready' });
-  /** What the program wrote, in chunks. */
-  const [output, setOutput] = useState<readonly string[]>([]);
+  /** Program output chunks interleaved with user input echoes. */
+  const [entries, setEntries] = useState<readonly ConsoleEntry[]>([]);
+  const [inputClosed, setInputClosed] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   useEffect(() => () => clearTimeout(timer.current), []);
 
   const start = useCallback(
     (code: string) => {
-      setOutput([]);
-      setStatus({ kind: 'running', stoppable: false });
+      setEntries([]);
+      setInputClosed(false);
+      setStatus({ kind: 'running', stoppable: false, waitingInput: false });
       clearTimeout(timer.current);
       timer.current = setTimeout(
-        () =>
-          setStatus((now) => (now.kind === 'running' ? { kind: 'running', stoppable: true } : now)),
+        () => setStatus((now) => (now.kind === 'running' ? { ...now, stoppable: true } : now)),
         STOP_DELAY_MS,
       );
       runner.run([{ name: 'main.c', text: code }], {
-        output: (text) => setOutput((before) => append(before, text)),
+        output: (text) => setEntries((before) => appendOutput(before, text)),
+        waitingInput: () =>
+          setStatus((now) => (now.kind === 'running' ? { ...now, waitingInput: true } : now)),
         ended: (end) => {
           clearTimeout(timer.current);
           setStatus(ended(end));
@@ -77,7 +95,20 @@ export function useRun(runner: RunControl) {
     },
     [runner],
   );
+  const sendInput = useCallback(
+    (text: string) => {
+      setStatus((now) => (now.kind === 'running' ? { ...now, waitingInput: false } : now));
+      setEntries((before) => [...before, { kind: 'input', text: `${text}\n` }]);
+      runner.sendInput(text);
+    },
+    [runner],
+  );
+  const endInput = useCallback(() => {
+    setInputClosed(true);
+    setStatus((now) => (now.kind === 'running' ? { ...now, waitingInput: false } : now));
+    runner.endInput();
+  }, [runner]);
   const stop = useCallback(() => runner.stop(), [runner]);
 
-  return { status, output, start, stop };
+  return { status, entries, inputClosed, start, sendInput, endInput, stop };
 }

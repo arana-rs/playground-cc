@@ -198,7 +198,41 @@ export class Memory {
   #nextId = 1;
   #staticCursor = STATIC_BASE;
   #stackCursor = STACK_TOP;
+  #stdinBlock: Block | undefined;
   readonly #view = new DataView(new ArrayBuffer(8));
+
+  /** Sentinel block representing `stdin`, placed below `STATIC_BASE` so static addresses do not shift. */
+  get stdinBlock(): Block {
+    this.#stdinBlock ??= new Block({
+      id: 0,
+      address: 0x3ffff0n,
+      size: 1,
+      kind: 'global',
+      readOnly: true,
+      defaultInit: true,
+      name: 'stdin',
+    });
+    return this.#stdinBlock;
+  }
+
+  /** Returns the canonical pointer representing `stdin`. */
+  stdinPointer(): PointerValue {
+    return this.pointerTo(this.stdinBlock);
+  }
+
+  /** Verifies that `ptr` is the valid `stdin` stream pointer. */
+  checkStdin(ptr: PointerValue, range: Range): void {
+    const block = this.checkUse(ptr, range);
+    if (this.#stdinBlock !== undefined && block === this.#stdinBlock) {
+      if (ptr.offset === 0n) return;
+      fail('ub.out_of_bounds', range, {
+        size: block.size,
+        offset: Number(ptr.offset),
+        name: 'stdin',
+      });
+    }
+    fail('ub.invalid_pointer', range);
+  }
 
   /** Allocates a zero-initialized static or global block with ascending deterministic address. */
   allocStatic(

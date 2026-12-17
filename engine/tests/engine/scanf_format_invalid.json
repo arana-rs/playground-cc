@@ -1,0 +1,25 @@
+{
+  "output": "",
+  "diagnostic": {
+    "code": "ub.format_invalid",
+    "args": { "conversion": "%0d" },
+    "range": {
+      "file": "main.c",
+      "start": { "line": 5, "column": 16 },
+      "end": { "line": 5, "column": 21 }
+    },
+    "stack": {
+      "frames": [
+        {
+          "function": "main",
+          "range": {
+            "file": "main.c",
+            "start": { "line": 5, "column": 16 },
+            "end": { "line": 5, "column": 21 }
+          }
+        }
+      ],
+      "total": 1
+    }
+  }
+}

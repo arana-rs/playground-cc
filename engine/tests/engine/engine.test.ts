@@ -8,6 +8,7 @@ import { type Diagnostic, LIMITS, type Limits, Run } from '../../src';
 /** The expected end of a case. `limits` overrides the release's limits for this case only. */
 interface Expected {
   limits?: Partial<Limits>;
+  input?: string;
   output: string;
   diagnostic?: Diagnostic;
   status?: number;
@@ -20,8 +21,8 @@ const cases = readdirSync(dir)
   .map((name) => name.slice(0, -2))
   .sort();
 
-function runToEnd(text: string, limits: Limits): Omit<Expected, 'limits'> {
-  const run = new Run({ files: [{ name: 'main.c', text }], limits });
+function runToEnd(text: string, limits: Limits, input: string): Omit<Expected, 'limits' | 'input'> {
+  const run = new Run({ files: [{ name: 'main.c', text }], limits, input });
   const decoder = new TextDecoder();
   let output = '';
   for (;;) {
@@ -45,10 +46,10 @@ describe('engine tests', () => {
   for (const name of cases) {
     it(name, () => {
       const text = readFileSync(join(dir, `${name}.c`), 'utf8');
-      const { limits, ...expected } = JSON.parse(
+      const { limits, input, ...expected } = JSON.parse(
         readFileSync(join(dir, `${name}.json`), 'utf8'),
       ) as Expected;
-      expect(runToEnd(text, { ...LIMITS, ...limits })).toEqual(expected);
+      expect(runToEnd(text, { ...LIMITS, ...limits }, input ?? '')).toEqual(expected);
     });
   }
 });

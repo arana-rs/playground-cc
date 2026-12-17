@@ -1,32 +1,24 @@
 /** The program the editor starts with (design/frontend.md#saving-the-code). */
-export const STARTER_PROGRAM = `#include <stddef.h>
-#include <stdio.h>
+export const STARTER_PROGRAM = `#include <stdio.h>
 #include <string.h>
 
-static int sum_range(const int *begin, const int *end) {
-  int total = 0;
-  for (const int *p = begin; p < end; p++) {
-    total += *p;
+int main(void) {
+  char name[64];
+  printf("Your name: ");
+  if (fgets(name, (int)sizeof(name), stdin) == NULL) {
+    puts("Hello, world!");
+    return 0;
   }
-  return total;
-}
 
-int main(int argc, char *argv[]) {
-  char message[32] = "Hello, world!";
-  printf("%s (%zu chars)\\n", message, strlen(message));
+  char *nl = strchr(name, '\\n');
+  if (nl != NULL) *nl = '\\0';
+  printf("Hello, %s!\\n", name[0] != '\\0' ? name : "world");
 
-  int values[] = {10, 20, 30, 40};
-  const size_t count = sizeof(values) / sizeof(values[0]);
-  const int *end = values + count;
-  printf("sum=%d, count=%td, last=%d\\n",
-         sum_range(values, end), end - values, *(end - 1));
-
-  char label[32];
-  strcpy(label, argv[0]);
-  strcat(label, ".c");
-  const char *word = strstr(message, "world");
-  printf("file=%s (argc=%d), match=%s, end=%p\\n",
-         label, argc, word != NULL ? word : "none", (void *)argv[argc]);
+  int a = 0, b = 0;
+  printf("Two integers: ");
+  if (scanf("%d %d", &a, &b) == 2) {
+    printf("%d + %d = %d\\n", a, b, a + b);
+  }
   return 0;
 }
 `;

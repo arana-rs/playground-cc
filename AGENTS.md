@@ -4,10 +4,7 @@ playground-cc: browser-based C playground. Implementation follows
 `design/roadmap.md` phase by phase; the current phase is the first one whose
 exit tests do not all pass.
 
-Two kinds of documentation, never mixed:
-- `design/` is the spec: the target, up to 1.0 and beyond.
-- `docs/` is the Starlight docs site: only what is built and released
-  (the last phase closed on `main`). See `design/docs-site.md`.
+`design/` is the spec: the target, up to 1.0 and beyond.
 
 ## Read first
 - `design/README.md`: principles and the map of fragments. Read it, then only the
@@ -55,22 +52,15 @@ Run from the repository root.
   earlier phase's pass.
 - If the code exposes a gap or a contradiction in the spec, stop and ask. The
   spec changes on purpose first, then the code; code never diverges silently.
-- Work happens on `dev`; `main` receives only closed phases, because the docs
-  site deploys from it. Closing a phase: its docs pages in `en` and `es`, then
-  the owner merges to `main` and tags `v<phase>.0` (`v0.1.0`, `v1.0.0`).
-- A new dependency gets an exact version and, if it ships in the site's bundle
-  or the docs site, a license on the allowlist (`design/licensing.md`). Add it
-  to pnpm's `onlyBuiltDependencies` only when its install script is required.
-
-## Working on the docs site
-- Document a feature in `docs/` only in the change that closes its phase;
-  never document a later phase, "(planned)" or unbuilt behavior.
-- Every page exists in `en` (root) and `es` (`es/`); change both together.
-- After every edit: `pnpm --filter docs build` (must succeed).
+- Work happens on `dev`; `main` receives closed phases when the owner merges
+  and tags `v<phase>.0` (`v0.1.0`, `v1.0.0`).
+- A new dependency gets an exact version and, if it ships in the site's bundle,
+  a license on the allowlist (`design/licensing.md`). Add it to pnpm's
+  `onlyBuiltDependencies` only when its install script is required.
 
 ## Language
 - Code, identifiers, comments, logs and the spec (`design/`) are in
-  English; the docs site (`docs/`) is in `en` and `es`.
+  English.
 - UI strings live only in the message catalogs (`es`, `en`); never hardcoded.
 
 ## Git

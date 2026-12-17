@@ -65,7 +65,7 @@ describe('printf, putchar and puts', () => {
         });
         let state = r.advance(1);
         while (state.state === 'running') state = r.advance(1);
-        return state.end.reason === 'exit';
+        return state.state === 'ended' && state.end.reason === 'exit';
       };
       let low = 0;
       let high = 10_000;
@@ -294,6 +294,7 @@ describe('library calls, edge cases', () => {
     const r = new Run({ files: [{ name: 'main.c', text }], limits: LIMITS });
     let state = r.advance(1000);
     while (state.state === 'running') state = r.advance(1000);
+    if (state.state !== 'ended') throw new Error('expected run to end');
     expect(state.end).toMatchObject({
       reason: 'diagnostic',
       diagnostic: {

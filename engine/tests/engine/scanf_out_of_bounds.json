@@ -1,0 +1,26 @@
+{
+  "input": "hello\n",
+  "output": "",
+  "diagnostic": {
+    "code": "ub.out_of_bounds",
+    "args": { "size": 4, "offset": 4, "name": "b" },
+    "range": {
+      "file": "main.c",
+      "start": { "line": 5, "column": 22 },
+      "end": { "line": 5, "column": 23 }
+    },
+    "stack": {
+      "frames": [
+        {
+          "function": "main",
+          "range": {
+            "file": "main.c",
+            "start": { "line": 5, "column": 22 },
+            "end": { "line": 5, "column": 23 }
+          }
+        }
+      ],
+      "total": 1
+    }
+  }
+}

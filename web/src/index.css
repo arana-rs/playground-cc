@@ -132,6 +132,12 @@
   user-select: none;
 }
 
+/* Echoed user input lines: visually distinct from program output (design/frontend-screens.md). */
+.console-input-echo {
+  color: var(--muted-foreground);
+  font-style: italic;
+}
+
 /* The line that says how the run ended, set apart from the output above it. */
 .end-line {
   margin-top: 0.5rem;

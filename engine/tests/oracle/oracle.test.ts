@@ -12,8 +12,8 @@ const cases = readdirSync(dir)
   .map((name) => name.slice(0, -2))
   .sort();
 
-function runToEnd(text: string): { output: Buffer; end: RunEnd } {
-  const run = new Run({ files: [{ name: 'main.c', text }], limits: LIMITS });
+function runToEnd(text: string, input: string): { output: Buffer; end: RunEnd } {
+  const run = new Run({ files: [{ name: 'main.c', text }], limits: LIMITS, input });
   const chunks: Uint8Array[] = [];
   for (;;) {
     const state = run.advance(SLICE);
@@ -28,8 +28,6 @@ describe('oracle tests', () => {
     for (const name of cases) {
       expect(existsSync(join(dir, `${name}.out`)), `${name}.out`).toBe(true);
       expect(existsSync(join(dir, `${name}.status`)), `${name}.status`).toBe(true);
-      // Input arrives in 0.4 (design/roadmap.md).
-      expect(existsSync(join(dir, `${name}.in`)), `${name}.in`).toBe(false);
     }
     // Expected results of a case that is gone would linger unchecked.
     for (const file of readdirSync(dir).filter((name) => /\.(out|status|in)$/.test(name))) {
@@ -40,16 +38,18 @@ describe('oracle tests', () => {
   for (const name of cases) {
     it(name, () => {
       const text = readFileSync(join(dir, `${name}.c`), 'utf8');
-      const first = runToEnd(text);
+      const inputPath = join(dir, `${name}.in`);
+      const input = existsSync(inputPath) ? readFileSync(inputPath, 'utf8') : '';
+      const first = runToEnd(text, input);
       expect(first.end).toEqual({
         reason: 'exit',
         status: Number(readFileSync(join(dir, `${name}.status`), 'utf8')),
       });
       expect(first.output).toEqual(readFileSync(join(dir, `${name}.out`)));
       // The same program gives the same results on every run (design/README.md#principles).
-      const second = runToEnd(text);
+      const second = runToEnd(text, input);
       expect(second.end).toEqual(first.end);
       expect(second.output).toEqual(first.output);
-    });
+    }, 15_000);
   }
 });

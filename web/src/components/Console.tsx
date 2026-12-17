@@ -2,11 +2,11 @@
 // then the line that says how the run ended (design/frontend-screens.md#console).
 import type { Range } from 'engine';
 import { Check, Copy, CornerDownLeft } from 'lucide-react';
-import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Fragment, memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { formatNumber, messageOf, rangeText } from '../diagnostics';
 import { m } from '../paraglide/messages';
 import { runKeysText } from '../shortcut';
-import type { RunStatus } from '../useRun';
+import type { ConsoleEntry, RunStatus } from '../useRun';
 import { codePoint, marksOf, pieces } from '../visible';
 import { Button } from './ui/button';
 
@@ -110,35 +110,67 @@ async function copyText(text: string): Promise<void> {
 }
 
 export function Console({
-  output,
+  entries,
   status,
+  inputClosed,
+  visible = true,
+  onSendInput,
+  onEndInput,
   onReveal,
 }: {
-  /** What the program wrote, in chunks. */
-  output: readonly string[];
+  /** What the program wrote, interleaved with submitted input lines. */
+  entries: readonly ConsoleEntry[];
   status: RunStatus;
+  inputClosed: boolean;
+  /** True while the console panel is visible (false on phones when the Code tab is active). */
+  visible?: boolean;
+  onSendInput: (text: string) => void;
+  onEndInput: () => void;
   /** Moves the editor to a range. */
   onReveal: (range: Range) => void;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
   /** Whether scrolling follows new output: until the user scrolls up from the bottom. */
   const follow = useRef(true);
   const [copied, setCopied] = useState(false);
+  const [draft, setDraft] = useState('');
   const copiedTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const wasRunning = useRef(false);
+  const wasPrompting = useRef(false);
   useEffect(() => () => clearTimeout(copiedTimer.current), []);
 
   const started = status.kind !== 'ready';
-  const ended = started && status.kind !== 'running';
-  const last = output.at(-1);
-  const noNewline = ended && last !== undefined && !last.endsWith('\n');
+  const running = status.kind === 'running';
+  const waitingInput = running && status.waitingInput;
+  const inputDisabled = !running || inputClosed;
+  const waitingActive = waitingInput && !inputClosed;
+  const ended = started && !running;
+  const outputChunks = entries.flatMap((entry) => (entry.kind === 'output' ? entry.chunks : []));
+  const hasOutput = outputChunks.length > 0;
+  const lastOutput = outputChunks.at(-1);
+  const noNewline = ended && lastOutput !== undefined && !lastOutput.endsWith('\n');
 
-  // A new run follows its output again.
-  if (status.kind === 'running' && output.length === 0) follow.current = true;
+  // A new run follows its output again and starts with a fresh input box.
+  if (running && entries.length === 0) follow.current = true;
+  useEffect(() => {
+    if (running && !wasRunning.current) setDraft('');
+    wasRunning.current = running;
+  }, [running]);
+
+  const shouldPrompt = waitingActive && visible;
+  useEffect(() => {
+    if (shouldPrompt && !wasPrompting.current) {
+      inputRef.current?.focus();
+    }
+    wasPrompting.current = shouldPrompt;
+  }, [shouldPrompt]);
+
   // biome-ignore lint/correctness/useExhaustiveDependencies: it scrolls after what is shown changes.
   useLayoutEffect(() => {
     const element = scroller.current;
     if (element !== null && follow.current) element.scrollTop = element.scrollHeight;
-  }, [output, status]);
+  }, [entries, status]);
 
   return (
     <section
@@ -150,11 +182,11 @@ export function Console({
           variant="ghost"
           size="icon"
           className="absolute top-1 right-3 z-10 size-8"
-          disabled={output.length === 0}
+          disabled={!hasOutput}
           aria-label={copied ? m.console_copied() : m.console_copy()}
           title={copied ? m.console_copied() : m.console_copy()}
           onClick={() => {
-            copyText(output.join('')).then(
+            copyText(outputChunks.join('')).then(
               () => {
                 setCopied(true);
                 clearTimeout(copiedTimer.current);
@@ -179,10 +211,22 @@ export function Console({
         {started ? (
           <>
             <pre className="whitespace-pre-wrap break-words font-mono [tab-size:8]">
-              {output.map((chunk, i) => (
-                // biome-ignore lint/suspicious/noArrayIndexKey: chunks are only appended.
-                <Visible key={i} text={chunk} />
-              ))}
+              {entries.map((entry, i) =>
+                entry.kind === 'output' ? (
+                  // biome-ignore lint/suspicious/noArrayIndexKey: entries are only appended.
+                  <Fragment key={i}>
+                    {entry.chunks.map((chunk, j) => (
+                      // biome-ignore lint/suspicious/noArrayIndexKey: chunks are only appended.
+                      <Visible key={j} text={chunk} />
+                    ))}
+                  </Fragment>
+                ) : (
+                  // biome-ignore lint/suspicious/noArrayIndexKey: entries are only appended.
+                  <span key={i} className="console-input-echo">
+                    <Visible text={entry.text} />
+                  </span>
+                ),
+              )}
               {noNewline && (
                 // An icon, not a character: it shows the same in every font, and is never copied.
                 <span
@@ -201,6 +245,50 @@ export function Console({
           <p className="text-muted-foreground">{m.console_hint({ keys: runKeysText() })}</p>
         )}
       </div>
+      <form
+        className={`flex items-center gap-2 border-t px-3 py-2 ${waitingActive ? 'bg-accent/50' : ''}`}
+        data-waiting={waitingActive ? 'true' : undefined}
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (inputDisabled) return;
+          onSendInput(draft);
+          setDraft('');
+        }}
+      >
+        <input
+          ref={inputRef}
+          type="text"
+          value={draft}
+          disabled={inputDisabled}
+          aria-label={m.console_input_label()}
+          placeholder={inputClosed ? m.console_end_input() : m.console_input_placeholder()}
+          className={`min-w-0 flex-1 rounded-md border bg-background px-2.5 py-1.5 font-mono text-sm outline-none disabled:opacity-50 focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] ${waitingActive ? 'border-primary ring-1 ring-ring' : 'border-input'}`}
+          onChange={(event) => setDraft(event.target.value)}
+          onKeyDown={(event) => {
+            if (
+              event.ctrlKey &&
+              !event.metaKey &&
+              !event.altKey &&
+              !event.shiftKey &&
+              event.key.toLowerCase() === 'd'
+            ) {
+              event.preventDefault();
+              if (!inputDisabled) onEndInput();
+            }
+          }}
+        />
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={inputDisabled}
+          title={m.keys_eof()}
+          aria-keyshortcuts="Control+D"
+          onClick={onEndInput}
+        >
+          {m.console_end_input()}
+        </Button>
+      </form>
     </section>
   );
 }

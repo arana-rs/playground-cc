@@ -40,6 +40,15 @@ const PIECES = [
   'printf("%d %s %y %5d %% %ld %.2f %a %*d %p", 1, "a", NULL);',
   'puts("x");',
   'putchar(-1);',
+  'getchar();',
+  'fgets(b, 4, stdin);',
+  'scanf("%d", &x);',
+  'scanf("%3s", b);',
+  'scanf("%[a-z]", b);',
+  'FILE',
+  'FILE *',
+  'stdin',
+  'EOF',
   'strlen("a");',
   'memcpy(a, b, 4);',
   'memmove(a, b, 4);',
@@ -209,8 +218,17 @@ describe('robustness', () => {
             files: [{ name: 'main.c', text }],
             limits: { ...LIMITS, steps: 20_000, output: 4096 },
           });
+          let fed = false;
           let state = run.advance(1 + next(slice));
-          while (state.state === 'running') {
+          while (state.state === 'running' || state.state === 'waiting_input') {
+            if (state.state === 'waiting_input') {
+              if (!fed) {
+                run.sendInput('42 hello\n');
+                fed = true;
+              } else {
+                run.endInput();
+              }
+            }
             run.takeOutput();
             state = run.advance(1 + next(slice));
           }

@@ -46,7 +46,14 @@ export interface ArrayType {
   readonly alias?: string;
 }
 
-export type Type = ScalarType | PointerType | ArrayType;
+export interface OpaqueType {
+  readonly kind: 'opaque';
+  readonly name: 'FILE';
+  readonly const?: boolean;
+  readonly alias?: string;
+}
+
+export type Type = ScalarType | PointerType | ArrayType | OpaqueType;
 
 export type ScalarValue = bigint | number;
 
@@ -108,6 +115,8 @@ export const CHAR_PTR_TYPE: PointerType = pointerType(CHAR_TYPE);
 export const CONST_CHAR_PTR_TYPE: PointerType = pointerType(scalarType('char', { const: true }));
 export const VOID_PTR_TYPE: PointerType = pointerType(VOID_TYPE);
 export const CONST_VOID_PTR_TYPE: PointerType = pointerType(scalarType('void', { const: true }));
+export const FILE_TYPE: OpaqueType = { kind: 'opaque', name: 'FILE' };
+export const FILE_PTR_TYPE: PointerType = pointerType(FILE_TYPE);
 
 export const POINTER_SIZE = 8;
 
@@ -232,18 +241,26 @@ const INTEGER_INFO: Readonly<Record<IntegerBaseType, IntegerInfo>> = {
   },
 };
 
-/** Standard typedefs provided by each header in 0.3 (x86-64 Linux LP64). */
-export const HEADER_TYPES: ReadonlyMap<string, Readonly<Record<string, BaseType>>> = new Map<
+function scalarAliases(defs: Readonly<Record<string, BaseType>>): Record<string, ScalarType> {
+  const out: Record<string, ScalarType> = {};
+  for (const [alias, base] of Object.entries(defs)) {
+    out[alias] = scalarType(base, { alias });
+  }
+  return out;
+}
+
+/** Standard typedefs provided by each header (x86-64 Linux LP64). */
+export const HEADER_TYPES: ReadonlyMap<string, Readonly<Record<string, Type>>> = new Map<
   string,
-  Readonly<Record<string, BaseType>>
+  Readonly<Record<string, Type>>
 >([
-  ['stdio.h', { size_t: 'unsigned long' }],
-  ['stdlib.h', { size_t: 'unsigned long', wchar_t: 'int' }],
-  ['stddef.h', { size_t: 'unsigned long', ptrdiff_t: 'long', wchar_t: 'int' }],
-  ['string.h', { size_t: 'unsigned long' }],
+  ['stdio.h', { size_t: SIZE_T_TYPE, FILE: FILE_TYPE }],
+  ['stdlib.h', scalarAliases({ size_t: 'unsigned long', wchar_t: 'int' })],
+  ['stddef.h', scalarAliases({ size_t: 'unsigned long', ptrdiff_t: 'long', wchar_t: 'int' })],
+  ['string.h', scalarAliases({ size_t: 'unsigned long' })],
   [
     'stdint.h',
-    {
+    scalarAliases({
       int8_t: 'signed char',
       int16_t: 'short',
       int32_t: 'int',
@@ -272,7 +289,7 @@ export const HEADER_TYPES: ReadonlyMap<string, Readonly<Record<string, BaseType>
       uintptr_t: 'unsigned long',
       intmax_t: 'long',
       uintmax_t: 'unsigned long',
-    },
+    }),
   ],
 ]);
 
@@ -300,6 +317,10 @@ export function isArray(type: Type): type is ArrayType {
   return type.kind === 'array';
 }
 
+export function isOpaque(type: Type): type is OpaqueType {
+  return type.kind === 'opaque';
+}
+
 export function isScalar(type: Type): boolean {
   return isArithmetic(type) || isPointer(type);
 }
@@ -318,6 +339,7 @@ export function isCharType(type: Type): boolean {
 export function isComplete(type: Type): boolean {
   if (type.kind === 'scalar') return type.base !== 'void';
   if (type.kind === 'pointer') return true;
+  if (type.kind === 'opaque') return false;
   return type.length !== undefined && isComplete(type.element);
 }
 
@@ -332,13 +354,14 @@ export function isSigned(base: BaseType): boolean {
   return INTEGER_INFO[base].signed;
 }
 
-/** Exact byte size as `bigint`, never overflowing. Returns `0n` for void or incomplete arrays. */
+/** Exact byte size as `bigint`, never overflowing. Returns `0n` for void, opaque, or incomplete arrays. */
 export function sizeOfBig(type: Type): bigint {
   if (type.kind === 'pointer') return BigInt(POINTER_SIZE);
   if (type.kind === 'array') {
     if (type.length === undefined) return 0n;
     return type.length * sizeOfBig(type.element);
   }
+  if (type.kind === 'opaque') return 0n;
   if (type.base === 'void') return 0n;
   if (type.base === 'float') return 4n;
   if (type.base === 'double') return 8n;
@@ -357,7 +380,7 @@ export function alignOf(type: Type): number {
 }
 
 export function typeDepth(type: Type): number {
-  if (type.kind === 'scalar') return 1;
+  if (type.kind === 'scalar' || type.kind === 'opaque') return 1;
   if (type.kind === 'pointer') return 1 + typeDepth(type.target);
   return 1 + typeDepth(type.element);
 }
@@ -423,6 +446,7 @@ export function sameType(
   if (a.kind !== b.kind) return false;
   if (checkConst && Boolean(a.const) !== Boolean(b.const)) return false;
   if (a.kind === 'scalar' && b.kind === 'scalar') return a.base === b.base;
+  if (a.kind === 'opaque' && b.kind === 'opaque') return a.name === b.name;
   if (a.kind === 'pointer' && b.kind === 'pointer') {
     return sameType(a.target, b.target, true, steps, range);
   }
@@ -444,6 +468,7 @@ export function compatibleTypes(
   if (a.kind !== b.kind) return false;
   if (checkConst && Boolean(a.const) !== Boolean(b.const)) return false;
   if (a.kind === 'scalar' && b.kind === 'scalar') return a.base === b.base;
+  if (a.kind === 'opaque' && b.kind === 'opaque') return a.name === b.name;
   if (a.kind === 'pointer' && b.kind === 'pointer') {
     return compatibleTypes(a.target, b.target, true, steps, range);
   }
@@ -460,6 +485,10 @@ export function compositeType(a: Type, b: Type, steps?: Steps, range?: Range): T
   if (a.kind !== b.kind || Boolean(a.const) !== Boolean(b.const)) return undefined;
   if (a.kind === 'scalar' && b.kind === 'scalar') {
     if (a.base !== b.base) return undefined;
+    return a.alias !== undefined ? a : b;
+  }
+  if (a.kind === 'opaque' && b.kind === 'opaque') {
+    if (a.name !== b.name) return undefined;
     return a.alias !== undefined ? a : b;
   }
   if (a.kind === 'pointer' && b.kind === 'pointer') {
@@ -489,8 +518,8 @@ export function formatType(type: Type): string {
   let parens = false;
   let cur: Type = type;
   for (;;) {
-    if (cur.kind === 'scalar') {
-      const name = cur.alias ?? cur.base;
+    if (cur.kind === 'scalar' || cur.kind === 'opaque') {
+      const name = cur.alias ?? (cur.kind === 'scalar' ? cur.base : cur.name);
       const base = cur.const ? `const ${name}` : name;
       if (inner === '') return base;
       return inner.startsWith('[') ? `${base}${inner}` : `${base} ${inner}`;

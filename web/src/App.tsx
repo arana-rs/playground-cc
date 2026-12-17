@@ -30,11 +30,14 @@ export const PHONE = '(max-width: 767.98px)';
 type Tab = 'code' | 'console';
 
 /** What the live region says about a run's status, or nothing for a status it does not announce. */
-function announcementOf(status: RunStatus): string | undefined {
+function announcementOf(status: RunStatus, previous?: RunStatus): string | undefined {
   switch (status.kind) {
     case 'running':
-      // Once per run: not again when the Run button turns into Stop.
-      return status.stoppable ? undefined : m.status_running();
+      if (previous?.kind !== 'running') {
+        return status.waitingInput ? m.status_waiting_input() : m.status_running();
+      }
+      if (!previous.waitingInput && status.waitingInput) return m.status_waiting_input();
+      return undefined;
     case 'exited':
       return m.console_exited({ status: formatNumber(status.status) });
     case 'stopped':
@@ -66,6 +69,8 @@ function PhoneTabs({
   ids: Record<Tab, { tab: string; panel: string }>;
 }) {
   // The code tab is as wide in every language, so the console tab does not move.
+  const waiting = status.kind === 'running' && status.waitingInput;
+  const waitingBadge = waiting && tab !== 'console';
   const tabs: [Tab, ReactNode, string?][] = [
     ['code', <SameWidth key="code" message={m.editor_label} />],
     ['console', m.console_label(), statusText(status)],
@@ -92,10 +97,22 @@ function PhoneTabs({
           }}
         >
           {label}
+          {each === 'console' && waitingBadge && (
+            <span
+              aria-hidden="true"
+              className="ml-1.5 inline-block size-2 rounded-full bg-primary align-middle"
+              data-waiting-badge
+            />
+          )}
           {detail !== undefined && (
             <>
               {' · '}
-              <span className="text-muted-foreground">{detail}</span>
+              <span
+                data-waiting={waiting ? 'true' : undefined}
+                className={waiting ? 'font-medium text-foreground' : 'text-muted-foreground'}
+              >
+                {detail}
+              </span>
             </>
           )}
         </button>
@@ -109,7 +126,7 @@ export function App({ runner }: { runner: RunControl }) {
   const code = useRef(STARTER_PROGRAM);
   const editor = useRef<EditorHandle>(null);
   const area = useRef<HTMLElement>(null);
-  const { status, output, start, stop } = useRun(runner);
+  const { status, entries, inputClosed, start, sendInput, endInput, stop } = useRun(runner);
   /** The diagnostic marked in the editor: until the code changes or the next run starts. */
   const [marked, setMarked] = useState<Diagnostic>();
   const [locale, setLocale] = useState<Locale>(getLocale);
@@ -120,6 +137,7 @@ export function App({ runner }: { runner: RunControl }) {
   const [tab, setTab] = useState<Tab>('code');
   /** The live region's text; the count makes the same text twice a new announcement. */
   const [announcement, setAnnouncement] = useState({ text: '', count: 0 });
+  const prevStatus = useRef<RunStatus>(undefined);
   const id = useId();
   const ids = {
     code: { tab: `${id}-code-tab`, panel: `${id}-code` },
@@ -136,7 +154,8 @@ export function App({ runner }: { runner: RunControl }) {
     if (status.kind === 'diagnostic' && status.diagnostic.range !== undefined) {
       setMarked(status.diagnostic);
     }
-    const text = announcementOf(status);
+    const text = announcementOf(status, prevStatus.current);
+    prevStatus.current = status;
     if (text !== undefined) setAnnouncement((before) => ({ text, count: before.count + 1 }));
   }, [status]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: the message is translated, so it follows the language.
@@ -223,7 +242,15 @@ export function App({ runner }: { runner: RunControl }) {
           hidden={phone && tab !== 'console'}
           className="min-w-0 flex-1"
         >
-          <Console output={output} status={status} onReveal={reveal} />
+          <Console
+            entries={entries}
+            status={status}
+            inputClosed={inputClosed}
+            visible={!phone || tab === 'console'}
+            onSendInput={sendInput}
+            onEndInput={endInput}
+            onReveal={reveal}
+          />
         </div>
       </main>
       <div aria-live="polite" className="sr-only" data-announcer>

@@ -19,8 +19,14 @@ describe('App', () => {
     render(<App runner={new FakeRunner()} />);
     expect(screen.getByRole('heading').textContent).toBe('playground-cc');
     expect(screen.getByRole('status').textContent).toBe('Ready');
-    expect(screen.getByRole('region', { name: 'Console' }).textContent).toBe(
-      'Press Run or Ctrl+Enter to run your program.',
+    expect(
+      screen.getByRole('region', { name: 'Console' }).querySelector('.overflow-auto')?.textContent,
+    ).toBe('Press Run or Ctrl+Enter to run your program.');
+    expect((screen.getByRole('textbox', { name: 'Input' }) as HTMLInputElement).disabled).toBe(
+      true,
+    );
+    expect(screen.getByRole('button', { name: 'End of input' }).hasAttribute('disabled')).toBe(
+      true,
     );
     expect(screen.getByRole('textbox', { name: 'Code' }).textContent).toContain('Hello, world!');
   });
@@ -32,10 +38,10 @@ describe('App', () => {
     expect(runner.runs.map((r) => r.files)).toEqual([[{ name: 'main.c', text: STARTER_PROGRAM }]]);
     expect(screen.getByRole('status').textContent).toBe('Running');
     const console = screen.getByRole('region', { name: 'Console' });
-    expect(console.textContent).toBe('');
+    expect(console.querySelector('pre')?.textContent).toBe('');
     act(() => runner.last.output('Hello, '));
     act(() => runner.last.output('world!\n'));
-    expect(console.textContent).toBe('Hello, world!\n');
+    expect(console.querySelector('pre')?.textContent).toBe('Hello, world!\n');
     act(() => runner.last.ended({ reason: 'exit', status: 1234 }));
     expect(screen.getByRole('status').textContent).toBe('Exited with status 1,234');
   });
@@ -52,7 +58,9 @@ describe('App', () => {
     act(() => runner.last.ended({ reason: 'stopped' }));
     expect(screen.getByRole('status').textContent).toBe('Stopped');
     fireEvent.click(screen.getByRole('button', { name: 'Run' }));
-    expect(screen.getByRole('region', { name: 'Console' }).textContent).toBe('');
+    expect(screen.getByRole('region', { name: 'Console' }).querySelector('pre')?.textContent).toBe(
+      '',
+    );
     act(() =>
       runner.last.ended({
         reason: 'diagnostic',
@@ -171,5 +179,27 @@ describe('App', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Ejecutar' }));
     act(() => runner.last.ended({ reason: 'exit', status: 12345 }));
     expect(screen.getByRole('status').textContent).toBe('Terminó con estado 12.345');
+  });
+
+  it('shows Waiting for input in TopBar highlighted together with the console input', () => {
+    const runner = new FakeRunner();
+    render(<App runner={runner} />);
+    const status = screen.getByRole('status');
+    expect(status.getAttribute('data-waiting')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Run' }));
+    expect(status.textContent).toBe('Running');
+    act(() => runner.last.waitingInput?.());
+    expect(status.textContent).toBe('Waiting for input');
+    expect(status.getAttribute('data-waiting')).toBe('true');
+    const input = screen.getByRole('textbox', { name: 'Input' });
+    expect(input.closest('form')?.getAttribute('data-waiting')).toBe('true');
+    fireEvent.change(input, { target: { value: 'hello' } });
+    fireEvent.submit(input.closest('form') as HTMLFormElement);
+    expect(status.textContent).toBe('Running');
+    expect(status.getAttribute('data-waiting')).toBeNull();
+    act(() => runner.last.waitingInput?.());
+    expect(status.textContent).toBe('Waiting for input');
+    fireEvent.click(screen.getByRole('button', { name: 'End of input' }));
+    expect(status.textContent).toBe('Running');
   });
 });

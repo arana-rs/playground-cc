@@ -41,12 +41,22 @@ describe('WorkerLoop', () => {
   });
 
   it('runs the starter program cleanly through the engine', () => {
-    const { queue, messages, run } = setup();
+    const { queue, messages, run, loop } = setup();
     run(1, STARTER_PROGRAM);
     queue.run();
-    expect(text(messages)).toBe(
-      'Hello, world! (13 chars)\nsum=100, count=4, last=40\nfile=main.c (argc=1), match=world!, end=(nil)\n',
-    );
+    expect(messages).toEqual([
+      { type: 'output', runId: 1, text: 'Your name: ' },
+      { type: 'waiting_input', runId: 1, received: 0 },
+    ]);
+    loop.handle({ type: 'input', runId: 1, text: 'Ada' });
+    queue.run();
+    expect(messages.slice(2)).toEqual([
+      { type: 'output', runId: 1, text: 'Hello, Ada!\nTwo integers: ' },
+      { type: 'waiting_input', runId: 1, received: 1 },
+    ]);
+    loop.handle({ type: 'input', runId: 1, text: '20 22' });
+    queue.run();
+    expect(text(messages)).toBe('Your name: Hello, Ada!\nTwo integers: 20 + 22 = 42\n');
     expect(messages.at(-1)).toEqual({ type: 'ended', runId: 1, reason: 'exit', status: 0 });
   });
 
@@ -192,5 +202,44 @@ describe('WorkerLoop', () => {
         diagnostic: { code: 'engine.internal', args: {} },
       },
     ]);
+  });
+
+  it('pauses on waiting_input with received count, resumes on input/end_input, and stops immediately', () => {
+    const { queue, messages, run, loop } = setup(100);
+    run(
+      1,
+      program(
+        'int a = 0, b = 0;\nprintf("num:");\nint r = scanf("%d", &a);\nprintf("%d:%d;", r, a);\nint e = scanf("%d", &b);\nprintf("eof=%d", e == EOF);\nreturn 0;',
+      ),
+    );
+    queue.run();
+    expect(messages).toEqual([
+      { type: 'output', runId: 1, text: 'num:' },
+      { type: 'waiting_input', runId: 1, received: 0 },
+    ]);
+
+    // Input for a wrong run id is dropped.
+    loop.handle({ type: 'input', runId: 99, text: 'ignored' });
+    loop.handle({ type: 'input', runId: 1, text: '42' });
+    queue.run();
+    expect(messages.slice(2)).toEqual([
+      { type: 'output', runId: 1, text: '1:42;' },
+      { type: 'waiting_input', runId: 1, received: 1 },
+    ]);
+
+    loop.handle({ type: 'end_input', runId: 1 });
+    queue.run();
+    expect(messages.slice(4)).toEqual([
+      { type: 'output', runId: 1, text: 'eof=1' },
+      { type: 'ended', runId: 1, reason: 'exit', status: 0 },
+    ]);
+
+    // Stop while waiting_input ends immediately without waiting for further input.
+    messages.length = 0;
+    run(2, program('return getchar();'));
+    queue.run();
+    expect(messages).toEqual([{ type: 'waiting_input', runId: 2, received: 0 }]);
+    loop.handle({ type: 'stop', runId: 2 });
+    expect(messages.slice(1)).toEqual([{ type: 'ended', runId: 2, reason: 'stopped' }]);
   });
 });

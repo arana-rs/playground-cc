@@ -21,7 +21,14 @@ import type {
 import { DiagnosticError, type Range, type SyntaxCode } from './diagnostic';
 import type { Steps } from './steps';
 import type { Keyword, Token, TokenStream } from './tokens';
-import { type BaseType, HEADER_TYPES, INT_TYPE, scalarType, type Type } from './types';
+import {
+  type BaseType,
+  HEADER_TYPES,
+  INT_TYPE,
+  qualifyConst,
+  scalarType,
+  type Type,
+} from './types';
 
 type Gen<T> = Generator<void, T, void>;
 
@@ -116,7 +123,7 @@ export class Parser {
   readonly #nesting: number;
   readonly #buffer: Token[] = [];
   /** Scopes of typedef names from included headers, shadowed when a declarator uses the name. */
-  readonly #typedefScopes: Map<string, BaseType | undefined>[] = [new Map()];
+  readonly #typedefScopes: Map<string, Type | undefined>[] = [new Map()];
   #depth = 0;
 
   constructor(tokens: TokenStream, steps: Steps, nesting: number) {
@@ -152,7 +159,7 @@ export class Parser {
     return this.#buffer[ahead] as Token;
   }
 
-  #lookupTypedef(name: string): BaseType | undefined {
+  #lookupTypedef(name: string): Type | undefined {
     for (let i = this.#typedefScopes.length - 1; i >= 0; i--) {
       const scope = this.#typedefScopes[i];
       if (scope?.has(name)) return scope.get(name);
@@ -258,7 +265,7 @@ export class Parser {
     const types = HEADER_TYPES.get(token.header);
     if (types !== undefined) {
       const scope = this.#typedefScopes[this.#typedefScopes.length - 1];
-      for (const [name, base] of Object.entries(types)) scope?.set(name, base);
+      for (const [name, type] of Object.entries(types)) scope?.set(name, type);
     }
     return yield* this.#node({ kind: 'include', header: token.header, range: token.range });
   }
@@ -296,8 +303,7 @@ export class Parser {
     let storageRange: Range | undefined;
     let isConst = false;
     let baseSpec: 'void' | '_Bool' | 'char' | 'int' | 'float' | 'double' | 'typedef' | undefined;
-    let typedefBase: BaseType | undefined;
-    let typedefAlias: string | undefined;
+    let typedefType: Type | undefined;
     let sign: 'signed' | 'unsigned' | undefined;
     let size: 'short' | 'long' | 'long long' | undefined;
     let first: Range | undefined;
@@ -312,8 +318,7 @@ export class Parser {
         if (resolved === undefined) break;
         yield* this.#take();
         baseSpec = 'typedef';
-        typedefBase = resolved;
-        typedefAlias = token.name;
+        typedefType = resolved;
         first ??= token.range;
         last = token.range;
         continue;
@@ -365,15 +370,7 @@ export class Parser {
       throw syntaxError('syntax.expected_type', this.#peek().range);
     }
 
-    const type = resolveSpecifierType(
-      baseSpec,
-      sign,
-      size,
-      isConst,
-      typedefBase,
-      typedefAlias,
-      last as Range,
-    );
+    const type = resolveSpecifierType(baseSpec, sign, size, isConst, typedefType, last as Range);
     return {
       typeName: {
         kind: 'type_name',
@@ -1151,8 +1148,7 @@ function resolveSpecifierType(
   sign: 'signed' | 'unsigned' | undefined,
   size: 'short' | 'long' | 'long long' | undefined,
   isConst: boolean,
-  typedefBase: BaseType | undefined,
-  typedefAlias: string | undefined,
+  typedefType: Type | undefined,
   range: Range,
 ): Type {
   const withQualifiers = (base: BaseType, alias?: string): Type =>
@@ -1162,7 +1158,8 @@ function resolveSpecifierType(
     if (sign !== undefined || size !== undefined) {
       throw syntaxError('syntax.invalid_type_specifiers', range);
     }
-    return withQualifiers(typedefBase as BaseType, typedefAlias);
+    const resolved = typedefType as Type;
+    return isConst ? qualifyConst(resolved) : resolved;
   }
   if (
     baseSpec === 'void' ||

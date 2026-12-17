@@ -82,7 +82,7 @@ describe('end of a run', () => {
     expect(console.textContent).toContain('hi\nProgram exited with status 3.');
     fireEvent.click(screen.getByRole('button', { name: 'Run' }));
     act(() => runner.last.ended({ reason: 'stopped' }));
-    expect(console.textContent).toBe('Program stopped.');
+    expect(console.querySelector('.overflow-auto')?.textContent).toBe('Program stopped.');
   });
 
   it('shows a diagnostic with its args, its range and its call stack', () => {
@@ -140,7 +140,7 @@ describe('end of a run', () => {
     for (const [diagnostic, text] of cases) {
       const { runner, console } = started();
       act(() => runner.last.ended({ reason: 'diagnostic', diagnostic }));
-      expect(console.textContent).toBe(text);
+      expect(console.querySelector('.overflow-auto')?.textContent).toBe(text);
       cleanup();
     }
   });
@@ -156,9 +156,9 @@ describe('end of a run', () => {
         diagnostic: { code: 'limit.steps', args: { limit: 50000000 }, range: at(4, 2) },
       }),
     );
-    expect(screen.getByRole('region', { name: 'Consola' }).textContent).toBe(
-      'El programa agotó sus 50.000.000 pasos. línea 4, columna 2',
-    );
+    expect(
+      screen.getByRole('region', { name: 'Consola' }).querySelector('.overflow-auto')?.textContent,
+    ).toBe('El programa agotó sus 50.000.000 pasos. línea 4, columna 2');
   });
 });
 
@@ -328,5 +328,51 @@ describe('copying', () => {
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Copy output' })));
     expect(writeText).toHaveBeenCalledWith('x');
     expect(screen.getByRole('button', { name: 'Copy output' })).toBeDefined();
+  });
+});
+
+describe('interactive input', () => {
+  it('echoes submitted input with a distinct style, excludes it from Copy and eol-mark, and sends Ctrl+D', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    const { runner, output } = started();
+
+    const input = screen.getByRole('textbox', { name: 'Input' }) as HTMLInputElement;
+    const endBtn = screen.getByRole('button', { name: 'End of input' });
+    // Type-ahead works before the engine explicitly blocks on stdin.
+    expect(input.disabled).toBe(false);
+    expect(document.activeElement).not.toBe(input);
+
+    act(() => runner.last.output('Name? '));
+    act(() => runner.last.waitingInput?.());
+    expect(document.activeElement).toBe(input);
+    expect(input.closest('form')?.getAttribute('data-waiting')).toBe('true');
+
+    fireEvent.change(input, { target: { value: 'Ada' } });
+    fireEvent.submit(input.closest('form') as HTMLFormElement);
+    expect(runner.inputs).toEqual(['Ada']);
+    expect(input.value).toBe('');
+    expect(output().querySelector('.console-input-echo')?.textContent).toBe('Ada\n');
+
+    // Ctrl+D triggers endInput and disables further input without opening browser shortcuts.
+    const ctrlD = new KeyboardEvent('keydown', {
+      key: 'd',
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    fireEvent(input, ctrlD);
+    expect(ctrlD.defaultPrevented).toBe(true);
+    expect(runner.endInputs).toBe(1);
+    expect(input.disabled).toBe(true);
+    expect(endBtn.hasAttribute('disabled')).toBe(true);
+
+    // Ends without another output newline: no-newline mark still reflects program output, Copy skips echo.
+    act(() => runner.last.ended({ reason: 'exit', status: 0 }));
+    expect(input.disabled).toBe(true);
+    expect(endBtn.hasAttribute('disabled')).toBe(true);
+    expect(output().querySelector('.eol-mark')).not.toBeNull();
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Copy output' })));
+    expect(writeText).toHaveBeenCalledWith('Name? ');
   });
 });

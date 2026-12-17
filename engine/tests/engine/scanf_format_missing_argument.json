@@ -1,0 +1,26 @@
+{
+  "input": "12\n",
+  "output": "",
+  "diagnostic": {
+    "code": "ub.format_missing_argument",
+    "args": { "conversion": "%d" },
+    "range": {
+      "file": "main.c",
+      "start": { "line": 5, "column": 10 },
+      "end": { "line": 5, "column": 28 }
+    },
+    "stack": {
+      "frames": [
+        {
+          "function": "main",
+          "range": {
+            "file": "main.c",
+            "start": { "line": 5, "column": 10 },
+            "end": { "line": 5, "column": 28 }
+          }
+        }
+      ],
+      "total": 1
+    }
+  }
+}
