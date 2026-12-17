@@ -1,0 +1,12 @@
+{
+  "output": "",
+  "diagnostic": {
+    "code": "type.invalid_sizeof",
+    "args": { "operator": "sizeof" },
+    "range": {
+      "file": "main.c",
+      "start": { "line": 2, "column": 22 },
+      "end": { "line": 2, "column": 27 }
+    }
+  }
+}

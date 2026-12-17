@@ -16,32 +16,50 @@ const corpus = ['oracle', 'engine'].flatMap((folder) => {
 
 /** Pieces a mutation inserts: tokens, edge cases of the lexer, and text in other scripts. */
 const PIECES = [
-  ...'int void return if else while do for switch case default break continue goto char static'.split(
+  ...'int void return if else while do for switch case default break continue goto char static const short long unsigned signed float double _Bool sizeof _Alignof _Static_assert'.split(
     ' ',
   ),
-  ...'( ) { } [ ] ; , = == + ++ - -- * / % < <= > >= ! && || ? : ... -> . & | ^ ~ << >> #'.split(
+  ...'( ) { } [ ] ; , = == + ++ - -- * / % < <= > >= ! && || ? : ... -> . & | ^ ~ << >> &= |= ^= <<= >>= # ##'.split(
     ' ',
   ),
   '#include <stdio.h>\n',
   '#include <stdlib.h>\n',
+  '#include <stdint.h>\n',
+  '#include <stdbool.h>\n',
+  '#include <limits.h>\n',
+  '#include <stddef.h>\n',
+  '#include <float.h>\n',
   '#include <math.h>\n',
   '#define N 3\n',
+  '#define CAT a ## b\n',
+  '#define F(x) x\n',
   '#\n',
   '#error stop\n',
   '\n#',
-  'printf("%d %s %y %5d %%", 1, "a");',
+  'printf("%d %s %y %5d %% %ld %.2f %a %*d", 1, "a");',
   'puts("x");',
   'putchar(-1);',
   'exit(3);',
   'main',
   'x',
   '0',
+  '1U',
+  '1L',
+  '1ULL',
   '2147483647',
   '2147483648',
+  '9223372036854775807L',
   '0x7fffffff',
   '017',
   '1e5',
   '1.5f',
+  '0x1.8p+1',
+  '1.0L',
+  '(int)',
+  '(double)',
+  'sizeof(int)',
+  '_Alignof(double)',
+  '_Static_assert(1, "ok");',
   "'a'",
   "'\\n'",
   "''",
@@ -74,8 +92,22 @@ function random(seed: number): (n: number) => number {
   };
 }
 
-const NUMBERS = ['0', '1', '-1', '2', '7', '10', '46341', '65536', '2147483647', '-2147483647 - 1'];
-const OPERATORS = '+ - * / % < <= > >= == != && ||'.split(' ');
+const NUMBERS = [
+  '0',
+  '1',
+  '-1',
+  '2',
+  '7',
+  '10',
+  '46341',
+  '65536',
+  '2147483647',
+  '-2147483647 - 1',
+  '1.5',
+  '0.0',
+  '9223372036854775807L',
+];
+const OPERATORS = '+ - * / % < <= > >= == != && || & | ^ << >>'.split(' ');
 
 /**
  * A source made from the corpus by a few random mutations: most keep its lines and tokens whole

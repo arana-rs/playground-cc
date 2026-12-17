@@ -364,7 +364,7 @@ int main() {
     expect(inMain('switch (1) { case strlen("a"): ; }')).toBe('unsupported.function');
   });
 
-  it('adds up string literals as static data', () => {
+  it('adds up string literals, globals, and static locals as static data', () => {
     const text = `#include <stdio.h>\n${main('puts("abc"); puts("de"); return 0;')}`;
     // "abc" and "de" with their NULs: 7 bytes.
     expect(checkError(text, { staticData: 7 })).toBeUndefined();
@@ -372,6 +372,125 @@ int main() {
       code: 'limit.static_data',
       args: { limit: 6 },
     });
+    const statics =
+      'long g; int g2; int g2 = 1;\nint main(void) { static double s = 1.5; static char c; return 0; }';
+    // 8 (long) + 4 (int, not double-counted) + 8 (double) + 1 (char) = 21 bytes.
+    expect(checkError(statics, { staticData: 21 })).toBeUndefined();
+    expect(checkError(statics, { staticData: 20 })?.code).toBe('limit.static_data');
+  });
+
+  it('checks globals, static, const, header typedefs, _Static_assert, sizeof, and 0.2 expressions', () => {
+    // Globals and tentative definitions.
+    expect(code('int g; int g = 4; int g; int main(void) { return g; }')).toBeUndefined();
+    expect(code('static int g = 1; static int g; int main(void) { return g; }')).toBeUndefined();
+    expect(code('int g = 1; int g = 2; int main(void) { return g; }')).toBe('name.redefined');
+    expect(code('int g; long g; int main(void) { return 0; }')).toBe('type.conflicting_types');
+    expect(code('int g; const int g; int main(void) { return 0; }')).toBe('type.conflicting_types');
+    expect(code('static int g; int g; int main(void) { return 0; }')).toBe(
+      'syntax.invalid_storage_class',
+    );
+    expect(code('int g; static int g; int main(void) { return 0; }')).toBe(
+      'syntax.invalid_storage_class',
+    );
+    expect(
+      code('static int f(void); int f(void) { return 1; } int main(void) { return f(); }'),
+    ).toBeUndefined();
+    expect(
+      code('int f(void); static int f(void) { return 1; } int main(void) { return f(); }'),
+    ).toBe('syntax.invalid_storage_class');
+    expect(code('static int main(void) { return 0; }')).toBe('syntax.invalid_storage_class');
+    expect(inMain('static int f(void);')).toBe('syntax.invalid_storage_class');
+    expect(inMain('int x = 1; static int y = x;')).toBe('type.not_constant');
+    expect(code('int g = (int)(1.0 / 0.0); int main(void) { return 0; }')).toBe(
+      'type.constant_overflow',
+    );
+    expect(
+      code('double g = 1.5 + 2.5; int n = (int)(1.5 + 1.5); int main(void) { return n; }'),
+    ).toBeUndefined();
+
+    // const checks.
+    expect(checkError(main('const int x = 1; x = 2;'))).toMatchObject({
+      code: 'type.const_assign',
+      args: { name: 'x' },
+    });
+    expect(inMain('const int x = 1; x++;')).toBe('type.const_assign');
+    expect(inMain('int y = 3; const int x = y + 1; return x;')).toBeUndefined();
+    expect(
+      code('int f(const int x); int f(int x) { return x; } int main(void) { return f(1); }'),
+    ).toBeUndefined();
+    expect(code('int f(const int x) { x = 2; return x; } int main(void) { return f(1); }')).toBe(
+      'type.const_assign',
+    );
+
+    // Header typedefs and shadowing.
+    expect(
+      code(
+        '#include <stddef.h>\n#include <stdint.h>\nsize_t f(int64_t x) { return (size_t)x; }\nint main(void) { return (int)f(1); }',
+      ),
+    ).toBeUndefined();
+    expect(code('#include <stddef.h>\nint size_t = 1; int main(void) { return size_t; }')).toBe(
+      'name.redefined',
+    );
+    expect(
+      code('#include <stddef.h>\nint main(void) { int size_t = 5; return size_t; }'),
+    ).toBeUndefined();
+
+    // sizeof, _Alignof, _Static_assert, and type.expected_integer.
+    expect(
+      code(
+        '_Static_assert(sizeof(long) == 8 && _Alignof(double) == 8, "lp64"); int main(void) { return 0; }',
+      ),
+    ).toBeUndefined();
+    expect(
+      checkError('_Static_assert(1 - 1, "bad size"); int main(void) { return 0; }'),
+    ).toMatchObject({
+      code: 'type.static_assert',
+      args: { message: 'bad size' },
+    });
+    expect(inMain('_Static_assert(1.0, "float");')).toBe('type.expected_integer');
+    expect(inMain('int x = 1; _Static_assert(x, "var");')).toBe('type.not_constant');
+    expect(checkError(main('return (int)sizeof(void);'))).toMatchObject({
+      code: 'type.invalid_sizeof',
+      args: { operator: 'sizeof' },
+    });
+    expect(code(`void v(void) {}\n${main('return (int)sizeof(v());')}`)).toBe(
+      'type.invalid_sizeof',
+    );
+    expect(code(`int f(void) { return 1; }\n${main('return (int)sizeof f;')}`)).toBe(
+      'type.invalid_sizeof',
+    );
+    expect(checkError(main('return (int)_Alignof(void);'))).toMatchObject({
+      code: 'type.invalid_sizeof',
+      args: { operator: '_Alignof' },
+    });
+    expect(construct(main('return (int)sizeof("a");'))).toBe('array');
+    expect(inMain('int x = 1; (void)x; return 0;')).toBeUndefined();
+
+    // Integer-only operations and 64-bit / float constant expressions.
+    for (const expr of [
+      '1.5 % 2',
+      '~1.5',
+      '1.5 & 1',
+      '1 | 2.0',
+      '1 ^ 2.0',
+      '1.0 << 1',
+      '1 >> 1.0',
+    ]) {
+      expect(inMain(`double x = ${expr};`)).toBe('type.expected_integer');
+    }
+    expect(inMain('double x = 1.0; x &= 1;')).toBe('type.expected_integer');
+    expect(inMain('int x = 1; x <<= 1.0;')).toBe('type.expected_integer');
+    expect(inMain('switch (1.0) { default: ; }')).toBe('type.expected_integer');
+    expect(inMain('switch (1) { case 1.0: ; }')).toBe('type.expected_integer');
+    expect(inMain('switch (1U) { case -1: case 4294967295U: ; }')).toBe('type.duplicate_case');
+    expect(inMain('switch (1) { case (int)1.5: ; }')).toBeUndefined();
+    expect(inMain('switch (1) { case (int)-1.5: ; }')).toBe('type.not_constant');
+    expect(inMain('switch (1) { case 1 << 31: ; }')).toBe('type.constant_overflow');
+    expect(inMain('switch (1L) { case 1L << 63: ; }')).toBe('type.constant_overflow');
+    expect(inMain('switch (1U) { case 1U << 31: ; }')).toBeUndefined();
+    expect(inMain('switch (1L) { case 9223372036854775807L + 1L: ; }')).toBe(
+      'type.constant_overflow',
+    );
   });
 
   it('charges one step per node and gives the same result in slices', () => {

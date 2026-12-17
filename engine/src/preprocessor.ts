@@ -1,35 +1,164 @@
-// Translation phase 4 (C17 5.1.1.2) as 0.1 has it: `#include` of the supported standard headers
-// and their macros, the null directive and `#error`; every other directive is reported
-// (design/language.md#supported-by-phase).
+// Translation phase 4 (C17 5.1.1.2) as 0.2 has it: `#include` of the supported standard headers
+// and their macros, object-like `#define` (with `##` pasting and hide-sets), the null directive
+// and `#error`; later directives are reported (design/language.md#supported-by-phase).
 import { DiagnosticError, type Range, type SyntaxCode } from './diagnostic';
-import type { Lexer, PPToken, PPTokenKind } from './lexer';
-import type { Steps } from './steps';
+import { Lexer, type PPToken, type PPTokenKind } from './lexer';
+import { SourceFile, utf8Length } from './source';
+import { Steps } from './steps';
 import type { PPTokenSource } from './tokens';
 
-type MacroBody = readonly (readonly [PPTokenKind, string])[];
+interface MacroToken {
+  readonly kind: PPTokenKind;
+  readonly text: string;
+  readonly spaceBefore: boolean;
+}
 
-/** The standard headers of 0.1 and the macros each defines, as glibc defines them. */
+type MacroBody = readonly MacroToken[];
+
+interface QueuedToken extends PPToken {
+  hideSet?: ReadonlySet<string>;
+}
+
+/** Tokenizes a header macro definition string once at load time with zero run steps. */
+function headerMacro(text: string): MacroBody {
+  const lexer = new Lexer(new SourceFile('<header>', text), new Steps(10_000));
+  const tokens: MacroToken[] = [];
+  for (let token = lexer.next(); token.kind !== 'eof'; token = lexer.next()) {
+    tokens.push({ kind: token.kind, text: token.text, spaceBefore: token.spaceBefore });
+  }
+  return tokens;
+}
+
+function macroMap(entries: Readonly<Record<string, string>>): ReadonlyMap<string, MacroBody> {
+  return new Map(Object.entries(entries).map(([name, body]) => [name, headerMacro(body)]));
+}
+
+/** The standard headers of 0.2 and the macros each defines, as glibc defines them on LP64 Linux. */
 const HEADERS: ReadonlyMap<string, ReadonlyMap<string, MacroBody>> = new Map([
+  ['stdio.h', macroMap({ EOF: '(-1)' })],
+  ['stdlib.h', macroMap({ EXIT_SUCCESS: '0', EXIT_FAILURE: '1' })],
   [
-    'stdio.h',
-    new Map([
-      [
-        'EOF',
-        [
-          ['punctuator', '('],
-          ['punctuator', '-'],
-          ['number', '1'],
-          ['punctuator', ')'],
-        ],
-      ],
-    ]),
+    'stdbool.h',
+    macroMap({
+      bool: '_Bool',
+      true: '1',
+      false: '0',
+      __bool_true_false_are_defined: '1',
+    }),
   ],
   [
-    'stdlib.h',
-    new Map([
-      ['EXIT_SUCCESS', [['number', '0']]],
-      ['EXIT_FAILURE', [['number', '1']]],
-    ]),
+    'limits.h',
+    macroMap({
+      CHAR_BIT: '8',
+      SCHAR_MIN: '(-128)',
+      SCHAR_MAX: '127',
+      UCHAR_MAX: '255',
+      CHAR_MIN: '(-128)',
+      CHAR_MAX: '127',
+      MB_LEN_MAX: '16',
+      SHRT_MIN: '(-32768)',
+      SHRT_MAX: '32767',
+      USHRT_MAX: '65535',
+      INT_MIN: '(-2147483647 - 1)',
+      INT_MAX: '2147483647',
+      UINT_MAX: '4294967295U',
+      LONG_MIN: '(-9223372036854775807L - 1)',
+      LONG_MAX: '9223372036854775807L',
+      ULONG_MAX: '18446744073709551615UL',
+      LLONG_MIN: '(-9223372036854775807LL - 1)',
+      LLONG_MAX: '9223372036854775807LL',
+      ULLONG_MAX: '18446744073709551615ULL',
+    }),
+  ],
+  ['stddef.h', macroMap({})],
+  [
+    'stdint.h',
+    macroMap({
+      INT8_MIN: '(-128)',
+      INT8_MAX: '127',
+      UINT8_MAX: '(255)',
+      INT16_MIN: '(-32767 - 1)',
+      INT16_MAX: '32767',
+      UINT16_MAX: '(65535)',
+      INT32_MIN: '(-2147483647 - 1)',
+      INT32_MAX: '2147483647',
+      UINT32_MAX: '(4294967295U)',
+      INT64_MIN: '(-9223372036854775807L - 1)',
+      INT64_MAX: '9223372036854775807L',
+      UINT64_MAX: '(18446744073709551615UL)',
+      INT_LEAST8_MIN: '(-128)',
+      INT_LEAST8_MAX: '127',
+      UINT_LEAST8_MAX: '(255)',
+      INT_LEAST16_MIN: '(-32767 - 1)',
+      INT_LEAST16_MAX: '32767',
+      UINT_LEAST16_MAX: '(65535)',
+      INT_LEAST32_MIN: '(-2147483647 - 1)',
+      INT_LEAST32_MAX: '2147483647',
+      UINT_LEAST32_MAX: '(4294967295U)',
+      INT_LEAST64_MIN: '(-9223372036854775807L - 1)',
+      INT_LEAST64_MAX: '9223372036854775807L',
+      UINT_LEAST64_MAX: '(18446744073709551615UL)',
+      INT_FAST8_MIN: '(-128)',
+      INT_FAST8_MAX: '127',
+      UINT_FAST8_MAX: '(255)',
+      INT_FAST16_MIN: '(-9223372036854775807L - 1)',
+      INT_FAST16_MAX: '9223372036854775807L',
+      UINT_FAST16_MAX: '(18446744073709551615UL)',
+      INT_FAST32_MIN: '(-9223372036854775807L - 1)',
+      INT_FAST32_MAX: '9223372036854775807L',
+      UINT_FAST32_MAX: '(18446744073709551615UL)',
+      INT_FAST64_MIN: '(-9223372036854775807L - 1)',
+      INT_FAST64_MAX: '9223372036854775807L',
+      UINT_FAST64_MAX: '(18446744073709551615UL)',
+      INTPTR_MIN: '(-9223372036854775807L - 1)',
+      INTPTR_MAX: '9223372036854775807L',
+      UINTPTR_MAX: '(18446744073709551615UL)',
+      INTMAX_MIN: '(-9223372036854775807L - 1)',
+      INTMAX_MAX: '9223372036854775807L',
+      UINTMAX_MAX: '(18446744073709551615UL)',
+      PTRDIFF_MIN: '(-9223372036854775807L - 1)',
+      PTRDIFF_MAX: '9223372036854775807L',
+      SIG_ATOMIC_MIN: '(-2147483647 - 1)',
+      SIG_ATOMIC_MAX: '2147483647',
+      SIZE_MAX: '(18446744073709551615UL)',
+      WCHAR_MIN: '(-2147483647 - 1)',
+      WCHAR_MAX: '2147483647',
+      WINT_MIN: '(0u)',
+      WINT_MAX: '(4294967295u)',
+    }),
+  ],
+  [
+    'float.h',
+    macroMap({
+      FLT_RADIX: '2',
+      FLT_ROUNDS: '1',
+      FLT_EVAL_METHOD: '0',
+      DECIMAL_DIG: '21',
+      FLT_DECIMAL_DIG: '9',
+      FLT_MANT_DIG: '24',
+      FLT_DIG: '6',
+      FLT_MIN_EXP: '(-125)',
+      FLT_MIN_10_EXP: '(-37)',
+      FLT_MAX_EXP: '128',
+      FLT_MAX_10_EXP: '38',
+      FLT_MAX: '3.40282346638528859811704183484516925e+38F',
+      FLT_MIN: '1.17549435082228750796873653722224568e-38F',
+      FLT_EPSILON: '1.19209289550781250000000000000000000e-7F',
+      FLT_TRUE_MIN: '1.40129846432481707092372958328991613e-45F',
+      FLT_HAS_SUBNORM: '1',
+      DBL_DECIMAL_DIG: '17',
+      DBL_MANT_DIG: '53',
+      DBL_DIG: '15',
+      DBL_MIN_EXP: '(-1021)',
+      DBL_MIN_10_EXP: '(-307)',
+      DBL_MAX_EXP: '1024',
+      DBL_MAX_10_EXP: '308',
+      DBL_MAX: '1.79769313486231570814527423731704357e+308',
+      DBL_MIN: '2.22507385850720138309023271733240406e-308',
+      DBL_EPSILON: '2.22044604925031308084726333618164062e-16',
+      DBL_TRUE_MIN: '4.94065645841246544176568792868221372e-324',
+      DBL_HAS_SUBNORM: '1',
+    }),
   ],
 ]);
 
@@ -47,15 +176,16 @@ const DIRECTIVE_KEYS: ReadonlyMap<string, string> = new Map([
 ]);
 
 /**
- * Runs the directives and expands the headers' macros. An `#include` of a supported header passes
- * on as its `header` token, where the header's declarations start.
+ * Runs the directives and expands object-like macros. An `#include` of a supported header passes
+ * on as its `header` token, where the header's declarations and types start.
  */
 export class Preprocessor implements PPTokenSource {
   readonly #lexer: Lexer;
   readonly #steps: Steps;
   readonly #macros = new Map<string, MacroBody>();
+  readonly #included = new Set<string>();
   /** Tokens read ahead, or produced by a macro, to hand out before reading more. */
-  readonly #queue: PPToken[] = [];
+  readonly #queue: QueuedToken[] = [];
 
   constructor(lexer: Lexer, steps: Steps) {
     this.#lexer = lexer;
@@ -70,7 +200,11 @@ export class Preprocessor implements PPTokenSource {
         if (header !== undefined) return header;
       } else if (token.kind === 'identifier' && token.text === '_Pragma') {
         throw this.#pragmaOperator(token);
-      } else if (token.kind === 'identifier' && this.#macros.has(token.text)) {
+      } else if (
+        token.kind === 'identifier' &&
+        !token.hideSet?.has(token.text) &&
+        this.#macros.has(token.text)
+      ) {
         this.#expand(token, this.#macros.get(token.text) as MacroBody);
       } else {
         return token;
@@ -78,12 +212,12 @@ export class Preprocessor implements PPTokenSource {
     }
   }
 
-  #read(): PPToken {
+  #read(): QueuedToken {
     return this.#queue.shift() ?? this.#lexer.next();
   }
 
   /** A token of the directive being read: inside one, only spaces and tabs separate tokens. */
-  #readInDirective(): PPToken {
+  #readInDirective(): QueuedToken {
     const token = this.#read();
     if (!token.lineStart && token.kind !== 'eof' && token.formFeedBefore) {
       throw syntaxError('syntax.directive_whitespace', {}, rangeOf(token, token));
@@ -92,8 +226,8 @@ export class Preprocessor implements PPTokenSource {
   }
 
   /** The tokens left on the directive's line; the next line's first token waits in the queue. */
-  #restOfLine(): PPToken[] {
-    const tokens: PPToken[] = [];
+  #restOfLine(): QueuedToken[] {
+    const tokens: QueuedToken[] = [];
     for (let token = this.#readInDirective(); ; token = this.#readInDirective()) {
       if (token.lineStart || token.kind === 'eof') {
         this.#queue.unshift(token);
@@ -104,7 +238,7 @@ export class Preprocessor implements PPTokenSource {
   }
 
   /** Runs the directive starting at `hash`; returns the header token of an `#include`. */
-  #directive(hash: PPToken): PPToken | undefined {
+  #directive(hash: QueuedToken): PPToken | undefined {
     const name = this.#readInDirective();
     if (name.lineStart || name.kind === 'eof') {
       this.#queue.unshift(name); // the null directive
@@ -114,6 +248,10 @@ export class Preprocessor implements PPTokenSource {
       throw syntaxError('syntax.invalid_directive', { directive: name.text }, rangeOf(name, name));
     }
     if (name.text === 'include') return this.#include(hash, name);
+    if (name.text === 'define') {
+      this.#define(hash, name);
+      return undefined;
+    }
     if (name.text === 'error') {
       const tokens = this.#restOfLine();
       const message = tokens
@@ -125,34 +263,81 @@ export class Preprocessor implements PPTokenSource {
         range: rangeOf(hash, tokens.at(-1) ?? name),
       });
     }
-    if (name.text !== 'define' && !DIRECTIVE_KEYS.has(name.text)) {
+    if (!DIRECTIVE_KEYS.has(name.text)) {
       throw syntaxError('syntax.invalid_directive', { directive: name.text }, rangeOf(name, name));
     }
     const tokens = this.#restOfLine();
-    const [macro, paren] = tokens;
-    const key =
-      name.text === 'define'
-        ? macro?.kind === 'identifier' && paren?.text === '(' && !paren.spaceBefore
-          ? 'function_macro'
-          : 'define'
-        : (DIRECTIVE_KEYS.get(name.text) as string);
-    throw unsupported(key, rangeOf(hash, tokens.at(-1) ?? name));
+    throw unsupported(
+      DIRECTIVE_KEYS.get(name.text) as string,
+      rangeOf(hash, tokens.at(-1) ?? name),
+    );
   }
 
-  #include(hash: PPToken, name: PPToken): PPToken {
-    const header = this.#lexer.headerName();
-    if (header === undefined) {
-      const token = this.#readInDirective();
-      if (token.lineStart || token.kind === 'eof') {
-        throw syntaxError('syntax.invalid_include', {}, rangeOf(hash, name));
-      }
-      throw syntaxError('syntax.invalid_include', {}, rangeOf(token, token));
+  #define(hash: QueuedToken, directive: QueuedToken): void {
+    const tokens = this.#restOfLine();
+    const macro = tokens[0];
+    if (macro === undefined) {
+      throw syntaxError('syntax.expected_identifier', {}, rangeOf(hash, directive));
     }
-    if (!header.lineStart && header.formFeedBefore) {
-      throw syntaxError('syntax.directive_whitespace', {}, rangeOf(header, header));
+    if (macro.kind !== 'identifier') {
+      throw syntaxError('syntax.expected_identifier', {}, rangeOf(macro, macro));
+    }
+    const second = tokens[1];
+    if (second !== undefined && !second.spaceBefore) {
+      if (second.kind === 'punctuator' && second.text === '(') {
+        throw unsupported('function_macro', rangeOf(hash, tokens.at(-1) as PPToken));
+      }
+      throw syntaxError('syntax.define_whitespace', {}, rangeOf(second, second));
+    }
+    const replacement = tokens.slice(1);
+    for (let i = 0; i < replacement.length; i++) {
+      const token = replacement[i] as QueuedToken;
+      if (!isPaste(token)) continue;
+      if (i === 0 || i === replacement.length - 1 || isPaste(replacement[i - 1] as QueuedToken)) {
+        throw syntaxError('syntax.invalid_paste', {}, rangeOf(token, token));
+      }
+    }
+    const body: MacroBody = replacement.map((token, i) => ({
+      kind: token.kind,
+      text: token.text,
+      spaceBefore: i > 0 && token.spaceBefore,
+    }));
+    const existing = this.#macros.get(macro.text);
+    if (existing !== undefined && !sameMacroBody(existing, body)) {
+      throw syntaxError('syntax.macro_redefined', { name: macro.text }, rangeOf(macro, macro));
+    }
+    this.#macros.set(macro.text, body);
+  }
+
+  #include(hash: QueuedToken, name: QueuedToken): PPToken | undefined {
+    let header = this.#lexer.headerName();
+    if (header === undefined) {
+      const raw = this.#restOfLine();
+      if (raw.length === 0) throw syntaxError('syntax.invalid_include', {}, rangeOf(hash, name));
+      const first = raw[0] as QueuedToken;
+      const expanded = this.#expandLine(raw);
+      const headerText = reconstructHeader(expanded);
+      if (headerText === undefined) {
+        throw syntaxError('syntax.invalid_include', {}, rangeOf(first, first));
+      }
+      header = { ...first, kind: 'header', text: headerText, end: (raw.at(-1) as PPToken).end };
+    } else {
+      if (!header.lineStart && header.formFeedBefore) {
+        throw syntaxError('syntax.directive_whitespace', {}, rangeOf(header, header));
+      }
+      const extra = this.#restOfLine();
+      const [first] = extra;
+      if (first !== undefined) {
+        throw syntaxError(
+          'syntax.extra_tokens',
+          { directive: name.text },
+          rangeOf(first, extra.at(-1) as PPToken),
+        );
+      }
     }
     if (header.text.startsWith('"')) throw unsupported('local_include', rangeOf(hash, header));
-    const macros = HEADERS.get(header.text.slice(1, -1));
+    const headerName = header.text.slice(1, -1);
+    const macros = HEADERS.get(headerName);
     if (macros === undefined) {
       throw new DiagnosticError({
         code: 'unsupported.header',
@@ -160,36 +345,98 @@ export class Preprocessor implements PPTokenSource {
         range: rangeOf(header, header),
       });
     }
-    const extra = this.#restOfLine();
-    const [first] = extra;
-    if (first !== undefined) {
-      throw syntaxError(
-        'syntax.extra_tokens',
-        { directive: name.text },
-        rangeOf(first, extra.at(-1) as PPToken),
-      );
+    if (!this.#included.has(headerName)) {
+      this.#included.add(headerName);
+      for (const [macro, body] of macros) {
+        const existing = this.#macros.get(macro);
+        if (existing !== undefined && !sameMacroBody(existing, body)) {
+          throw syntaxError('syntax.macro_redefined', { name: macro }, rangeOf(header, header));
+        }
+        this.#macros.set(macro, body);
+      }
     }
-    for (const [macro, body] of macros) this.#macros.set(macro, body);
     return header;
   }
 
+  /** Expands object-like macros inside a line's token list (used for `#include <MACRO>`). */
+  #expandLine(tokens: QueuedToken[]): QueuedToken[] {
+    const saved = this.#queue.splice(0);
+    const sentinel: QueuedToken = {
+      ...(tokens[0] as QueuedToken),
+      kind: 'eof',
+      text: '',
+      lineStart: true,
+    };
+    this.#queue.push(...tokens, sentinel);
+    const out: QueuedToken[] = [];
+    for (;;) {
+      const token = this.#read();
+      if (token === sentinel) break;
+      if (
+        token.kind === 'identifier' &&
+        !token.hideSet?.has(token.text) &&
+        this.#macros.has(token.text)
+      ) {
+        this.#expand(token, this.#macros.get(token.text) as MacroBody);
+      } else {
+        out.push(token);
+      }
+    }
+    this.#queue.push(...saved);
+    return out;
+  }
+
   /**
-   * Replaces a macro name with its body: one step per token produced. The tokens take the place
-   * of the name they replace.
+   * Replaces a macro name with its body: evaluates `##` pasting (charging one step per byte of
+   * each pasted token) and charges one step per produced token.
    */
-  #expand(name: PPToken, body: MacroBody): void {
-    this.#steps.charge(body.length, rangeOf(name, name));
-    const tokens = body.map(
-      ([kind, text], i): PPToken => ({
+  #expand(name: QueuedToken, body: MacroBody): void {
+    const site = rangeOf(name, name);
+    const resolved: MacroToken[] = [];
+    for (let i = 0; i < body.length; i++) {
+      const token = body[i] as MacroToken;
+      if (isPaste(token)) {
+        const left = resolved.pop() as MacroToken;
+        const right = body[++i] as MacroToken;
+        const pasted = this.#paste(left, right, name.logical.file.name, site);
+        resolved.push(pasted);
+      } else {
+        resolved.push(token);
+      }
+    }
+    this.#steps.charge(resolved.length, site);
+    const hideSet = new Set(name.hideSet);
+    hideSet.add(name.text);
+    const tokens = resolved.map(
+      (token, i): QueuedToken => ({
         ...name,
-        kind,
-        text,
+        kind: token.kind,
+        text: token.text,
         lineStart: false,
-        spaceBefore: i === 0 && name.spaceBefore,
+        spaceBefore: i === 0 ? name.spaceBefore : token.spaceBefore,
         formFeedBefore: false,
+        expanded: true,
+        hideSet,
       }),
     );
     this.#queue.unshift(...tokens);
+  }
+
+  #paste(left: MacroToken, right: MacroToken, fileName: string, site: Range): MacroToken {
+    const text = left.text + right.text;
+    this.#steps.charge(utf8Length(text), site);
+    try {
+      const lexer = new Lexer(new SourceFile(fileName, text), new Steps(1000));
+      const first = lexer.next();
+      const second = lexer.next();
+      if (first.kind === 'eof' || first.kind === 'other' || second.kind !== 'eof') {
+        throw syntaxError('syntax.invalid_paste', {}, site);
+      }
+      return { kind: first.kind, text: first.text, spaceBefore: left.spaceBefore };
+    } catch (error) {
+      if (error instanceof DiagnosticError && error.diagnostic.code === 'limit.steps') throw error;
+      throw syntaxError('syntax.invalid_paste', {}, site);
+    }
   }
 
   /** `_Pragma ( string-literal )`, a pragma like `#pragma`: not supported. */
@@ -206,6 +453,41 @@ export class Preprocessor implements PPTokenSource {
     }
     return unsupported('pragma', rangeOf(name, last));
   }
+}
+
+function isPaste(token: { kind: PPTokenKind; text: string }): boolean {
+  return token.kind === 'punctuator' && (token.text === '##' || token.text === '%:%:');
+}
+
+function sameMacroBody(a: MacroBody, b: MacroBody): boolean {
+  if (a.length !== b.length) return false;
+  return a.every(
+    (token, i) =>
+      token.kind === b[i]?.kind &&
+      token.text === b[i]?.text &&
+      token.spaceBefore === b[i]?.spaceBefore,
+  );
+}
+
+function reconstructHeader(tokens: readonly PPToken[]): string | undefined {
+  if (tokens.length === 1 && tokens[0]?.kind === 'string') {
+    const text = tokens[0].text;
+    return text.length >= 3 && text.startsWith('"') && text.endsWith('"') ? text : undefined;
+  }
+  if (
+    tokens.length >= 3 &&
+    tokens[0]?.kind === 'punctuator' &&
+    tokens[0].text === '<' &&
+    tokens.at(-1)?.kind === 'punctuator' &&
+    tokens.at(-1)?.text === '>'
+  ) {
+    const inner = tokens
+      .slice(1, -1)
+      .map((t, i) => (i > 0 && t.spaceBefore ? ' ' : '') + t.text)
+      .join('');
+    return inner.length > 0 ? `<${inner}>` : undefined;
+  }
+  return undefined;
 }
 
 function isDirectiveStart(token: PPToken): boolean {

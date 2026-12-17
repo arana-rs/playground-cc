@@ -40,13 +40,13 @@ Unmarked phases are MVP ([roadmap](roadmap.md)).
 | Phase | Constructs |
 |---|---|
 | 0.1 | Every C17 lexical element (comments, constants, escapes, trigraphs, digraphs, line splicing); `int` and `void`; functions with parameters and return values, recursion; local variables and block scope; arithmetic, comparison, logical, assignment and compound assignment operators (the bitwise ones from 0.2), `++`, `--`, `?:` and the comma operator; `if`, `else`, `while`, `do`, `for`, `switch`, `break`, `continue`, `return`; string literals as arguments of library functions; `#include` of the supported standard headers, the null directive and `#error` |
-| 0.2 | Every integer type, `_Bool`, `float`, `double`; casts, integer promotions and the usual arithmetic conversions; bitwise operators and shifts; `sizeof`, `_Alignof`, `_Static_assert`; global variables, `static` and `const`; object-like `#define` |
+| 0.2 | Every integer type, `_Bool`, `float`, `double`; casts, integer promotions and the usual arithmetic conversions; bitwise operators and shifts; `sizeof`, `_Alignof`, `_Static_assert`; global variables, `static` (block and file scope) and `const`; object-like `#define` |
 | 0.3 | Arrays (multidimensional too) and their initializers; pointers, `&`, `*`, pointer arithmetic and comparison, `void *`, pointers to pointers, `NULL`; strings as `char` arrays; the `int main(int argc, char *argv[])` form |
 | 0.5 | `struct`, `union`, `enum`, `typedef`; `.` and `->`; structs assigned, passed and returned by value; designated initializers |
-| 0.9 (1.0) | Several files: `extern`, file-scope `static`, `#include "file.h"` up to the include depth ([limits](limits.md#run-limits)); function-like macros, `#undef`, `#if`, `#ifdef`, `#ifndef`, `#elif`, `#else`, `#endif`, `defined` |
+| 0.9 (1.0) | Several files: `extern`, internal linkage across files (`static` at file scope), `#include "file.h"` up to the include depth ([limits](limits.md#run-limits)); function-like macros, `#undef`, `#if`, `#ifdef`, `#ifndef`, `#elif`, `#else`, `#endif`, `defined` |
 | 0.10 (1.0) | Function pointers |
 
-- **`main`**: `int main(void)` and `int main()` from 0.1. With the `argc`/`argv` form, `argc` is 1, `argv[0]` is a modifiable `"main"` and `argv[1]` is `NULL`, as C17 requires. Reaching the end of `main` returns 0, as C17 says. The exit status is the value returned by `main` or passed to `exit`, modulo 256, as Linux reports it.
+- **`main`**: `int main(void)` and `int main()` from 0.1 (`main` cannot be `static`). With the `argc`/`argv` form, `argc` is 1, `argv[0]` is a modifiable `"main"` and `argv[1]` is `NULL`, as C17 requires. Reaching the end of `main` returns 0, as C17 says. The exit status is the value returned by `main` or passed to `exit`, modulo 256, as Linux reports it.
 - **Constants in 0.1**: a character constant is an `int`, as C17 says. A floating constant, or an integer constant whose type is not `int` (a suffix, or a value too large for `int`), is a construct of 0.2.
 - **String literals in 0.1 and 0.2** are accepted only as arguments of a library function (`printf`, `puts`), the argument itself and not part of one (`puts(c ? "a" : "b")` is not); anywhere else they are an array, a construct of 0.3. A `0` where a library function takes a string is a null pointer, a construct of 0.3 too.
 - **Directives**: the null directive (`#` alone) does nothing. `#error` stops before the run with `directive.error`, carrying `message`, its tokens as written (empty when there are none). `#line` is not supported. `#include` of a supported standard header declares its functions from that point on and defines its macros as glibc does (`EOF` is `(-1)`).
@@ -137,13 +137,18 @@ Each check of a constraint violation before the run ([standard and target](#stan
 | `syntax.invalid_include` | An `#include` not followed by a header name (`<stdio.h>` or `"file.h"`) |
 | `syntax.extra_tokens` | Tokens after a directive's last one (`#include <stdio.h> x`); carries `directive` |
 | `syntax.directive_whitespace` | A form feed or vertical tab between the tokens of a directive (C17 6.10) |
+| `syntax.define_whitespace` | Missing whitespace between the macro name and its replacement list in `#define` (C17 6.10.3p3) |
+| `syntax.macro_redefined` | A macro redefined with a different replacement list (C17 6.10.3p2); carries `name` |
+| `syntax.invalid_paste` | `##` at the start or end of a `#define` replacement list, or producing an invalid preprocessing token (C17 6.10.3.3) |
 | `syntax.expected_token` | A punctuator or keyword missing where the grammar needs it (`;` after a statement, `)`, `while` after `do`); carries `token`; the range is the token found instead |
 | `syntax.expected_expression` | An expression missing (`x = ;`, `{}` as an initializer) |
-| `syntax.expected_identifier` | A declarator without its name (`int = 1;`) |
+| `syntax.expected_identifier` | A declarator without its name (`int = 1;`) or `#define` without a macro name |
+| `syntax.expected_string` | A string literal missing where expected (`_Static_assert` message) |
 | `syntax.expected_type` | A declaration without a type specifier (`main(void)`, a parameter without one); C17 has no implicit `int` |
 | `syntax.expected_declaration` | Something other than a declaration or a function definition at file scope (a stray `}` or `;`) |
 | `syntax.expected_statement` | A declaration where only a statement may go: the body of `if`, `while`, `do` or `for`, or after a `case` or `default` label |
-| `syntax.invalid_type_specifiers` | More than one type specifier (`int int`, `void int`) |
+| `syntax.invalid_type_specifiers` | An invalid combination of type specifiers (`int int`, `void int`, `short double`, `unsigned float`) |
+| `syntax.invalid_storage_class` | `static` repeated, on a parameter, in a `for` declaration, in a type name, or on `main` |
 | `syntax.empty_declaration` | A declaration that declares nothing (`int;`) |
 | `syntax.break_outside_loop` | A `break` outside a loop or a `switch` |
 | `syntax.continue_outside_loop` | A `continue` outside a loop |
@@ -158,19 +163,23 @@ Each check of a constraint violation before the run ([standard and target](#stan
 | `type.void_object` | A variable of type `void`; carries `name` |
 | `type.void_value` | The value of a `void` expression used: in an operator, a condition, an initializer, an argument or a `return` |
 | `type.not_assignable` | An assignment, `++` or `--` on something other than a variable |
+| `type.const_assign` | Assigning, incrementing or decrementing a `const`-qualified variable; carries `name` |
+| `type.expected_integer` | A non-integer operand where C17 requires an integer (`%`, `~`, `&`, `|`, `^`, `<<`, `>>`, their compound assignments, `switch`, `case`, `_Static_assert`); carries `type` |
+| `type.invalid_sizeof` | `sizeof` of `void` or a function, or `_Alignof` of `void`; carries `operator` (`sizeof` or `_Alignof`) |
+| `type.static_assert` | A `_Static_assert` whose condition evaluates to 0; carries `message` |
 | `type.not_callable` | A call of something other than a function |
 | `type.too_few_arguments` | A call with fewer arguments than its function's parameters; carries `function` |
 | `type.too_many_arguments` | A call with more arguments than its function's parameters, `()` being none; carries `function`; the range is the first extra argument |
 | `type.argument_type` | An argument of the wrong type for a library function's parameter (`puts(42)`, `putchar("a")`); carries `function` and `position`, from 1 |
 | `type.return_value_in_void` | A `return` with a value, even a `void` one, in a `void` function; carries `function` |
-| `type.missing_return_value` | A `return` without a value in a function that returns `int`; carries `function` |
-| `type.conflicting_types` | A function declared again with another type, a header's declaration included; carries `name` |
+| `type.missing_return_value` | A `return` without a value in a non-`void` function; carries `function` |
+| `type.conflicting_types` | A function or global variable declared again with another type, a header's declaration included; carries `name` |
 | `type.invalid_void_parameter` | `void` as a parameter other than the whole list (`(void x)`, `(int a, void)`) |
 | `type.function_returning_function` | A declarator with two parameter lists (`f(void)(void)`); carries `name` |
 | `type.invalid_initializer` | An initializer for a function, or braces around a scalar's initializer holding other than one expression |
 | `type.invalid_main` | `main` declared otherwise than `int main(void)` or `int main()` |
-| `type.not_constant` | A `case` value that is not an integer constant expression: a variable, a call, an assignment, `++`, `--`, the comma operator, or a division by zero, outside an operand left unevaluated (`0 && x`) |
-| `type.constant_overflow` | A `case` value whose computation goes past the range of `int` |
+| `type.not_constant` | A `case` value, `_Static_assert` condition or static-storage initializer that is not a constant expression: a variable, a call, an assignment, `++`, `--`, the comma operator, or an integer division by zero, outside an operand left unevaluated (`0 && x`) |
+| `type.constant_overflow` | A constant expression whose computation overflows its signed type, has an invalid shift, or converts a floating-point value out of range of an integer type |
 | `type.duplicate_case` | Two `case` labels with the same value in one `switch`; carries `value` |
 
 - **Character constants** get the value GCC gives them: one byte is a signed `char`; several (`'ab'`, a non-ASCII character) make an `int` with each byte shifted in, the last four kept.

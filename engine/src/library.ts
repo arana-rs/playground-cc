@@ -1,27 +1,33 @@
 // The standard library as the checker sees it: the subset's functions, by header, and the name of
 // every other C17 library function (design/libc.md#headers-and-functions).
+import { INT_TYPE, type Type, VOID_TYPE } from './types';
 
 /** A parameter type a library function takes: `string` is a `const char *`. */
-export type LibraryParameter = 'int' | 'string';
+export type LibraryParameter = 'string' | Type;
 
 export interface LibraryFunction {
   name: string;
-  returns: 'int' | 'void';
+  returns: Type;
   params: LibraryParameter[];
   variadic: boolean;
 }
 
-/** The functions each supported header declares in 0.1. */
+/** The functions each supported header declares in 0.2. */
 export const HEADER_FUNCTIONS: ReadonlyMap<string, readonly LibraryFunction[]> = new Map([
   [
     'stdio.h',
     [
-      { name: 'printf', returns: 'int', params: ['string'], variadic: true },
-      { name: 'putchar', returns: 'int', params: ['int'], variadic: false },
-      { name: 'puts', returns: 'int', params: ['string'], variadic: false },
+      { name: 'printf', returns: INT_TYPE, params: ['string'], variadic: true },
+      { name: 'putchar', returns: INT_TYPE, params: [INT_TYPE], variadic: false },
+      { name: 'puts', returns: INT_TYPE, params: ['string'], variadic: false },
     ],
   ],
-  ['stdlib.h', [{ name: 'exit', returns: 'void', params: ['int'], variadic: false }]],
+  ['stdlib.h', [{ name: 'exit', returns: VOID_TYPE, params: [INT_TYPE], variadic: false }]],
+  ['stdbool.h', []],
+  ['limits.h', []],
+  ['stdint.h', []],
+  ['stddef.h', []],
+  ['float.h', []],
 ]);
 
 export const SUBSET_FUNCTIONS: ReadonlyMap<string, LibraryFunction> = new Map(

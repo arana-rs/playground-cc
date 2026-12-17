@@ -11,6 +11,7 @@ import { conflicts } from '../../src/sequencing';
 import { SourceFile } from '../../src/source';
 import { Steps } from '../../src/steps';
 import { TokenStream } from '../../src/tokens';
+import { INT_TYPE } from '../../src/types';
 
 /** Runs a program to its end in slices of `slice` steps; `steps` counts the run's alone. */
 function run(
@@ -429,7 +430,8 @@ describe('Undefined behavior', () => {
 
     const constantArgs: Expression[] = Array.from({ length: 130_000 }, () => ({
       kind: 'constant',
-      value: 0,
+      value: 0n,
+      type: INT_TYPE,
       range,
     }));
     const largeConstantCall: Expression = { kind: 'call', callee, args: constantArgs, range };
@@ -439,14 +441,14 @@ describe('Undefined behavior', () => {
       kind: 'assign',
       operator: '=',
       target: { kind: 'name', name: String(i), range },
-      value: { kind: 'constant', value: 1, range },
+      value: { kind: 'constant', value: 1n, type: INT_TYPE, range },
       range,
     }));
     assignArgs.push({
       kind: 'assign',
       operator: '=',
       target: { kind: 'name', name: '0', range },
-      value: { kind: 'constant', value: 2, range },
+      value: { kind: 'constant', value: 2n, type: INT_TYPE, range },
       range,
     });
     const largeAssignCall: Expression = { kind: 'call', callee, args: assignArgs, range };
@@ -460,6 +462,78 @@ describe('Undefined behavior', () => {
     ).toMatchObject({
       code: 'ub.unsequenced',
       args: { name: 'j' },
+    });
+  });
+
+  it('executes 0.2 integer types, bitwise ops, shifts, casts, floats, globals, and static locals', () => {
+    // Unsigned wrap, char signedness, _Bool normalization and ++.
+    expect(status(main('unsigned char u = 255; u++; return u;'))).toBe(0);
+    expect(status(main('char c = -1; return c < 0;'))).toBe(1);
+    expect(status(main('signed char sc = 127; sc++; return sc == -128;'))).toBe(1);
+    expect(status(main('_Bool b = 0.0 / 0.0; _Bool z = -0.0; b++; return b == 1 && z == 0;'))).toBe(
+      1,
+    );
+
+    // Shifts and bitwise ops including arithmetic right shift.
+    expect(status(main('int x = -8; return (x >> 1) == -4 && (1U << 31) > 0;'))).toBe(1);
+    expect(status(main('unsigned char c = 1; c <<= 8; return c == 0;'))).toBe(1);
+    expect(status(main('unsigned int a = 0x55u; a = ~a; return (a & 0xffu) == 0xaau;'))).toBe(1);
+
+    // 64-bit arithmetic and float/double precision.
+    expect(status(main('long a = 1L << 40; return (a >> 40) == 1;'))).toBe(1);
+    expect(
+      status(main('float f = 1.0f / 0.0f; double d = 1.5; return f > 1e30f && (int)d == 1;')),
+    ).toBe(1);
+    expect(status(main('float f = 1.0f; f++; return f == 2.0f;'))).toBe(1);
+
+    // Globals and static locals persist across calls.
+    expect(
+      status(
+        'int g; int count(void) { static int c = 10; c += 2; return c; }\nint main(void) { count(); return g + count(); }',
+      ),
+    ).toBe(14);
+
+    // Explicit casts charge 1 step, sizeof does not evaluate its operand, stack counts exact sizes.
+    expect(run(main('int i = 0; long n = sizeof(i++); return i == 0 && n == 4;')).status).toBe(1);
+    // main (16) + char c (1) + int literal 1 / promoted return c (4) = 21.
+    expect(run(main('char c = 1; return c;'), { stack: 21 }).status).toBe(1);
+    expect(run(main('char c = 1; return c;'), { stack: 20 }).diagnostic?.code).toBe('limit.stack');
+    // main (16) + char c (1) + (long)c (8) = 25.
+    expect(run(main('char c = 1; return (long)c;'), { stack: 25 }).status).toBe(1);
+    expect(run(main('char c = 1; return (long)c;'), { stack: 24 }).diagnostic?.code).toBe(
+      'limit.stack',
+    );
+
+    // New 0.2 UB: invalid_shift, float_conversion, signed_overflow on long, unsequenced on global.
+    expect(ub(main('int x = 1; return x << -1;'))).toMatchObject({
+      code: 'ub.invalid_shift',
+      args: { type: 'int' },
+    });
+    expect(ub(main('int x = 1; return x << 32;'))?.code).toBe('ub.invalid_shift');
+    expect(ub(main('int x = -1; return x << 1;'))?.code).toBe('ub.invalid_shift');
+    expect(ub(main('int x = 1; return x << 31;'))?.code).toBe('ub.invalid_shift');
+    expect(ub(main('long x = 1; return x << 63;'))).toMatchObject({
+      code: 'ub.invalid_shift',
+      args: { type: 'long' },
+    });
+    expect(ub(main('int x = 1; unsigned long long s = 1ULL << 32; return x << s;'))?.code).toBe(
+      'ub.invalid_shift',
+    );
+    expect(ub(main('double d = 0.0 / 0.0; return (int)d;'))).toMatchObject({
+      code: 'ub.float_conversion',
+      args: { type: 'int' },
+    });
+    expect(ub(main('double d = -1.0; unsigned int u = d; return 0;'))).toMatchObject({
+      code: 'ub.float_conversion',
+      args: { type: 'unsigned int' },
+    });
+    expect(ub(main('long x = 9223372036854775807L; return x + 1 == 0;'))).toMatchObject({
+      code: 'ub.signed_overflow',
+      args: { type: 'long' },
+    });
+    expect(ub('int g = 0; int main(void) { return g++ + g; }')).toMatchObject({
+      code: 'ub.unsequenced',
+      args: { name: 'g' },
     });
   });
 });

@@ -1,6 +1,6 @@
 ---
 title: Alojamiento
-description: Servir playground-cc 0.1 con el archivo de Compose.
+description: Servir playground-cc 0.2 con el archivo de Compose.
 sidebar:
   order: 3
 ---

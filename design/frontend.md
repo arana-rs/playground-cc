@@ -10,7 +10,7 @@ The base of the web app: technologies, the single page, diagnostics, preferences
 |---|---|---|
 | Base | Vite + React + TypeScript | The `web/` package of the pnpm workspace ([architecture](architecture.md#repository-layout)). The build is static files only: no server-side rendering and no server code |
 | Editor | CodeMirror 6 with `@codemirror/lang-cpp` | Shows diagnostics as lint markers with `@codemirror/lint` ([diagnostics](#diagnostics)) |
-| UI | Tailwind v4 + shadcn/ui + lucide | shadcn/ui components are copied into the repo; dark and light themes through CSS variables, with the Tokyo Night palettes (Night for dark, Day for light) for the page, the editor's highlighting and the console. Light colors that fall below a 4.5:1 contrast for text are darkened |
+| UI | Tailwind v4 + shadcn/ui + lucide | shadcn/ui components are copied into the repo; dark and light themes through CSS variables. The page and the console are monochrome, in neutral grays; color is kept for meaning: the editor's highlighting, from the Tokyo Night palettes (Night for dark, Day for light), and the red of errors, Stop and invisible-character marks. Light colors that fall below a 4.5:1 contrast for text are darkened |
 | i18n | Paraglide JS (`es`, `en`) | Typed message functions, one per diagnostic code |
 | State | React state | No state library until shared UI state outgrows React state |
 | C engine | `engine/` package in a Web Worker | [architecture](architecture.md#components) |
@@ -45,6 +45,7 @@ The base of the web app: technologies, the single page, diagnostics, preferences
 ## i18n
 
 - Every UI string comes from the message catalogs; none is hardcoded.
+- Changing the language does not change the width of the controls: the settings menu, the Run button and the code tab are as wide as their widest text in any language (the Run button, of Run and Stop too).
 - The catalogs are `web/messages/es.json` and `web/messages/en.json`, compiled by Paraglide at build time. Its message-format plugin is a pinned development dependency loaded from `node_modules`, never fetched from a CDN during the build.
 - Each diagnostic code has a message function whose parameters are the code's args ([errors](errors.md#format)); a code without a message shows a generic message with the code.
 - Numbers are formatted with the user's locale, and plurals use Paraglide variants over `Intl.PluralRules`, never concatenated text.

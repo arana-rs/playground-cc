@@ -1,6 +1,6 @@
 ---
 title: Architecture
-description: How playground-cc 0.1 is built.
+description: How playground-cc 0.2 is built.
 sidebar:
   order: 2
 ---

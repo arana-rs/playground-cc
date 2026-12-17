@@ -1,0 +1,25 @@
+{
+  "output": "",
+  "diagnostic": {
+    "code": "ub.invalid_shift",
+    "args": { "type": "int" },
+    "range": {
+      "file": "main.c",
+      "start": { "line": 3, "column": 10 },
+      "end": { "line": 3, "column": 17 }
+    },
+    "stack": {
+      "frames": [
+        {
+          "function": "main",
+          "range": {
+            "file": "main.c",
+            "start": { "line": 3, "column": 10 },
+            "end": { "line": 3, "column": 17 }
+          }
+        }
+      ],
+      "total": 1
+    }
+  }
+}

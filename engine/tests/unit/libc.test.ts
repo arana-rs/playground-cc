@@ -139,14 +139,22 @@ describe('printf format checks', () => {
   });
 
   it('stops at a valid conversion outside the subset', () => {
-    for (const conversion of ['%%', '%i', '%u', '%x', '%c', '%f', '%p', '%n', '%Lf', '%5d']) {
+    for (const conversion of [
+      '%p',
+      '%n',
+      '%Lf',
+      '%La',
+      '%Le',
+      '%Lg',
+      '%LF',
+      '%lc',
+      '%ls',
+      '%10ls',
+    ]) {
       expect(check(`printf("${conversion}", 1);`), conversion).toMatchObject({
         code: 'unsupported.conversion',
         args: { conversion },
       });
-    }
-    for (const conversion of ['%-d', '%+d', '% d', '%05d', '%.2s', '%*d', '%ld', '%lld', '%zd']) {
-      expect(check(`printf("${conversion}", 1);`).code, conversion).toBe('unsupported.conversion');
     }
   });
 
@@ -219,23 +227,13 @@ describe('library calls, edge cases', () => {
   });
 
   it('check a conversion before its argument', () => {
-    expect(run('printf("%5d");').diagnostic?.code).toBe('unsupported.conversion');
+    expect(run('printf("%n");').diagnostic?.code).toBe('unsupported.conversion');
+    expect(run('printf("%p");').diagnostic?.code).toBe('unsupported.conversion');
     expect(run('printf("%y");').diagnostic?.code).toBe('ub.format_invalid');
   });
 
   it('tell valid conversions outside the subset from malformed ones', () => {
-    for (const conversion of [
-      '%lc',
-      '%ls',
-      '%lf',
-      '%ln',
-      '%.d',
-      '%.*d',
-      '%0*d',
-      '%#x',
-      '%-05d',
-      '%+ 5d',
-    ]) {
+    for (const conversion of ['%lc', '%ls', '%Lf', '%ln', '%n', '%p']) {
       expect(run(`printf("${conversion}", 1);`).diagnostic?.code, conversion).toBe(
         'unsupported.conversion',
       );
@@ -245,6 +243,54 @@ describe('library calls, edge cases', () => {
         'ub.format_invalid',
       );
     }
+  });
+
+  it('supports every 0.2 printf conversion, flag, width, precision, length, and D2 format check', () => {
+    expect(run('printf("50%% %i %u %o %x %X %c", -5, 5u, 8u, 255u, 255u, 65);').output).toBe(
+      '50% -5 5 10 ff FF A',
+    );
+    expect(run('printf("%#x %#X %#o %#o %.0d %.0o %#.0o", 0xab, 0, 5, 0, 0, 0, 0);').output).toBe(
+      '0xab 0 05 0   0',
+    );
+    expect(run('printf("[%-5d][%+05d][% 5d][%05.2d]", 7, 7, 7, 7);').output).toBe(
+      '[7    ][+0007][    7][   07]',
+    );
+    expect(run('printf("[%*.*s][%*d]", 5, 2, "abcd", -4, 9);').output).toBe('[   ab][9   ]');
+    expect(run('printf("[%.*s]", -3, "abc");').output).toBe('[abc]');
+    expect(run('printf("%hhd %hhu %hd %hu", 300, -1, 70000, -1);').output).toBe(
+      '44 255 4464 65535',
+    );
+    expect(run('printf("%ld %lu %lld %llu", -1L, 1UL, -2LL, 2ULL);').output).toBe('-1 1 -2 2');
+    expect(run('printf("%.2f %.1e %.2g %a", 1.25, 12.5, 99.9, 3.0);').output).toBe(
+      '1.25 1.2e+01 1e+02 0x1.8p+1',
+    );
+    expect(run('printf("%F %E %G %A", -1.0 / 0.0, -(0.0 / 0.0), -0.0, 1.75);').output).toBe(
+      '-INF NAN -0 0X1.CP+0',
+    );
+    expect(run('printf("%e", 0.0 / 0.0);').output).toBe('-nan');
+    // Huge width stops cleanly at limit.output without building the whole text.
+    expect(run('printf("%999999999d", 1);', { output: 10 })).toMatchObject({
+      output: '          ',
+      diagnostic: { code: 'limit.output' },
+    });
+    // D2: same integer rank (signed/unsigned) is accepted; different rank/category is format_mismatch.
+    expect(run('printf("%x %u", 42, -1);').diagnostic).toBeUndefined();
+    expect(run('printf("%ld", 1);').diagnostic).toMatchObject({
+      code: 'ub.format_mismatch',
+      args: { conversion: '%ld', type: 'int' },
+    });
+    expect(run('printf("%lld", 1L);').diagnostic).toMatchObject({
+      code: 'ub.format_mismatch',
+      args: { conversion: '%lld', type: 'long' },
+    });
+    expect(run('printf("%f", 1);').diagnostic).toMatchObject({
+      code: 'ub.format_mismatch',
+      args: { conversion: '%f', type: 'int' },
+    });
+    expect(run('printf("%*d", 1L, 2);').diagnostic).toMatchObject({
+      code: 'ub.format_mismatch',
+      args: { conversion: '%*d', type: 'long' },
+    });
   });
 
   it('cut a long conversion to the text length', () => {

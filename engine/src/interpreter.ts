@@ -8,14 +8,35 @@ import {
   type Instruction,
   startup,
 } from './bytecode';
-import { type FunctionSymbol, INT_MAX, INT_MIN, type Program } from './checker';
+import type { FunctionSymbol, Program } from './checker';
 import { type Diagnostic, DiagnosticError, type Range, type Stack } from './diagnostic';
 import { type Argument, type LibraryCall, printf, putchar, puts, type Task } from './libc';
 import type { Limits } from './limits';
 import type { Steps } from './steps';
+import {
+  bitsOf,
+  convertValue,
+  formatType,
+  INT_TYPE,
+  type IntegerBaseType,
+  integerPromote,
+  isFloating,
+  isInteger,
+  isSigned,
+  maxOf,
+  minOf,
+  type ScalarValue,
+  sizeOf,
+  type Type,
+} from './types';
 
-/** A value: an `int`, a string literal's bytes as a library argument, or none yet. */
-type Value = Argument | undefined;
+/** A value on the operand stack or in variable storage. */
+type RuntimeValue = ScalarValue | Uint8Array | undefined;
+
+interface StackEntry {
+  value: RuntimeValue;
+  bytes: number;
+}
 
 interface Frame {
   /** Its function; none for the startup code. */
@@ -38,19 +59,18 @@ interface Frame {
 
 /** The return address and the saved frame pointer, as on x86-64 (design/memory.md). */
 const FRAME_OVERHEAD = 16;
-const INT_SIZE = 4;
 const POINTER_SIZE = 8;
-
-/** The size of a value on the operand stack (design/memory.md#the-stack-and-the-heap). */
-function valueBytes(value: Value): number {
-  if (value === undefined) return 0;
-  return typeof value === 'number' ? INT_SIZE : POINTER_SIZE;
-}
 
 const LIBRARY: Readonly<Record<string, (call: LibraryCall) => Task>> = { printf, putchar, puts };
 
 function fail(code: Diagnostic['code'], range: Range, args: Diagnostic['args'] = {}): never {
   throw new DiagnosticError({ code, args, range });
+}
+
+function isTruthy(value: RuntimeValue): boolean {
+  if (typeof value === 'bigint') return value !== 0n;
+  if (typeof value === 'number') return value !== 0;
+  return value !== undefined;
 }
 
 export class Interpreter {
@@ -59,8 +79,9 @@ export class Interpreter {
   readonly #limits: Readonly<Limits>;
   readonly #code = new Map<FunctionSymbol, Instruction[]>();
   readonly #frames: Frame[];
-  readonly #locals: Value[] = [];
-  readonly #values: Value[] = [];
+  readonly #locals: RuntimeValue[] = [];
+  readonly #statics: ScalarValue[];
+  readonly #values: StackEntry[] = [];
   #stackBytes = 0;
   #valueBytes = 0;
   #status: number | undefined;
@@ -74,6 +95,7 @@ export class Interpreter {
     this.#program = program;
     this.#steps = steps;
     this.#limits = limits;
+    this.#statics = program.statics.map((entry) => entry.init);
     // The startup code calls `main`: its frame is not the program's and takes no stack.
     const code = startup(program.main);
     const call = (code[0] as Instruction & { op: 'call' }).range;
@@ -114,19 +136,18 @@ export class Interpreter {
   }
 
   /** Pushes an operand; with `range`, checks that it fits in the stack first. */
-  #push(value: Value, range?: Range): void {
-    const bytes = valueBytes(value);
+  #push(value: RuntimeValue, bytes: number, range?: Range): void {
     if (range !== undefined && bytes > this.#limits.stack - this.#stackBytes - this.#valueBytes) {
       fail('limit.stack', range, { limit: this.#limits.stack });
     }
-    this.#values.push(value);
+    this.#values.push({ value, bytes });
     this.#valueBytes += bytes;
   }
 
-  #pop(): Value {
-    const value = this.#values.pop();
-    this.#valueBytes -= valueBytes(value);
-    return value;
+  #pop(): StackEntry {
+    const entry = this.#values.pop() as StackEntry;
+    this.#valueBytes -= entry.bytes;
+    return entry;
   }
 
   #execute(): void {
@@ -134,7 +155,7 @@ export class Interpreter {
       const result = this.#task.next();
       if (result.done) {
         this.#task = undefined;
-        this.#push(result.value);
+        this.#push(result.value, sizeOf(INT_TYPE));
       }
       return;
     }
@@ -145,76 +166,162 @@ export class Interpreter {
     }
     switch (instruction.op) {
       case 'constant':
-        this.#push(instruction.value, instruction.range);
+        this.#push(instruction.value, sizeOf(instruction.type), instruction.range);
         return;
       case 'string':
-        this.#push(instruction.bytes, instruction.range);
+        this.#push(instruction.bytes, POINTER_SIZE, instruction.range);
         return;
       case 'load': {
-        const value = this.#read(frame, instruction.slot, instruction.range);
+        const value = this.#read(frame, instruction.storage, instruction.slot, instruction.range);
         this.#sequence(frame, instruction, instruction.range);
-        this.#push(value, instruction.range);
+        this.#push(value, sizeOf(instruction.type), instruction.range);
         return;
       }
       case 'store': {
-        const value = this.#int(this.#pop());
+        const value = this.#scalar(this.#pop().value);
         this.#sequence(frame, instruction, instruction.range);
-        this.#locals[frame.base + instruction.slot] = value;
-        this.#push(value);
+        this.#writeVar(frame, instruction.storage, instruction.slot, value);
+        this.#push(value, sizeOf(instruction.type));
         return;
       }
       case 'compound': {
-        const right = this.#int(this.#pop());
-        const left = this.#read(frame, instruction.slot, instruction.range);
+        const right = this.#scalar(this.#pop().value);
+        const leftRaw = this.#read(frame, instruction.storage, instruction.slot, instruction.range);
         this.#sequence(frame, instruction, instruction.range);
-        const value = arithmetic(instruction.operator, left, right, instruction.range);
-        this.#locals[frame.base + instruction.slot] = value;
-        this.#push(value);
+        const left = convertValue(
+          leftRaw,
+          instruction.type,
+          instruction.opType,
+          instruction.range,
+        ) as ScalarValue;
+        const computed = arithmetic(
+          instruction.operator,
+          instruction.opType,
+          left,
+          right,
+          instruction.range,
+        );
+        const resultType = comparison(instruction.operator) ? INT_TYPE : instruction.opType;
+        const stored = convertValue(
+          computed,
+          resultType,
+          instruction.type,
+          instruction.range,
+        ) as ScalarValue;
+        this.#writeVar(frame, instruction.storage, instruction.slot, stored);
+        this.#push(stored, sizeOf(instruction.type));
         return;
       }
       case 'increment': {
-        const old = this.#read(frame, instruction.slot, instruction.range);
+        const old = this.#read(frame, instruction.storage, instruction.slot, instruction.range);
         this.#sequence(frame, instruction, instruction.range);
-        const value = checked(old + instruction.delta, instruction.range);
-        this.#push(instruction.prefix ? value : old, instruction.range);
-        this.#locals[frame.base + instruction.slot] = value;
+        const opType = isInteger(instruction.type)
+          ? integerPromote(instruction.type)
+          : instruction.type;
+        const promoted = convertValue(
+          old,
+          instruction.type,
+          opType,
+          instruction.range,
+        ) as ScalarValue;
+        let nextVal: ScalarValue;
+        if (isFloating(opType)) {
+          const sum = (promoted as number) + instruction.delta;
+          nextVal = opType.base === 'float' ? Math.fround(sum) : sum;
+        } else {
+          const sum = (promoted as bigint) + BigInt(instruction.delta);
+          nextVal = checkedInteger(sum, opType, instruction.range);
+        }
+        const stored = convertValue(
+          nextVal,
+          opType,
+          instruction.type,
+          instruction.range,
+        ) as ScalarValue;
+        this.#push(instruction.prefix ? stored : old, sizeOf(instruction.type), instruction.range);
+        this.#writeVar(frame, instruction.storage, instruction.slot, stored);
         return;
       }
       case 'unary': {
-        const operand = this.#int(this.#pop());
-        if (instruction.operator === '!') this.#push(operand === 0 ? 1 : 0);
-        else if (instruction.operator === '-') this.#push(checked(-operand, instruction.range));
-        else this.#push(operand);
+        const operand = this.#scalar(this.#pop().value);
+        if (instruction.operator === '!') {
+          this.#push(isTruthy(operand) ? 0n : 1n, sizeOf(INT_TYPE));
+        } else if (instruction.operator === '+') {
+          this.#push(operand, sizeOf(instruction.type));
+        } else if (instruction.operator === '~') {
+          const base = instruction.type.base as IntegerBaseType;
+          const bits = bitsOf(base);
+          const inv = ~(operand as bigint);
+          const val = isSigned(base) ? BigInt.asIntN(bits, inv) : BigInt.asUintN(bits, inv);
+          this.#push(val, sizeOf(instruction.type));
+        } else {
+          if (isFloating(instruction.type)) {
+            const neg = -(operand as number);
+            this.#push(
+              instruction.type.base === 'float' ? Math.fround(neg) : neg,
+              sizeOf(instruction.type),
+            );
+          } else {
+            this.#push(
+              checkedInteger(-(operand as bigint), instruction.type, instruction.range),
+              sizeOf(instruction.type),
+            );
+          }
+        }
         return;
       }
       case 'binary': {
-        const right = this.#int(this.#pop());
-        const left = this.#int(this.#pop());
-        this.#push(arithmetic(instruction.operator, left, right, instruction.range));
+        const right = this.#scalar(this.#pop().value);
+        const left = this.#scalar(this.#pop().value);
+        const result = arithmetic(
+          instruction.operator,
+          instruction.type,
+          left,
+          right,
+          instruction.range,
+        );
+        const bytes = comparison(instruction.operator)
+          ? sizeOf(INT_TYPE)
+          : sizeOf(instruction.type);
+        this.#push(result, bytes);
+        return;
+      }
+      case 'convert': {
+        const entry = this.#pop();
+        if (instruction.to.base === 'void') {
+          this.#push(undefined, 0);
+        } else {
+          const converted = convertValue(
+            this.#scalar(entry.value),
+            instruction.from,
+            instruction.to,
+            instruction.at,
+          );
+          this.#push(converted, sizeOf(instruction.to), instruction.at);
+        }
         return;
       }
       case 'logical': {
-        const left = this.#int(this.#pop());
-        if ((left === 0) === (instruction.operator === '&&')) {
-          this.#push(left === 0 ? 0 : 1);
+        const left = this.#scalar(this.#pop().value);
+        if (isTruthy(left) !== (instruction.operator === '&&')) {
+          this.#push(isTruthy(left) ? 1n : 0n, sizeOf(INT_TYPE));
           frame.pc = instruction.target;
         } else if (instruction.clears !== undefined) {
-          // The sequence point before the right operand orders the left one's writes first.
           for (const mark of instruction.clears) frame.epochs[mark] = -1;
         }
         return;
       }
       case 'truth':
-        this.#push(this.#int(this.#pop()) === 0 ? 0 : 1);
+        this.#push(isTruthy(this.#pop().value) ? 1n : 0n, sizeOf(INT_TYPE));
         return;
       case 'branch':
-        if (this.#int(this.#pop()) === 0) frame.pc = instruction.target;
+        if (!isTruthy(this.#pop().value)) frame.pc = instruction.target;
         return;
       case 'jump':
         frame.pc = instruction.target;
         return;
       case 'switch': {
-        const value = this.#int(this.#pop());
+        const value = this.#pop().value as bigint;
         frame.pc = instruction.cases.get(value) ?? instruction.otherwise;
         return;
       }
@@ -224,7 +331,7 @@ export class Interpreter {
         return;
       case 'declare':
         this.#locals[frame.base + instruction.slot] = instruction.initialized
-          ? this.#int(this.#pop())
+          ? this.#scalar(this.#pop().value)
           : undefined;
         return;
       case 'leave':
@@ -233,12 +340,13 @@ export class Interpreter {
       case 'call':
         this.#call(instruction);
         return;
-      case 'return':
-        this.#return(instruction.value ? this.#int(this.#pop()) : undefined);
+      case 'return': {
+        const entry = instruction.value ? this.#pop() : { value: undefined, bytes: 0 };
+        this.#return(entry.value, entry.bytes);
         return;
+      }
       case 'missing_return':
-        this.#return(undefined);
-        // The caller uses the value it never got: the error is at its call.
+        this.#return(undefined, 0);
         if (frame.used) {
           fail('ub.missing_return', frame.call, { function: frame.fn?.name as string });
         }
@@ -247,24 +355,37 @@ export class Interpreter {
         frame.epoch++;
         return;
       case 'exit':
-        this.#status = exitStatus(this.#int(this.#pop()));
+        this.#status = exitStatus(this.#pop().value as bigint);
         return;
     }
   }
 
+  #varName(frame: Frame, storage: 'local' | 'static', slot: number): string {
+    return storage === 'local'
+      ? ((frame.fn as FunctionSymbol).locals[slot]?.name as string)
+      : (this.#program.statics[slot]?.name as string);
+  }
+
   /** A variable's value, which must have been written. */
-  #read(frame: Frame, slot: number, range: Range): number {
-    const value = this.#locals[frame.base + slot];
+  #read(frame: Frame, storage: 'local' | 'static', slot: number, range: Range): ScalarValue {
+    const value = storage === 'local' ? this.#locals[frame.base + slot] : this.#statics[slot];
     if (value === undefined) {
-      fail('ub.uninitialized_read', range, {
-        name: (frame.fn as FunctionSymbol).locals[slot]?.name as string,
-      });
+      fail('ub.uninitialized_read', range, { name: this.#varName(frame, storage, slot) });
     }
-    return value as number;
+    return value as ScalarValue;
+  }
+
+  #writeVar(frame: Frame, storage: 'local' | 'static', slot: number, value: ScalarValue): void {
+    if (storage === 'local') this.#locals[frame.base + slot] = value;
+    else this.#statics[slot] = value;
   }
 
   /** Checks an access against the earlier ones of its full expression it is unsequenced with. */
-  #sequence(frame: Frame, access: { slot: number; checks?: Check[] }, range: Range): void {
+  #sequence(
+    frame: Frame,
+    access: { storage: 'local' | 'static'; slot: number; checks?: Check[] },
+    range: Range,
+  ): void {
     if (access.checks === undefined) return;
     const { epoch, epochs, children } = frame;
     for (const check of access.checks) {
@@ -274,7 +395,7 @@ export class Interpreter {
         epochs[mark] === epoch && (children[mark] as number) < check.child;
       if (before(write) || (check.writes && before(read))) {
         fail('ub.unsequenced', range, {
-          name: (frame.fn as FunctionSymbol).locals[access.slot]?.name as string,
+          name: this.#varName(frame, access.storage, access.slot),
         });
       }
       for (const [mark, done] of [
@@ -289,18 +410,24 @@ export class Interpreter {
     }
   }
 
-  #int(value: Value): number {
-    if (typeof value !== 'number') throw new Error('not an int');
+  #scalar(value: RuntimeValue): ScalarValue {
+    if (typeof value !== 'bigint' && typeof value !== 'number') {
+      throw new Error('not a scalar value');
+    }
     return value;
   }
 
   #call(call: Instruction & { op: 'call' }): void {
     const { fn } = call;
     const count = call.args.length;
-    const args = this.#values.splice(this.#values.length - count, count);
-    for (const arg of args) this.#valueBytes -= valueBytes(arg);
+    const entries = this.#values.splice(this.#values.length - count, count);
+    for (const entry of entries) this.#valueBytes -= entry.bytes;
     if (fn.definition === undefined) {
-      this.#library(fn, args as Argument[], call);
+      const args: Argument[] = entries.map((entry, i) => ({
+        value: entry.value as ScalarValue | Uint8Array,
+        type: call.argTypes[i] as Type | 'string',
+      }));
+      this.#library(fn, args, call);
       return;
     }
     let code = this.#code.get(fn);
@@ -309,29 +436,31 @@ export class Interpreter {
       this.#code.set(fn, code);
     }
     // The whole frame is charged at the call, as a native frame is (design/memory.md).
-    const bytes = FRAME_OVERHEAD + INT_SIZE * fn.locals.length;
+    let localsSize = 0;
+    for (const local of fn.locals) localsSize += sizeOf(local.type);
+    const bytes = FRAME_OVERHEAD + localsSize;
     if (bytes > this.#limits.stack - this.#stackBytes - this.#valueBytes) {
       fail('limit.stack', call.range, { limit: this.#limits.stack });
     }
     this.#stackBytes += bytes;
     const base = this.#locals.length;
-    this.#locals.push(...args);
+    for (const entry of entries) this.#locals.push(entry.value);
     this.#locals.length = base + fn.locals.length;
     this.#frames.push(frame(fn, call.range, code, base, bytes, call.used));
   }
 
-  #return(value: number | undefined): void {
+  #return(value: RuntimeValue, bytes: number): void {
     const frame = this.#frames.pop() as Frame;
     this.#locals.length = frame.base;
     this.#stackBytes -= frame.bytes;
-    this.#push(value);
+    this.#push(value, bytes);
   }
 
   /** A library call: `exit` ends the run, the others run as a task over the next steps. */
   #library(fn: FunctionSymbol, args: Argument[], call: Instruction & { op: 'call' }): void {
     const name = fn.library?.name as string;
     if (name === 'exit') {
-      this.#status = exitStatus(this.#int(args[0]));
+      this.#status = exitStatus((args[0] as Argument).value as bigint);
       return;
     }
     this.#task = (LIBRARY[name] as (call: LibraryCall) => Task)({
@@ -365,48 +494,117 @@ function frame(
 }
 
 /** The status Linux reports: the value modulo 256 (design/language.md#supported-by-phase). */
-function exitStatus(value: number): number {
-  return ((value % 256) + 256) % 256;
+function exitStatus(value: bigint): number {
+  return Number(((value % 256n) + 256n) % 256n);
 }
 
-/** An `int` result, which must be in range. */
-function checked(value: number, range: Range): number {
-  if (value < INT_MIN || value > INT_MAX) fail('ub.signed_overflow', range, { type: 'int' });
-  return value === 0 ? 0 : value;
+function comparison(operator: ArithmeticOperator): boolean {
+  return ['==', '!=', '<', '>', '<=', '>='].includes(operator);
+}
+
+function checkedInteger(value: bigint, type: Type, range: Range): bigint {
+  const base = type.base as IntegerBaseType;
+  if (isSigned(base)) {
+    if (value < minOf(base) || value > maxOf(base)) {
+      fail('ub.signed_overflow', range, { type: formatType(type) });
+    }
+    return value;
+  }
+  return BigInt.asUintN(bitsOf(base), value);
 }
 
 function arithmetic(
   operator: ArithmeticOperator,
-  left: number,
-  right: number,
+  type: Type,
+  left: ScalarValue,
+  right: ScalarValue,
   range: Range,
-): number {
+): ScalarValue {
+  if (comparison(operator)) {
+    switch (operator) {
+      case '==':
+        return BigInt(Number(left === right));
+      case '!=':
+        return BigInt(Number(left !== right));
+      case '<':
+        return BigInt(Number(left < right));
+      case '>':
+        return BigInt(Number(left > right));
+      case '<=':
+        return BigInt(Number(left <= right));
+      case '>=':
+        return BigInt(Number(left >= right));
+    }
+  }
+  if (isFloating(type)) {
+    const l = left as number;
+    const r = right as number;
+    let res: number;
+    switch (operator) {
+      case '+':
+        res = l + r;
+        break;
+      case '-':
+        res = l - r;
+        break;
+      case '*':
+        res = l * r;
+        break;
+      case '/':
+        res = l / r;
+        break;
+      default:
+        throw new Error(`invalid float operator: ${operator}`);
+    }
+    return type.base === 'float' ? Math.fround(res) : res;
+  }
+
+  const l = left as bigint;
+  const r = right as bigint;
+  const base = type.base as IntegerBaseType;
+  const bits = bitsOf(base);
+  const signed = isSigned(base);
+
   switch (operator) {
     case '+':
-      return checked(left + right, range);
+      return checkedInteger(l + r, type, range);
     case '-':
-      return checked(left - right, range);
+      return checkedInteger(l - r, type, range);
     case '*':
-      // Out of range, the rounded product is out of range too; in range, it is exact.
-      return checked(left * right, range);
+      return checkedInteger(l * r, type, range);
     case '/':
     case '%': {
-      if (right === 0) fail('ub.division_by_zero', range);
-      // INT_MIN / -1 overflows, and so does INT_MIN % -1.
-      const quotient = checked(Math.trunc(left / right), range);
-      return operator === '/' ? quotient : checked(left % right, range);
+      if (r === 0n) fail('ub.division_by_zero', range);
+      // MIN / -1 overflows, and so does MIN % -1.
+      const quotient = checkedInteger(l / r, type, range);
+      return operator === '/' ? quotient : checkedInteger(l % r, type, range);
     }
-    case '==':
-      return Number(left === right);
-    case '!=':
-      return Number(left !== right);
-    case '<':
-      return Number(left < right);
-    case '>':
-      return Number(left > right);
-    case '<=':
-      return Number(left <= right);
-    case '>=':
-      return Number(left >= right);
+    case '&':
+      return signed ? BigInt.asIntN(bits, l & r) : BigInt.asUintN(bits, l & r);
+    case '|':
+      return signed ? BigInt.asIntN(bits, l | r) : BigInt.asUintN(bits, l | r);
+    case '^':
+      return signed ? BigInt.asIntN(bits, l ^ r) : BigInt.asUintN(bits, l ^ r);
+    case '<<':
+    case '>>': {
+      const width = BigInt(bits);
+      if (r < 0n || r >= width) {
+        fail('ub.invalid_shift', range, { type: formatType(type) });
+      }
+      if (operator === '<<') {
+        if (signed) {
+          if (l < 0n) fail('ub.invalid_shift', range, { type: formatType(type) });
+          const shifted = l << r;
+          if (shifted > maxOf(base)) {
+            fail('ub.invalid_shift', range, { type: formatType(type) });
+          }
+          return shifted;
+        }
+        return BigInt.asUintN(bits, l << r);
+      }
+      return l >> r;
+    }
+    default:
+      throw new Error(`unexpected operator: ${operator}`);
   }
 }

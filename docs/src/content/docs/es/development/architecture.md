@@ -1,6 +1,6 @@
 ---
 title: Arquitectura
-description: Cómo está construido playground-cc 0.1.
+description: Cómo está construido playground-cc 0.2.
 sidebar:
   order: 2
 ---

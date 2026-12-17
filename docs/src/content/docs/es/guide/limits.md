@@ -1,6 +1,6 @@
 ---
 title: Límites de ejecución
-description: Los límites de una ejecución en playground-cc 0.1.
+description: Los límites de una ejecución en playground-cc 0.2.
 sidebar:
   order: 3
 ---
@@ -15,7 +15,7 @@ detiene el programa con su diagnóstico.
 | Pasos: operaciones del programa, y de leerlo y comprobarlo antes de la ejecución | 50.000.000 | `limit.steps` |
 | Salida | 1 MiB | `limit.output` |
 | Pila | 8 MiB | `limit.stack` |
-| Datos estáticos: literales de cadena | 16 MiB | `limit.static_data` |
+| Datos estáticos: variables globales, `static` y literales de cadena | 16 MiB | `limit.static_data` |
 | Tamaño del código | 256 KiB | `limit.source` |
 | Anidamiento de expresiones, sentencias y declaradores | 256 niveles | `limit.nesting` |
 

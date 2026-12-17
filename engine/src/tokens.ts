@@ -1,6 +1,7 @@
 // Translation phases 5 to 7 (C17 5.1.1.2): escapes, string literal concatenation, and the
 // conversion of preprocessing tokens into tokens.
 import { DiagnosticError, type Range, type SyntaxCode } from './diagnostic';
+import { parseFloatLiteral } from './float';
 import { isIdentifierCharacter, isNotInitial, type PPToken } from './lexer';
 import type { Steps } from './steps';
 
@@ -23,10 +24,24 @@ const DIGRAPHS: Record<string, string> = {
   '%:%:': '##',
 };
 
+const INT_MAX = 2n ** 31n - 1n;
+
+/** Each integer type with its largest value on x86-64 Linux (LP64). */
+const INTEGER_TYPES = {
+  int: INT_MAX,
+  'unsigned int': 2n ** 32n - 1n,
+  long: 2n ** 63n - 1n,
+  'unsigned long': 2n ** 64n - 1n,
+  'long long': 2n ** 63n - 1n,
+  'unsigned long long': 2n ** 64n - 1n,
+};
+export type IntegerConstantType = keyof typeof INTEGER_TYPES;
+
 export type Token = (
   | { kind: 'identifier'; name: string }
   | { kind: 'keyword'; keyword: Keyword }
-  | { kind: 'integer'; value: number }
+  | { kind: 'integer'; value: bigint; type: IntegerConstantType }
+  | { kind: 'float'; value: number; type: 'float' | 'double' }
   | { kind: 'character'; value: number }
   /** The bytes of the literal, UTF-8, without the terminating NUL. */
   | { kind: 'string'; bytes: Uint8Array }
@@ -41,19 +56,6 @@ export type Token = (
 export interface PPTokenSource {
   next(): PPToken;
 }
-
-const INT_MAX = 2n ** 31n - 1n;
-
-/** Each integer type with its largest value on x86-64 Linux (LP64). */
-const INTEGER_TYPES = {
-  int: INT_MAX,
-  'unsigned int': 2n ** 32n - 1n,
-  long: 2n ** 63n - 1n,
-  'unsigned long': 2n ** 64n - 1n,
-  'long long': 2n ** 63n - 1n,
-  'unsigned long long': 2n ** 64n - 1n,
-};
-type IntegerType = keyof typeof INTEGER_TYPES;
 
 const SIMPLE_ESCAPES: Record<string, number> = {
   "'": 0x27,
@@ -91,7 +93,7 @@ export class TokenStream {
           : { kind: 'identifier', name, range };
       }
       case 'number':
-        return { kind: 'integer', value: integerValue(token), range };
+        return numberToken(token);
       case 'character':
         return { kind: 'character', value: characterValue(token), range };
       case 'string':
@@ -144,6 +146,7 @@ function rangeOf(token: PPToken): Range {
 
 /** The range of the characters from `start` to `end` of a token's text. */
 function partRange(token: PPToken, start: number, end: number): Range {
+  if (token.expanded) return rangeOf(token);
   return token.logical.range(token.index + start, token.index + end);
 }
 
@@ -220,22 +223,29 @@ function identifierName(token: PPToken): string {
 }
 
 const DECIMAL_FLOAT =
-  /^(?:(?:[0-9]*\.[0-9]+|[0-9]+\.)(?:[eE][+-]?[0-9]+)?|[0-9]+[eE][+-]?[0-9]+)[flFL]?$/;
-const HEX_FLOAT = /^0[xX](?:[0-9a-fA-F]*\.[0-9a-fA-F]+|[0-9a-fA-F]+\.?)[pP][+-]?[0-9]+[flFL]?$/;
+  /^(?:(?:[0-9]*\.[0-9]+|[0-9]+\.)(?:[eE][+-]?[0-9]+)?|[0-9]+[eE][+-]?[0-9]+)([flFL]?)$/;
+const HEX_FLOAT = /^0[xX](?:[0-9a-fA-F]*\.[0-9a-fA-F]+|[0-9a-fA-F]+\.?)[pP][+-]?[0-9]+([flFL]?)$/;
 const INTEGER = /^(?:0[xX]([0-9a-fA-F]+)|0([0-7]*)|([1-9][0-9]*))([uUlL]*)$/;
 const SUFFIX = /^(?:[uU](?:ll|LL|[lL])?|(?:ll|LL|[lL])[uU]?)?$/;
 
-/**
- * The value of a preprocessing number that is an integer constant of type `int`, the only kind
- * accepted in 0.1 (design/language.md#supported-by-phase).
- */
-function integerValue(token: PPToken): number {
+/** Turns a preprocessing number into a typed integer or floating constant token. */
+function numberToken(token: PPToken): Token {
   const text = token.text;
   const range = rangeOf(token);
   const hex = /^0[xX]/.test(text);
   if (/\./.test(text) || (hex ? /[pP]/ : /[eE]/).test(text)) {
-    if ((hex ? HEX_FLOAT : DECIMAL_FLOAT).test(text)) throw unsupported('float_constant', range);
-    throw syntaxError('syntax.invalid_number', { number: text }, range);
+    const floatMatch = (hex ? HEX_FLOAT : DECIMAL_FLOAT).exec(text);
+    if (floatMatch === null) throw syntaxError('syntax.invalid_number', { number: text }, range);
+    const suffix = floatMatch[1] ?? '';
+    if (suffix === 'l' || suffix === 'L') throw unsupported('long_double', range);
+    const isFloat = suffix === 'f' || suffix === 'F';
+    const raw = suffix === '' ? text : text.slice(0, -1);
+    return {
+      kind: 'float',
+      value: parseFloatLiteral(raw, isFloat),
+      type: isFloat ? 'float' : 'double',
+      range,
+    };
   }
   const match = INTEGER.exec(text);
   const suffix = match?.[4] ?? '';
@@ -253,8 +263,7 @@ function integerValue(token: PPToken): number {
     suffix.toLowerCase(),
   );
   if (type === undefined) throw syntaxError('syntax.constant_too_large', { number: text }, range);
-  if (type.name !== 'int') throw unsupported('non_int_constant', range);
-  return Number(type.value);
+  return { kind: 'integer', value: type.value, type: type.name, range };
 }
 
 /** The value of digits in a base, or `undefined` when it is past every integer type. */
@@ -270,11 +279,11 @@ function integerType(
   value: bigint | undefined,
   decimal: boolean,
   suffix: string,
-): { name: IntegerType; value: bigint } | undefined {
+): { name: IntegerConstantType; value: bigint } | undefined {
   if (value === undefined) return undefined;
   const unsigned = suffix.includes('u');
   const length = suffix.replace('u', '');
-  const candidates: IntegerType[] =
+  const candidates: IntegerConstantType[] =
     length === 'll'
       ? ['long long', 'unsigned long long']
       : length === 'l'

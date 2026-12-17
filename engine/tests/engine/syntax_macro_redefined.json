@@ -1,0 +1,12 @@
+{
+  "output": "",
+  "diagnostic": {
+    "code": "syntax.macro_redefined",
+    "args": { "name": "N" },
+    "range": {
+      "file": "main.c",
+      "start": { "line": 2, "column": 9 },
+      "end": { "line": 2, "column": 10 }
+    }
+  }
+}

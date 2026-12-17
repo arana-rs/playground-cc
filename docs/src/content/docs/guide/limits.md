@@ -1,6 +1,6 @@
 ---
 title: Run limits
-description: The limits of a run in playground-cc 0.1.
+description: The limits of a run in playground-cc 0.2.
 sidebar:
   order: 3
 ---
@@ -15,7 +15,7 @@ diagnostic.
 | Steps: operations of the program, and of reading and checking it before the run | 50,000,000 | `limit.steps` |
 | Output | 1 MiB | `limit.output` |
 | Stack | 8 MiB | `limit.stack` |
-| Static data: string literals | 16 MiB | `limit.static_data` |
+| Static data: globals, `static` variables and string literals | 16 MiB | `limit.static_data` |
 | Source size | 256 KiB | `limit.source` |
 | Nesting of expressions, statements and declarators | 256 levels | `limit.nesting` |
 

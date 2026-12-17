@@ -4,6 +4,7 @@ import { formatNumber } from '../diagnostics';
 import { m } from '../paraglide/messages';
 import { runKeys, runKeysText } from '../shortcut';
 import type { RunStatus } from '../useRun';
+import { SameWidth } from './SameWidth';
 import { Button } from './ui/button';
 
 export function statusText(status: RunStatus): string {
@@ -54,7 +55,11 @@ export function TopBar({
         onClick={stoppable ? onStop : running ? undefined : onRun}
       >
         {stoppable ? <Square aria-hidden="true" /> : <Play aria-hidden="true" />}
-        {stoppable ? m.stop() : m.run()}
+        <SameWidth
+          message={stoppable ? m.stop : m.run}
+          others={[m.run, m.stop]}
+          className="justify-items-center"
+        />
       </Button>
       {/* Not live: the page's live region announces the run (design/frontend.md#accessibility). */}
       <output aria-live="off" className="text-muted-foreground text-sm" hidden={!showStatus}>

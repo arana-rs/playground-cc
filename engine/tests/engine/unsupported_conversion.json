@@ -1,20 +1,14 @@
 {
-  "output": "Progress: 50",
+  "output": "Progress: ",
   "diagnostic": {
     "code": "unsupported.conversion",
     "args": {
-      "conversion": "%%"
+      "conversion": "%n"
     },
     "range": {
       "file": "main.c",
-      "start": {
-        "line": 4,
-        "column": 10
-      },
-      "end": {
-        "line": 4,
-        "column": 28
-      }
+      "start": { "line": 4, "column": 10 },
+      "end": { "line": 4, "column": 26 }
     },
     "stack": {
       "frames": [
@@ -22,14 +16,8 @@
           "function": "main",
           "range": {
             "file": "main.c",
-            "start": {
-              "line": 4,
-              "column": 10
-            },
-            "end": {
-              "line": 4,
-              "column": 28
-            }
+            "start": { "line": 4, "column": 10 },
+            "end": { "line": 4, "column": 26 }
           }
         }
       ],

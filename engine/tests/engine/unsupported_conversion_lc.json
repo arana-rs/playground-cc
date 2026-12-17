@@ -1,0 +1,25 @@
+{
+  "output": "",
+  "diagnostic": {
+    "code": "unsupported.conversion",
+    "args": { "conversion": "%lc" },
+    "range": {
+      "file": "main.c",
+      "start": { "line": 4, "column": 10 },
+      "end": { "line": 4, "column": 15 }
+    },
+    "stack": {
+      "frames": [
+        {
+          "function": "main",
+          "range": {
+            "file": "main.c",
+            "start": { "line": 4, "column": 10 },
+            "end": { "line": 4, "column": 15 }
+          }
+        }
+      ],
+      "total": 1
+    }
+  }
+}

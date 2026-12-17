@@ -138,15 +138,72 @@ describe('Preprocessor', () => {
     expect(ppError("#error don't")?.args).toEqual({ message: "don't" });
   });
 
-  it('answers the other directives with their keys, over the whole directive', () => {
-    expect(ppError('#define N 10\nint x;')).toEqual({
-      code: 'unsupported.construct',
-      args: { construct: 'define' },
-      range: { file: 'main.c', start: { line: 1, column: 1 }, end: { line: 1, column: 13 } },
+  it('expands object-like #define macros, empty bodies, ## pasting, and hide-sets', () => {
+    expect(spell('#define N 10\n#define EMPTY\nint x = N EMPTY;')).toEqual([
+      'identifier:int',
+      'identifier:x',
+      'punctuator:=',
+      'number:10',
+      'punctuator:;',
+    ]);
+    // Self-referential and mutually recursive macros stop via hide-sets.
+    expect(spell('#define A A + 1\nA')).toEqual(['identifier:A', 'punctuator:+', 'number:1']);
+    expect(spell('#define X Y\n#define Y X\nX')).toEqual(['identifier:X']);
+    // Token pasting with ## and %:%:.
+    expect(spell('#define CAT x ## y\n#define xy 42\nCAT')).toEqual(['number:42']);
+    expect(spell('#define D 1 %:%: 2\nD')).toEqual(['number:12']);
+    // Identical redefinition is allowed; different replacement list is an error.
+    expect(spell('#define N 1 + 2\n#define N   1  +  2\nN')).toEqual([
+      'number:1',
+      'punctuator:+',
+      'number:2',
+    ]);
+    expect(ppError('#define N 1\n#define N 2')).toMatchObject({
+      code: 'syntax.macro_redefined',
+      args: { name: 'N' },
     });
-    expect(construct('#define N (1)')).toBe('define');
+    expect(ppError('#define N 1+2\n#define N 1 + 2')?.code).toBe('syntax.macro_redefined');
+  });
+
+  it('expands macros from the 0.2 standard headers and macro #include', () => {
+    expect(spell('#include <stdbool.h>\nbool b = true;')).toEqual([
+      'header:<stdbool.h>',
+      'identifier:_Bool',
+      'identifier:b',
+      'punctuator:=',
+      'number:1',
+      'punctuator:;',
+    ]);
+    expect(spell('#include <limits.h>\nCHAR_BIT SCHAR_MAX')).toEqual([
+      'header:<limits.h>',
+      'number:8',
+      'number:127',
+    ]);
+    expect(spell('#include <stdint.h>\nINT8_MAX')).toEqual(['header:<stdint.h>', 'number:127']);
+    expect(spell('#include <stddef.h>\n#include <float.h>\nFLT_RADIX DECIMAL_DIG')).toEqual([
+      'header:<stddef.h>',
+      'header:<float.h>',
+      'number:2',
+      'number:21',
+    ]);
+    expect(spell('#define H <stdio.h>\n#include H\nEOF')).toEqual([
+      'header:<stdio.h>',
+      'punctuator:(',
+      'punctuator:-',
+      'number:1',
+      'punctuator:)',
+    ]);
+  });
+
+  it('reports #define syntax errors and later directives', () => {
+    expect(ppError('#define')).toMatchObject({ code: 'syntax.expected_identifier' });
+    expect(ppError('#define 123')).toMatchObject({ code: 'syntax.expected_identifier' });
+    expect(ppError('#define N+1')?.code).toBe('syntax.define_whitespace');
+    expect(ppError('#define A ## 1')?.code).toBe('syntax.invalid_paste');
+    expect(ppError('#define A 1 ##')?.code).toBe('syntax.invalid_paste');
+    expect(ppError('#define A 1 ## + ## 2\nA')?.code).toBe('syntax.invalid_paste');
+    expect(ppError('#define BAD 1 ## +\nBAD')?.code).toBe('syntax.invalid_paste');
     expect(construct('#define F(x) x')).toBe('function_macro');
-    expect(construct('#define')).toBe('define');
     expect(construct('#undef N')).toBe('undef');
     for (const name of ['if 1', 'ifdef N', 'ifndef N', 'elif 1', 'else', 'endif']) {
       expect(construct(`#${name}`)).toBe('conditional_directive');

@@ -1,12 +1,12 @@
 ---
 title: The C it accepts
-description: The subset of C17 that playground-cc 0.1 runs, and the undefined behavior it detects.
+description: The subset of C17 that playground-cc 0.2 runs, and the undefined behavior it detects.
 sidebar:
   order: 2
 ---
 
 playground-cc follows C17 as GCC and Clang read it with `-std=c17`, on x86-64
-Linux: a program prints what a native build prints. Release 0.1 runs a small
+Linux: a program prints what a native build prints. Release 0.2 runs a scalar
 subset of it. Anything outside the subset stops before the run with a
 diagnostic that names it, never with a wrong result.
 
@@ -14,31 +14,50 @@ diagnostic that names it, never with a wrong result.
 
 - Every lexical element of C17: comments, constants, escapes, trigraphs,
   digraphs and line splicing.
-- The types `int` and `void`. A character constant (`'a'`) is an `int`, as in C.
+- All LP64 scalar types: `void`, `_Bool`, `char` (signed, 1 byte),
+  `signed char`, `unsigned char`, `short` and `unsigned short` (2 bytes),
+  `int` and `unsigned int` (4 bytes), `long` and `unsigned long` (8 bytes),
+  `long long` and `unsigned long long` (8 bytes), `float` (IEEE 754 single,
+  4 bytes) and `double` (IEEE 754 double, 8 bytes), with C17 integer promotions,
+  usual arithmetic conversions, explicit casts, `sizeof` and `_Alignof`. A
+  character constant (`'a'`) is an `int`, as in C.
 - Functions with parameters and return values, and recursion.
-- Local variables and block scope.
-- Arithmetic, comparison, logical, assignment and compound assignment operators,
-  `++`, `--`, `?:` and the comma operator.
+- Local variables with block scope, global variables (with tentative
+  definitions and zero-initialization), `static` variables and functions (at
+  block and file scope, except `main`), `const` variables, and `_Static_assert`.
+- Arithmetic, bitwise (`&`, `|`, `^`, `~`, `<<`, `>>`), comparison, logical,
+  assignment and compound assignment operators (`&=`, `|=`, `^=`, `<<=`, `>>=`
+  included), `++`, `--`, `?:` and the comma operator.
 - `if`, `else`, `while`, `do`, `for`, `switch`, `break`, `continue` and `return`.
 - String literals as arguments of a library function, like `printf("hi\n")`.
-- `#include` of the headers below, the null directive (`#` alone) and `#error`.
+- `#include` of the headers below, object-like `#define` (with `##` token
+  pasting), the null directive (`#` alone) and `#error`.
 - `main` as `int main(void)` or `int main()`. Reaching the end of `main` returns
   0. The exit status is the value `main` returns, or the one passed to `exit`,
   modulo 256.
 
-Everything else, like other types, arrays, pointers, global variables, bitwise
-operators, casts or `#define`, stops with `unsupported.construct`.
+Everything else, like arrays, pointers, structs, unions, enums, user
+`typedef`, `long double`, macros with parameters, `#undef` or `#if`, stops with
+`unsupported.construct`.
 
 ## The library
 
 | Header | Contents |
 |---|---|
-| `<stdio.h>` | `printf` with `%d` and `%s`, `putchar`, `puts`, `EOF` |
+| `<stdio.h>` | `printf` (all C17 conversions except `%n`, `%lc`, `%ls`, `%p` and `L`), `putchar`, `puts`, `EOF` |
 | `<stdlib.h>` | `exit`, `EXIT_SUCCESS`, `EXIT_FAILURE` |
+| `<stdbool.h>` | `bool`, `true`, `false`, `__bool_true_false_are_defined` |
+| `<limits.h>` | Integer limit macros (`CHAR_BIT`, `INT_MIN`, `INT_MAX`, `LLONG_MAX`…) |
+| `<stdint.h>` | Fixed-width, minimum-width, fastest, pointer-sized and maximum-width integer types (`int8_t`…`uint64_t`, `intptr_t`, `intmax_t`…) and their limit macros |
+| `<stddef.h>` | `size_t`, `ptrdiff_t`, `wchar_t` |
+| `<float.h>` | `FLT_*` and `DBL_*` macros, `FLT_RADIX`, `FLT_ROUNDS`, `FLT_EVAL_METHOD`, `DECIMAL_DIG` |
 
-- `printf` takes `%d` and `%s` with no flags, width, precision or length
-  modifier. Any other valid conversion, `%%` included, stops with
-  `unsupported.conversion`.
+- `printf` supports `d`, `i`, `u`, `o`, `x`, `X`, `c`, `s`, `f`, `F`, `e`, `E`,
+  `g`, `G`, `a`, `A` and `%%`, with the flags `-`, `+`, space, `#` and `0`,
+  width and precision (`*` included), and the length modifiers `hh`, `h`, `l`,
+  `ll`, `j`, `z` and `t`, producing the same bytes as glibc (exact half-to-even
+  rounding for floats). Excluded valid C17 conversions (`%n`, `%lc`, `%ls`, `%p`
+  and `L`) stop with `unsupported.conversion`.
 - Output is UTF-8 bytes, written as they are. `printf`, `putchar` and `puts`
   return what glibc returns.
 - Any other standard header stops with `unsupported.header`, and any other
@@ -51,6 +70,11 @@ call stack, even where a native build would seem to work:
 
 - integer division or remainder by zero (`ub.division_by_zero`);
 - signed integer overflow, `INT_MIN / -1` included (`ub.signed_overflow`);
+- shifting by a negative count or by the type's bit width or more, or shifting
+  a negative signed value left or overflowing a signed left shift
+  (`ub.invalid_shift`);
+- converting a floating-point value that is NaN, infinity or out of range to an
+  integer type other than `_Bool` (`ub.float_conversion`);
 - reading a variable that was never given a value (`ub.uninitialized_read`);
 - modifying a variable twice, or modifying and reading it, without a sequence
   point between, as in `i = i++` (`ub.unsequenced`);

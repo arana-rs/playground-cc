@@ -1,0 +1,26 @@
+{
+  "limits": { "output": 8 },
+  "output": "        ",
+  "diagnostic": {
+    "code": "limit.output",
+    "args": { "limit": 8 },
+    "range": {
+      "file": "main.c",
+      "start": { "line": 4, "column": 3 },
+      "end": { "line": 4, "column": 27 }
+    },
+    "stack": {
+      "frames": [
+        {
+          "function": "main",
+          "range": {
+            "file": "main.c",
+            "start": { "line": 4, "column": 3 },
+            "end": { "line": 4, "column": 27 }
+          }
+        }
+      ],
+      "total": 1
+    }
+  }
+}

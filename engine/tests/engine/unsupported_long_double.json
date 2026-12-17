@@ -2,10 +2,10 @@
   "output": "",
   "diagnostic": {
     "code": "unsupported.construct",
-    "args": { "construct": "float_constant" },
+    "args": { "construct": "long_double" },
     "range": {
       "file": "main.c",
-      "start": { "line": 2, "column": 11 },
+      "start": { "line": 2, "column": 3 },
       "end": { "line": 2, "column": 14 }
     }
   }

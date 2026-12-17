@@ -4,7 +4,7 @@
 // not; the run then checks only what it evaluates.
 import type { Expression } from './ast';
 
-/** The variables an expression reads and writes, each by its slot. */
+/** The variables an expression reads and writes, each by its unique variable id. */
 interface Accesses {
   reads: Set<number>;
   writes: Set<number>;
@@ -22,11 +22,11 @@ export function isUnsequenced(expression: Expression): boolean {
 
 /**
  * The operators of a full expression where two of its accesses to a variable may be unsequenced,
- * each with those variables' slots. `slot` gives the slot of a variable's name.
+ * each with those variables' ids. `idOf` gives a unique numeric id for a variable's name.
  */
 export function conflicts(
   expression: Expression,
-  slot: (name: Expression) => number,
+  idOf: (name: Expression) => number,
 ): Map<Expression, Set<number>> {
   const found = new Map<Expression, Set<number>>();
   const add = (node: Expression, variable: number) => {
@@ -39,11 +39,14 @@ export function conflicts(
     switch (node.kind) {
       case 'constant':
       case 'string':
+      case 'sizeof':
+      case 'alignof':
+        // `sizeof` does not evaluate its operand.
         return { reads: new Set(), writes: new Set(), loose: new Set() };
       case 'name':
-        return { reads: new Set([slot(node)]), writes: new Set(), loose: new Set() };
+        return { reads: new Set([idOf(node)]), writes: new Set(), loose: new Set() };
       case 'increment': {
-        const variable = slot(node.operand);
+        const variable = idOf(node.operand);
         return {
           reads: new Set([variable]),
           writes: new Set([variable]),
@@ -51,10 +54,11 @@ export function conflicts(
         };
       }
       case 'unary':
+      case 'cast':
         return visit(node.operand);
       case 'assign': {
         const value = visit(node.value);
-        const target = slot(node.target);
+        const target = idOf(node.target);
         // `=` updates its variable after its operand's value is computed, not after that
         // operand's side effects; a compound assignment also reads it, unsequenced with them all.
         const conflict = node.operator === '=' ? value.loose.has(target) : value.writes.has(target);

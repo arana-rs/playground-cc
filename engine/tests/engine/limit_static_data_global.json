@@ -1,0 +1,8 @@
+{
+  "limits": { "staticData": 11 },
+  "output": "",
+  "diagnostic": {
+    "code": "limit.static_data",
+    "args": { "limit": 11 }
+  }
+}

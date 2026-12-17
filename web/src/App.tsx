@@ -1,9 +1,18 @@
 import type { Diagnostic, Range } from 'engine';
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  type ReactNode,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { flushSync } from 'react-dom';
 import { Console } from './components/Console';
 import { Divider, EDITOR_START } from './components/Divider';
 import { Editor, type EditorHandle, type Marker } from './components/Editor';
+import { SameWidth } from './components/SameWidth';
 import { Settings } from './components/Settings';
 import { statusText, TopBar } from './components/TopBar';
 import { formatNumber, messageOf } from './diagnostics';
@@ -56,8 +65,9 @@ function PhoneTabs({
   status: RunStatus;
   ids: Record<Tab, { tab: string; panel: string }>;
 }) {
-  const tabs: [Tab, string, string?][] = [
-    ['code', m.editor_label()],
+  // The code tab is as wide in every language, so the console tab does not move.
+  const tabs: [Tab, ReactNode, string?][] = [
+    ['code', <SameWidth key="code" message={m.editor_label} />],
     ['console', m.console_label(), statusText(status)],
   ];
   return (

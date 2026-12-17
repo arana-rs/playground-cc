@@ -1,6 +1,6 @@
 ---
 title: Uso del playground
-description: Escribir y ejecutar un programa en C en playground-cc 0.1.
+description: Escribir y ejecutar un programa en C en playground-cc 0.2.
 sidebar:
   order: 1
 ---

@@ -1,6 +1,6 @@
 ---
 title: Diagnósticos
-description: Cada diagnóstico que puede mostrar playground-cc 0.1, y qué significa.
+description: Cada diagnóstico que puede mostrar playground-cc 0.2, y qué significa.
 sidebar:
   order: 4
 ---
@@ -30,13 +30,18 @@ El texto no es C válido. Detienen el programa antes de que empiece.
 | `syntax.invalid_include` | «#include» necesita el nombre de una cabecera, como <stdio.h>. |
 | `syntax.extra_tokens` | Sobra texto al final de «#{directive}». |
 | `syntax.directive_whitespace` | Un salto de página o una tabulación vertical no pueden ir dentro de una directiva. |
+| `syntax.define_whitespace` | «#define» necesita un espacio entre el nombre de la macro y su reemplazo. |
+| `syntax.macro_redefined` | La macro «{name}» se vuelve a definir con otro valor. |
+| `syntax.invalid_paste` | Uso no válido de «##» en «#define». |
 | `syntax.expected_token` | Se esperaba «{token}». |
 | `syntax.expected_expression` | Se esperaba una expresión. |
 | `syntax.expected_identifier` | Se esperaba un nombre. |
+| `syntax.expected_string` | Se esperaba una cadena literal. |
 | `syntax.expected_type` | Se esperaba un tipo. |
 | `syntax.expected_declaration` | Se esperaba una declaración. |
 | `syntax.expected_statement` | Aquí no puede ir una declaración, solo una sentencia. |
-| `syntax.invalid_type_specifiers` | Más de un tipo en esta declaración. |
+| `syntax.invalid_type_specifiers` | Combinación de especificadores de tipo no válida en esta declaración. |
+| `syntax.invalid_storage_class` | «static» no está permitido aquí. |
 | `syntax.empty_declaration` | Esta declaración no declara nada. |
 | `syntax.break_outside_loop` | «break» fuera de un bucle o de un «switch». |
 | `syntax.continue_outside_loop` | «continue» fuera de un bucle. |
@@ -65,19 +70,23 @@ Un valor, una llamada o una declaración no encaja con los tipos que pide C. Ant
 | `type.void_object` | La variable «{name}» no puede ser de tipo «void». |
 | `type.void_value` | Una expresión «void» no tiene un valor que usar. |
 | `type.not_assignable` | Solo se puede asignar, incrementar o decrementar una variable. |
+| `type.const_assign` | No se puede modificar la variable «const» «{name}». |
+| `type.expected_integer` | Se esperaba un entero, no «{type}». |
+| `type.invalid_sizeof` | No se puede aplicar «{operator}» a este tipo. |
+| `type.static_assert` | Falló la aserción estática: {message} |
 | `type.not_callable` | Solo se puede llamar a una función. |
 | `type.too_few_arguments` | Faltan argumentos en la llamada a «{function}». |
 | `type.too_many_arguments` | Sobran argumentos en la llamada a «{function}». |
 | `type.argument_type` | El argumento {position} de «{function}» es de un tipo incorrecto. |
 | `type.return_value_in_void` | «{function}» devuelve «void», así que su «return» no puede llevar un valor. |
-| `type.missing_return_value` | «{function}» devuelve «int», así que su «return» necesita un valor. |
+| `type.missing_return_value` | «{function}» devuelve un valor, así que su «return» no puede estar vacío. |
 | `type.conflicting_types` | «{name}» se declara otra vez con otro tipo. |
 | `type.invalid_void_parameter` | «void» solo puede ser la lista de parámetros entera. |
 | `type.function_returning_function` | «{name}» no puede devolver una función. |
 | `type.invalid_initializer` | Este inicializador no sirve para lo que inicializa. |
 | `type.invalid_main` | «main» debe ser «int main(void)» o «int main()». |
-| `type.not_constant` | El valor de un «case» debe ser una constante entera. |
-| `type.constant_overflow` | Esta expresión constante no cabe en «int». |
+| `type.not_constant` | Esta expresión debe ser una expresión constante. |
+| `type.constant_overflow` | Esta expresión constante desborda o queda fuera de rango. |
 | `type.duplicate_case` | Dos etiquetas «case» con el valor {value}. |
 
 ## Directivas
@@ -107,6 +116,8 @@ El programa hizo algo que C deja sin definir. Compilado de forma nativa podría 
 |---|---|
 | `ub.division_by_zero` | División por cero. |
 | `ub.signed_overflow` | Desbordamiento: el resultado no cabe en «{type}». |
+| `ub.invalid_shift` | Desplazamiento no válido para el tipo «{type}». |
+| `ub.float_conversion` | El valor en coma flotante no cabe en «{type}». |
 | `ub.uninitialized_read` | Se lee «{name}» antes de que tenga un valor. |
 | `ub.unsequenced` | «{name}» se modifica y se vuelve a usar sin un punto de secuencia entre medias. |
 | `ub.missing_return` | «{function}» terminó sin «return», pero se usa su valor. |

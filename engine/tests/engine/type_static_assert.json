@@ -1,12 +1,12 @@
 {
   "output": "",
   "diagnostic": {
-    "code": "unsupported.construct",
-    "args": { "construct": "define" },
+    "code": "type.static_assert",
+    "args": { "message": "char must be 1 byte" },
     "range": {
       "file": "main.c",
       "start": { "line": 1, "column": 1 },
-      "end": { "line": 1, "column": 17 }
+      "end": { "line": 1, "column": 58 }
     }
   }
 }

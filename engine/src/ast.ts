@@ -1,31 +1,47 @@
-// The syntax tree of the C that 0.1 accepts (design/language.md#supported-by-phase).
+// The syntax tree of the C that 0.2 accepts (design/language.md#supported-by-phase).
 import type { Range } from './diagnostic';
+import type { ScalarValue, Type } from './types';
 
 export type BinaryOperator =
   | ','
   | '||'
   | '&&'
+  | '|'
+  | '^'
+  | '&'
   | '=='
   | '!='
   | '<'
   | '>'
   | '<='
   | '>='
+  | '<<'
+  | '>>'
   | '+'
   | '-'
   | '*'
   | '/'
   | '%';
 
-export type AssignOperator = '=' | '+=' | '-=' | '*=' | '/=' | '%=';
+export type AssignOperator =
+  | '='
+  | '+='
+  | '-='
+  | '*='
+  | '/='
+  | '%='
+  | '&='
+  | '|='
+  | '^='
+  | '<<='
+  | '>>=';
 
 export type Expression =
-  /** An integer or character constant: both are `int` in 0.1. */
-  | { kind: 'constant'; value: number; range: Range }
+  | { kind: 'constant'; value: ScalarValue; type: Type; range: Range }
   /** The bytes of a string literal, without the terminating NUL. */
   | { kind: 'string'; bytes: Uint8Array; range: Range }
   | { kind: 'name'; name: string; range: Range }
-  | { kind: 'unary'; operator: '+' | '-' | '!'; operand: Expression; range: Range }
+  | { kind: 'unary'; operator: '+' | '-' | '!' | '~'; operand: Expression; range: Range }
   | { kind: 'increment'; operator: '++' | '--'; prefix: boolean; operand: Expression; range: Range }
   | { kind: 'binary'; operator: BinaryOperator; left: Expression; right: Expression; range: Range }
   | {
@@ -42,12 +58,16 @@ export type Expression =
       alternative: Expression;
       range: Range;
     }
+  | { kind: 'cast'; type: TypeName; operand: Expression; range: Range }
+  | { kind: 'sizeof'; operand: TypeName | Expression; range: Range }
+  | { kind: 'alignof'; type: TypeName; range: Range }
   | { kind: 'call'; callee: Expression; args: Expression[]; range: Range };
 
 export type Initializer = Expression | { kind: 'list'; items: Initializer[]; range: Range };
 
 export interface TypeName {
-  name: 'int' | 'void';
+  kind: 'type_name';
+  type: Type;
   range: Range;
 }
 
@@ -76,20 +96,29 @@ export interface Declarator {
 
 export interface Declaration {
   kind: 'declaration';
+  storage?: 'static';
   type: TypeName;
   declarators: Declarator[];
   range: Range;
 }
 
-/** An `#include` of a supported standard header: its declarations start here. */
+/** An `#include` of a supported standard header: its declarations and types start here. */
 export interface Include {
   kind: 'include';
   header: string;
   range: Range;
 }
 
+export interface StaticAssert {
+  kind: 'static_assert';
+  test: Expression;
+  message: Uint8Array;
+  range: Range;
+}
+
 export interface FunctionDefinition {
   kind: 'function';
+  storage?: 'static';
   type: TypeName;
   declarator: Declarator;
   body: Block;
@@ -98,7 +127,7 @@ export interface FunctionDefinition {
 
 export interface Block {
   kind: 'block';
-  items: (Statement | Declaration | Include)[];
+  items: (Statement | Declaration | Include | StaticAssert)[];
   range: Range;
 }
 
@@ -126,6 +155,6 @@ export type Statement =
   | { kind: 'return'; value?: Expression; range: Range };
 
 export interface TranslationUnit {
-  items: (FunctionDefinition | Declaration | Include)[];
+  items: (FunctionDefinition | Declaration | Include | StaticAssert)[];
   range: Range;
 }

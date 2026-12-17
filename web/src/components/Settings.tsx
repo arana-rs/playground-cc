@@ -1,17 +1,18 @@
 // The settings menu: the language, the theme, and the Source code and Licenses links
-// (design/frontend-screens.md#desktop, design/licensing.md). A native
+// (design/frontend-screens.md#desktop, design/licensing.md), as wide in every language. A native
 // popover, so Escape, clicking outside and the focus return work as the browser does them.
 import { ExternalLink as ExternalIcon, Settings as SettingsIcon } from 'lucide-react';
 import { type ReactNode, useId } from 'react';
 import { m } from '../paraglide/messages';
 import { type Locale, locales } from '../paraglide/runtime';
 import { THEMES, type Theme } from '../preferences';
+import { type Message, SameWidth } from './SameWidth';
 import { Button } from './ui/button';
 
 /** Each language by its own name, the same in every catalog. */
 const LANGUAGE_NAMES: Record<Locale, () => string> = { en: m.language_en, es: m.language_es };
 
-const THEME_NAMES: Record<Theme, () => string> = {
+const THEME_NAMES: Record<Theme, Message> = {
   system: m.theme_system,
   light: m.theme_light,
   dark: m.theme_dark,
@@ -26,10 +27,10 @@ function Choices<T extends string>({
   value,
   onChange,
 }: {
-  legend: string;
+  legend: Message;
   name: string;
   values: readonly T[];
-  label: (value: T) => string;
+  label: (value: T) => ReactNode;
   /** The language each label is written in, when it is not the page's. */
   lang?: (value: T) => string;
   value: T;
@@ -37,7 +38,9 @@ function Choices<T extends string>({
 }) {
   return (
     <fieldset className="flex flex-col gap-1">
-      <legend className="mb-1 font-medium text-muted-foreground text-xs">{legend}</legend>
+      <legend className="mb-1 font-medium text-muted-foreground text-xs">
+        <SameWidth message={legend} />
+      </legend>
       {values.map((each) => (
         <label
           key={each}
@@ -59,7 +62,7 @@ function Choices<T extends string>({
 }
 
 /** A link that opens in a new tab, and says so (design/licensing.md#notices-and-source-agpl-sections-6-and-13). */
-function ExternalLink({ href, children }: { href: string; children: ReactNode }) {
+function ExternalLink({ href, label }: { href: string; label: Message }) {
   return (
     <a
       href={href}
@@ -67,8 +70,10 @@ function ExternalLink({ href, children }: { href: string; children: ReactNode })
       rel="noopener noreferrer"
       className="flex items-center gap-1.5 rounded-sm py-0.5 underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
     >
-      {children}
-      <ExternalIcon aria-hidden="true" className="size-3.5" />
+      <SameWidth
+        message={label}
+        suffix={<ExternalIcon aria-hidden="true" className="size-3.5" />}
+      />
       <span className="sr-only">{m.opens_new_tab()}</span>
     </a>
   );
@@ -107,7 +112,7 @@ export function Settings({
         {/* The layout goes inside: a display on the popover itself would show it while closed. */}
         <div className="flex flex-col gap-3">
           <Choices
-            legend={m.settings_language()}
+            legend={m.settings_language}
             name={`${id}-language`}
             values={locales}
             label={(each) => LANGUAGE_NAMES[each]()}
@@ -116,20 +121,19 @@ export function Settings({
             onChange={onLocale}
           />
           <Choices
-            legend={m.settings_theme()}
+            legend={m.settings_theme}
             name={`${id}-theme`}
             values={THEMES}
-            label={(each) => THEME_NAMES[each]()}
+            label={(each) => <SameWidth message={THEME_NAMES[each]} />}
             value={theme}
             onChange={onTheme}
           />
           <div className="flex flex-col gap-1 border-t pt-3">
-            <ExternalLink href={import.meta.env.VITE_SOURCE_URL}>
-              {m.settings_source()}
-            </ExternalLink>
-            <ExternalLink href={`${import.meta.env.BASE_URL}THIRD-PARTY-LICENSES.txt`}>
-              {m.settings_licenses()}
-            </ExternalLink>
+            <ExternalLink href={import.meta.env.VITE_SOURCE_URL} label={m.settings_source} />
+            <ExternalLink
+              href={`${import.meta.env.BASE_URL}THIRD-PARTY-LICENSES.txt`}
+              label={m.settings_licenses}
+            />
           </div>
         </div>
       </div>

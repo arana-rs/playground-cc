@@ -29,6 +29,8 @@ export interface PPToken {
   spaceBefore: boolean;
   /** A form feed or vertical tab comes before it on its line, which no directive may hold. */
   formFeedBefore: boolean;
+  /** True when produced by macro expansion: its range is the invocation site's. */
+  expanded?: boolean;
 }
 
 const TRIGRAPHS: Record<string, string> = {

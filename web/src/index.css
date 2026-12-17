@@ -5,35 +5,37 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 /*
- * The shadcn/ui theme variables, plus the editor's and the console's own, from the Tokyo Night
- * palettes (tokyonight/): Day for light, Night for dark. The colors written out are ours: white,
- * and light colors darkened to reach a 4.5:1 contrast for text.
+ * The shadcn/ui theme variables, plus the editor's and the console's own. The page is monochrome:
+ * neutral grays, written out here, with the backgrounds at the lightness of the Tokyo Night
+ * palettes they replace. Color is kept for meaning: the editor's highlighting from the Tokyo Night
+ * palettes (tokyonight/), Day for light and Night for dark, and the red of errors, Stop and marks.
+ * Light colors darkened to reach a 4.5:1 contrast for text are ours too.
  */
 :root {
   --radius: 0.625rem;
-  --background: var(--tn-day-bg);
-  --foreground: var(--tn-day-fg);
-  --muted: var(--tn-day-bg-dark);
-  --muted-foreground: #4f5e9e;
-  --primary: #2e6fd9;
+  --background: #e2e2e2;
+  --foreground: #333333;
+  --muted: #d5d5d5;
+  --muted-foreground: #555555;
+  --primary: #333333;
   --primary-foreground: #ffffff;
-  --secondary: var(--tn-day-bg-highlight);
-  --secondary-foreground: var(--tn-day-fg);
-  --accent: var(--tn-day-bg-highlight);
-  --accent-foreground: var(--tn-day-fg);
+  --secondary: #c9c9c9;
+  --secondary-foreground: #333333;
+  --accent: #c9c9c9;
+  --accent-foreground: #333333;
   --destructive: #b33a3a;
   --destructive-foreground: #ffffff;
-  --border: var(--tn-day-bg-highlight);
-  --input: var(--tn-day-bg-highlight);
-  --ring: var(--tn-day-blue);
-  --popover: var(--tn-day-bg-dark);
-  --popover-foreground: var(--tn-day-fg);
-  --console: #ebecf0;
-  --line-number: var(--tn-day-dark5);
-  --line-number-active: var(--tn-day-fg);
-  --active-line: #d5d8e5;
-  --selection: var(--tn-day-bg-visual);
-  --code-cursor: var(--tn-day-fg);
+  --border: #c9c9c9;
+  --input: #c9c9c9;
+  --ring: #737373;
+  --popover: #d5d5d5;
+  --popover-foreground: #333333;
+  --console: #ececec;
+  --line-number: #919191;
+  --line-number-active: #333333;
+  --active-line: #d8d8d8;
+  --selection: #c2c2c2;
+  --code-cursor: #333333;
   --special: #b80d42;
   --syntax-keyword: var(--tn-day-magenta);
   --syntax-type: var(--tn-day-blue1);
@@ -46,29 +48,29 @@
 }
 
 .dark {
-  --background: var(--tn-night-bg);
-  --foreground: var(--tn-night-fg);
-  --muted: var(--tn-night-bg-dark);
-  --muted-foreground: var(--tn-night-fg-dark);
-  --primary: var(--tn-night-blue);
-  --primary-foreground: var(--tn-night-bg);
-  --secondary: var(--tn-night-bg-highlight);
-  --secondary-foreground: var(--tn-night-fg);
-  --accent: var(--tn-night-bg-highlight);
-  --accent-foreground: var(--tn-night-fg);
+  --background: #1c1c1c;
+  --foreground: #d0d0d0;
+  --muted: #171717;
+  --muted-foreground: #b2b2b2;
+  --primary: #d0d0d0;
+  --primary-foreground: #1c1c1c;
+  --secondary: #2f2f2f;
+  --secondary-foreground: #d0d0d0;
+  --accent: #2f2f2f;
+  --accent-foreground: #d0d0d0;
   --destructive: var(--tn-night-red);
-  --destructive-foreground: var(--tn-night-bg);
-  --border: var(--tn-night-bg-highlight);
-  --input: var(--tn-night-bg-highlight);
-  --ring: var(--tn-night-blue);
-  --popover: var(--tn-night-bg-dark);
-  --popover-foreground: var(--tn-night-fg);
-  --console: var(--tn-night-bg-dark);
-  --line-number: var(--tn-night-fg-gutter);
-  --line-number-active: var(--tn-night-dark5);
-  --active-line: var(--tn-night-bg-highlight);
-  --selection: var(--tn-night-bg-visual);
-  --code-cursor: var(--tn-night-fg);
+  --destructive-foreground: #1c1c1c;
+  --border: #2f2f2f;
+  --input: #2f2f2f;
+  --ring: #a3a3a3;
+  --popover: #171717;
+  --popover-foreground: #d0d0d0;
+  --console: #171717;
+  --line-number: #434343;
+  --line-number-active: #7c7c7c;
+  --active-line: #2f2f2f;
+  --selection: #353535;
+  --code-cursor: #d0d0d0;
   --special: var(--tn-night-red);
   --syntax-keyword: var(--tn-night-magenta);
   --syntax-type: var(--tn-night-blue1);

@@ -33,9 +33,11 @@ function convertError(text: string): Diagnostic | undefined {
   return undefined;
 }
 
-const value = (text: string): number | undefined => {
+const value = (text: string): bigint | number | undefined => {
   const token = stream(text).tokens.next();
-  return token.kind === 'integer' || token.kind === 'character' ? token.value : undefined;
+  return token.kind === 'integer' || token.kind === 'character' || token.kind === 'float'
+    ? token.value
+    : undefined;
 };
 
 const code = (text: string): string | undefined => convertError(text)?.code;
@@ -91,23 +93,29 @@ describe('TokenStream', () => {
     );
   });
 
-  it('reads integer constants of type int', () => {
-    expect(value('0')).toBe(0);
-    expect(value('42')).toBe(42);
-    expect(value('017')).toBe(15);
-    expect(value('0x7fffffff')).toBe(2147483647);
-    expect(value('0X1F')).toBe(31);
-    expect(value('2147483647')).toBe(2147483647);
-    expect(value('000000000000000000000000000001')).toBe(1);
-  });
-
-  it('answers other integer constants as a construct of 0.2', () => {
-    for (const text of ['2147483648', '0x80000000', '1u', '1L', '1ll', '1Ul', '1LLU']) {
-      expect(convertError(text)).toMatchObject({
-        code: 'unsupported.construct',
-        args: { construct: 'non_int_constant' },
-      });
-    }
+  it('reads integer constants of every C17 type', () => {
+    expect(convert('0 42 017 0x7fffffff 0X1F 2147483647 000000000000000000000000000001')).toEqual([
+      { kind: 'integer', value: 0n, type: 'int' },
+      { kind: 'integer', value: 42n, type: 'int' },
+      { kind: 'integer', value: 15n, type: 'int' },
+      { kind: 'integer', value: 2147483647n, type: 'int' },
+      { kind: 'integer', value: 31n, type: 'int' },
+      { kind: 'integer', value: 2147483647n, type: 'int' },
+      { kind: 'integer', value: 1n, type: 'int' },
+    ]);
+    expect(convert('2147483648 0x80000000 1u 1L 1ll 1Ul 1LLU')).toEqual([
+      { kind: 'integer', value: 2147483648n, type: 'long' },
+      { kind: 'integer', value: 0x80000000n, type: 'unsigned int' },
+      { kind: 'integer', value: 1n, type: 'unsigned int' },
+      { kind: 'integer', value: 1n, type: 'long' },
+      { kind: 'integer', value: 1n, type: 'long long' },
+      { kind: 'integer', value: 1n, type: 'unsigned long' },
+      { kind: 'integer', value: 1n, type: 'unsigned long long' },
+    ]);
+    expect(convert('9223372036854775808u 0xffffffffffffffff')).toEqual([
+      { kind: 'integer', value: 9223372036854775808n, type: 'unsigned long' },
+      { kind: 'integer', value: 0xffffffffffffffffn, type: 'unsigned long' },
+    ]);
   });
 
   it('reports integer constants no type holds', () => {
@@ -118,8 +126,6 @@ describe('TokenStream', () => {
     // Unsuffixed decimal constants take only signed types.
     expect(code('9223372036854775808')).toBe('syntax.constant_too_large');
     expect(code('9'.repeat(1000))).toBe('syntax.constant_too_large');
-    expect(code('9223372036854775808u')).toBe('unsupported.construct');
-    expect(code('0xffffffffffffffff')).toBe('unsupported.construct');
   });
 
   it('reports malformed numbers', () => {
@@ -131,13 +137,24 @@ describe('TokenStream', () => {
     }
   });
 
-  it('answers floating constants as a construct of 0.2', () => {
-    for (const text of ['1.0', '.5', '1.', '1e5', '1E-5f', '0x1p3', '0x.8P-1L', '1.f']) {
-      expect(convertError(text)).toMatchObject({
-        code: 'unsupported.construct',
-        args: { construct: 'float_constant' },
-      });
-    }
+  it('reads decimal and hexadecimal floating constants and rejects long double', () => {
+    expect(convert('1.0 .5 1. 1e5 1E-5f 0x1.8p+1 1.f')).toEqual([
+      { kind: 'float', value: 1, type: 'double' },
+      { kind: 'float', value: 0.5, type: 'double' },
+      { kind: 'float', value: 1, type: 'double' },
+      { kind: 'float', value: 100000, type: 'double' },
+      { kind: 'float', value: Math.fround(1e-5), type: 'float' },
+      { kind: 'float', value: 3, type: 'double' },
+      { kind: 'float', value: 1, type: 'float' },
+    ]);
+    expect(convertError('0x.8P-1L')).toMatchObject({
+      code: 'unsupported.construct',
+      args: { construct: 'long_double' },
+    });
+    expect(convertError('1.0l')).toMatchObject({
+      code: 'unsupported.construct',
+      args: { construct: 'long_double' },
+    });
   });
 
   it('gives character constants the value GCC gives them', () => {
@@ -217,6 +234,23 @@ describe('TokenStream', () => {
     const { tokens, steps } = stream('"hello" ;');
     tokens.next();
     expect(steps.used).toBe(2);
+  });
+
+  it('points to the macro invocation for invalid escapes inside expanded macros', () => {
+    const steps = new Steps(100);
+    const lexer = new Lexer(new SourceFile('main.c', '#define BAD "\\q"\nBAD'), steps);
+    const tokens = new TokenStream(new Preprocessor(lexer, steps), steps);
+    try {
+      tokens.next();
+      throw new Error('expected error');
+    } catch (error) {
+      expect(error).toBeInstanceOf(DiagnosticError);
+      expect((error as DiagnosticError).diagnostic).toEqual({
+        code: 'syntax.invalid_escape',
+        args: { escape: '\\q' },
+        range: { file: 'main.c', start: { line: 2, column: 1 }, end: { line: 2, column: 4 } },
+      });
+    }
   });
 
   it('reports characters no token can start with', () => {

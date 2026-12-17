@@ -1,6 +1,6 @@
 ---
 title: Diagnostics
-description: Every diagnostic playground-cc 0.1 can show, and what it means.
+description: Every diagnostic playground-cc 0.2 can show, and what it means.
 sidebar:
   order: 4
 ---
@@ -30,13 +30,18 @@ The text is not valid C. These stop the program before it starts.
 | `syntax.invalid_include` | ‘#include’ needs a header name, like <stdio.h>. |
 | `syntax.extra_tokens` | Extra text at the end of ‘#{directive}’. |
 | `syntax.directive_whitespace` | A form feed or vertical tab cannot go inside a directive. |
+| `syntax.define_whitespace` | ‘#define’ needs whitespace between the macro name and its replacement. |
+| `syntax.macro_redefined` | The macro ‘{name}’ is redefined with a different value. |
+| `syntax.invalid_paste` | Invalid use of ‘##’ in ‘#define’. |
 | `syntax.expected_token` | Expected ‘{token}’. |
 | `syntax.expected_expression` | Expected an expression. |
 | `syntax.expected_identifier` | Expected a name. |
+| `syntax.expected_string` | Expected a string literal. |
 | `syntax.expected_type` | Expected a type. |
 | `syntax.expected_declaration` | Expected a declaration. |
 | `syntax.expected_statement` | A declaration cannot go here, only a statement. |
-| `syntax.invalid_type_specifiers` | More than one type in this declaration. |
+| `syntax.invalid_type_specifiers` | Invalid combination of type specifiers in this declaration. |
+| `syntax.invalid_storage_class` | ‘static’ is not allowed here. |
 | `syntax.empty_declaration` | This declaration declares nothing. |
 | `syntax.break_outside_loop` | ‘break’ outside a loop or ‘switch’. |
 | `syntax.continue_outside_loop` | ‘continue’ outside a loop. |
@@ -65,19 +70,23 @@ A value, call or declaration does not fit the types C requires. Before the run.
 | `type.void_object` | The variable ‘{name}’ cannot have type ‘void’. |
 | `type.void_value` | A ‘void’ expression has no value to use. |
 | `type.not_assignable` | Only a variable can be assigned, incremented or decremented. |
+| `type.const_assign` | Cannot modify the ‘const’ variable ‘{name}’. |
+| `type.expected_integer` | Expected an integer, not ‘{type}’. |
+| `type.invalid_sizeof` | Cannot apply ‘{operator}’ to this type. |
+| `type.static_assert` | Static assertion failed: {message} |
 | `type.not_callable` | Only a function can be called. |
 | `type.too_few_arguments` | Too few arguments in the call to ‘{function}’. |
 | `type.too_many_arguments` | Too many arguments in the call to ‘{function}’. |
 | `type.argument_type` | Argument {position} of ‘{function}’ has the wrong type. |
 | `type.return_value_in_void` | ‘{function}’ returns ‘void’, so its ‘return’ cannot have a value. |
-| `type.missing_return_value` | ‘{function}’ returns ‘int’, so its ‘return’ needs a value. |
+| `type.missing_return_value` | ‘{function}’ returns a value, so its ‘return’ cannot be empty. |
 | `type.conflicting_types` | ‘{name}’ is declared again with another type. |
 | `type.invalid_void_parameter` | ‘void’ can only be the whole parameter list. |
 | `type.function_returning_function` | ‘{name}’ cannot return a function. |
 | `type.invalid_initializer` | This initializer does not fit what it initializes. |
 | `type.invalid_main` | ‘main’ must be ‘int main(void)’ or ‘int main()’. |
-| `type.not_constant` | A ‘case’ value must be an integer constant. |
-| `type.constant_overflow` | This constant expression does not fit in ‘int’. |
+| `type.not_constant` | This expression must be a constant expression. |
+| `type.constant_overflow` | This constant expression overflows or is out of range. |
 | `type.duplicate_case` | Two ‘case’ labels with the value {value}. |
 
 ## Directives
@@ -107,6 +116,8 @@ The program did something C leaves undefined. A native build could print anythin
 |---|---|
 | `ub.division_by_zero` | Division by zero. |
 | `ub.signed_overflow` | Overflow: the result does not fit in ‘{type}’. |
+| `ub.invalid_shift` | Invalid shift for type ‘{type}’. |
+| `ub.float_conversion` | Floating-point value does not fit in ‘{type}’. |
 | `ub.uninitialized_read` | ‘{name}’ is read before it has a value. |
 | `ub.unsequenced` | ‘{name}’ is modified and used again with no sequence point between them. |
 | `ub.missing_return` | ‘{function}’ ended without ‘return’, but its value is used. |

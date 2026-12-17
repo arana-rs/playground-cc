@@ -3,10 +3,16 @@
 // pauses after each, so a long call runs across slices like any other code
 // (design/engine.md#execution-model).
 import { type Diagnostic, DiagnosticError, type Range } from './diagnostic';
+import { type FormatSegment, formatFloat } from './float';
 import type { Steps } from './steps';
+import { formatType, type ScalarValue, type Type } from './types';
 
-/** An argument: an `int`, or a string literal's bytes without the terminating null. */
-export type Argument = number | Uint8Array;
+export type ArgumentValue = ScalarValue | Uint8Array;
+
+export interface Argument {
+  readonly value: ArgumentValue;
+  readonly type: Type | 'string';
+}
 
 /** What a library function runs with. */
 export interface LibraryCall {
@@ -20,10 +26,12 @@ export interface LibraryCall {
   write(byte: number, range: Range): void;
 }
 
-/** A library function in progress; it ends with its return value. */
-export type Task = Generator<void, number, void>;
+/** A library function in progress; it ends with its `int` return value. */
+export type Task = Generator<void, bigint, void>;
 
 const PERCENT = 0x25;
+const SPACE = 0x20;
+const ZERO = 0x30;
 const DIGITS = /^[0-9]$/;
 const FLAGS = '-+ #0';
 const SPECIFIERS = 'diouxXfFeEgGaAcspn%';
@@ -39,6 +47,8 @@ const LENGTHS: ReadonlyMap<string, string> = new Map([
   ['L', 'aAeEfFgG'],
 ]);
 
+const CONVERSION_RE = /^%([-+ #0]*)(\*|[1-9][0-9]*)?(\.(?:\*|[0-9]*))?(hh|h|ll|l|j|z|t|L)?(.)$/su;
+
 function fail(code: Diagnostic['code'], range: Range, args: Diagnostic['args'] = {}): never {
   throw new DiagnosticError({ code, args, range });
 }
@@ -51,15 +61,15 @@ function* step(call: LibraryCall): Generator<void, void, void> {
 
 /** `putchar`: writes its argument converted to `unsigned char`, and returns that value. */
 export function* putchar(call: LibraryCall): Task {
-  const byte = unsignedChar(call.args[0] as number);
+  const byte = Number(BigInt.asUintN(8, call.args[0]?.value as bigint));
   yield* step(call);
   call.write(byte, call.range);
-  return byte;
+  return BigInt(byte);
 }
 
 /** `puts`: writes its string and a newline, and returns what glibc returns, the bytes written. */
 export function* puts(call: LibraryCall): Task {
-  const bytes = call.args[0] as Uint8Array;
+  const bytes = call.args[0]?.value as Uint8Array;
   let written = 0;
   for (; written < bytes.length && bytes[written] !== 0; written++) {
     yield* step(call);
@@ -67,7 +77,7 @@ export function* puts(call: LibraryCall): Task {
   }
   yield* step(call);
   call.write(0x0a, call.range);
-  return written + 1;
+  return BigInt(written + 1);
 }
 
 /**
@@ -76,16 +86,38 @@ export function* puts(call: LibraryCall): Task {
  * conversion writes.
  */
 export function* printf(call: LibraryCall): Task {
-  const format = call.args[0] as Uint8Array;
+  const format = call.args[0]?.value as Uint8Array;
   const [formatRange] = call.ranges as [Range];
-  let written = 0;
+  let written = 0n;
   let next = 1;
   let i = 0;
+
   const write = function* (byte: number): Generator<void, void, void> {
     yield* step(call);
     call.write(byte, call.range);
     written++;
   };
+
+  const emitSegments = function* (segments: FormatSegment[]): Generator<void, void, void> {
+    for (const seg of segments) {
+      if (seg.kind === 'bytes') {
+        for (const byte of seg.bytes) yield* write(byte);
+      } else {
+        for (let k = 0n; k < seg.count; k++) yield* write(seg.byte);
+      }
+    }
+  };
+
+  const takeArg = (conversion: string): { arg: Argument; range: Range } => {
+    if (next >= call.args.length) {
+      fail('ub.format_missing_argument', call.range, { conversion });
+    }
+    const arg = call.args[next] as Argument;
+    const range = call.ranges[next] as Range;
+    next++;
+    return { arg, range };
+  };
+
   while (i < format.length && format[i] !== 0) {
     if (format[i] !== PERCENT) {
       yield* write(format[i] as number);
@@ -96,27 +128,244 @@ export function* printf(call: LibraryCall): Task {
     const bytes = format.subarray(i, end);
     i = end;
     const conversion = decode(bytes);
-    if (!isValid(conversion)) fail('ub.format_invalid', formatRange, { conversion });
-    if (conversion !== '%d' && conversion !== '%s') {
+    const parsed = parseConversion(conversion);
+    if (parsed === undefined) fail('ub.format_invalid', formatRange, { conversion });
+    if (isUnsupportedConversion(parsed)) {
       fail('unsupported.conversion', formatRange, { conversion });
     }
-    if (next >= call.args.length) fail('ub.format_missing_argument', call.range, { conversion });
-    const arg = call.args[next] as Argument;
-    const argRange = call.ranges[next] as Range;
-    next++;
-    if (conversion === '%d') {
-      if (typeof arg !== 'number') {
-        fail('ub.format_mismatch', argRange, { conversion, type: 'char *' });
+    if (parsed.specifier === '%') {
+      yield* write(PERCENT);
+      continue;
+    }
+
+    let left = parsed.flags.includes('-');
+    const plus = parsed.flags.includes('+');
+    const space = parsed.flags.includes(' ');
+    const alt = parsed.flags.includes('#');
+    const zero = parsed.flags.includes('0');
+
+    let width: bigint | undefined;
+    if (parsed.width === '*') {
+      const { arg, range } = takeArg(conversion);
+      if (!matchesInt(arg.type)) mismatch(conversion, arg.type, range);
+      const signed = BigInt.asIntN(32, arg.value as bigint);
+      if (signed < 0n) {
+        left = true;
+        width = -signed;
+      } else {
+        width = signed;
       }
-      for (const digit of String(arg)) yield* write(digit.charCodeAt(0));
+    } else if (parsed.width !== undefined) {
+      width = BigInt(parsed.width);
+    }
+
+    let precision: bigint | undefined;
+    if (parsed.precision === '.*') {
+      const { arg, range } = takeArg(conversion);
+      if (!matchesInt(arg.type)) mismatch(conversion, arg.type, range);
+      const signed = BigInt.asIntN(32, arg.value as bigint);
+      precision = signed < 0n ? undefined : signed;
+    } else if (parsed.precision !== undefined) {
+      const digits = parsed.precision.slice(1);
+      precision = digits === '' ? 0n : BigInt(digits);
+    }
+
+    const { arg, range } = takeArg(conversion);
+    if (!matchesConversion(parsed.specifier, parsed.length, arg.type)) {
+      mismatch(conversion, arg.type, range);
+    }
+
+    if (parsed.specifier === 's') {
+      const str = arg.value as Uint8Array;
+      const limit =
+        precision !== undefined && precision < BigInt(str.length) ? Number(precision) : str.length;
+      let len = 0;
+      while (len < limit && str[len] !== 0) len++;
+      const pad = width !== undefined && width > BigInt(len) ? width - BigInt(len) : 0n;
+      const segments: FormatSegment[] = [];
+      if (!left && pad > 0n) segments.push({ kind: 'repeat', byte: SPACE, count: pad });
+      if (len > 0) segments.push({ kind: 'bytes', bytes: str.subarray(0, len) });
+      if (left && pad > 0n) segments.push({ kind: 'repeat', byte: SPACE, count: pad });
+      yield* emitSegments(segments);
+    } else if (parsed.specifier === 'c') {
+      const ch = Number(BigInt.asUintN(8, arg.value as bigint));
+      const pad = width !== undefined && width > 1n ? width - 1n : 0n;
+      const segments: FormatSegment[] = [];
+      if (!left && pad > 0n) segments.push({ kind: 'repeat', byte: SPACE, count: pad });
+      segments.push({ kind: 'bytes', bytes: Uint8Array.from([ch]) });
+      if (left && pad > 0n) segments.push({ kind: 'repeat', byte: SPACE, count: pad });
+      yield* emitSegments(segments);
+    } else if ('fFeEgGaA'.includes(parsed.specifier)) {
+      const segments = formatFloat(arg.value as number, {
+        specifier: parsed.specifier as 'f' | 'F' | 'e' | 'E' | 'g' | 'G' | 'a' | 'A',
+        left,
+        plus,
+        space,
+        alt,
+        zero,
+        ...(width !== undefined && { width }),
+        ...(precision !== undefined && { precision }),
+      });
+      yield* emitSegments(segments);
     } else {
-      if (typeof arg === 'number')
-        fail('ub.format_mismatch', argRange, { conversion, type: 'int' });
-      for (let j = 0; j < arg.length && arg[j] !== 0; j++) yield* write(arg[j] as number);
+      const segments = formatInteger(arg.value as bigint, {
+        specifier: parsed.specifier as 'd' | 'i' | 'u' | 'o' | 'x' | 'X',
+        length: parsed.length,
+        left,
+        plus,
+        space,
+        alt,
+        zero,
+        ...(width !== undefined && { width }),
+        ...(precision !== undefined && { precision }),
+      });
+      yield* emitSegments(segments);
     }
   }
   // Extra arguments were evaluated and are ignored, as C17 allows.
   return written;
+}
+
+interface ParsedConversion {
+  flags: string;
+  width: string | undefined;
+  precision: string | undefined;
+  length: string | undefined;
+  specifier: string;
+}
+
+function parseConversion(conversion: string): ParsedConversion | undefined {
+  const match = CONVERSION_RE.exec(conversion);
+  if (match === null) return undefined;
+  const [, flags = '', width, precision, length, specifier = ''] = match;
+  if (!SPECIFIERS.includes(specifier)) return undefined;
+  if (specifier === '%')
+    return conversion === '%%' ? { flags, width, precision, length, specifier } : undefined;
+  if (specifier === 'n' && (flags !== '' || width !== undefined || precision !== undefined)) {
+    return undefined;
+  }
+  if (flags.includes('#') && !'oxXaAeEfFgG'.includes(specifier)) return undefined;
+  if (flags.includes('0') && !'diouxXaAeEfFgG'.includes(specifier)) return undefined;
+  if (precision !== undefined && !'diouxXaAeEfFgGs'.includes(specifier)) return undefined;
+  if (length !== undefined && !(LENGTHS.get(length) as string).includes(specifier))
+    return undefined;
+  return { flags, width, precision, length, specifier };
+}
+
+function isUnsupportedConversion(parsed: ParsedConversion): boolean {
+  if (parsed.specifier === 'n' || parsed.specifier === 'p' || parsed.length === 'L') return true;
+  if (parsed.length === 'l' && (parsed.specifier === 'c' || parsed.specifier === 's')) return true;
+  return false;
+}
+
+function matchesInt(type: Type | 'string'): boolean {
+  return type !== 'string' && (type.base === 'int' || type.base === 'unsigned int');
+}
+
+function matchesLong(type: Type | 'string'): boolean {
+  return type !== 'string' && (type.base === 'long' || type.base === 'unsigned long');
+}
+
+function matchesLongLong(type: Type | 'string'): boolean {
+  return type !== 'string' && (type.base === 'long long' || type.base === 'unsigned long long');
+}
+
+function matchesConversion(
+  specifier: string,
+  length: string | undefined,
+  type: Type | 'string',
+): boolean {
+  if (specifier === 's') return type === 'string';
+  if (specifier === 'c') return matchesInt(type);
+  if ('fFeEgGaA'.includes(specifier)) return type !== 'string' && type.base === 'double';
+  if (length === 'll') return matchesLongLong(type);
+  if (length === 'l' || length === 'j' || length === 'z' || length === 't')
+    return matchesLong(type);
+  return matchesInt(type);
+}
+
+function mismatch(conversion: string, type: Type | 'string', range: Range): never {
+  fail('ub.format_mismatch', range, {
+    conversion,
+    type: type === 'string' ? 'char *' : formatType(type),
+  });
+}
+
+function formatInteger(
+  raw: bigint,
+  options: {
+    specifier: 'd' | 'i' | 'u' | 'o' | 'x' | 'X';
+    length: string | undefined;
+    left: boolean;
+    plus: boolean;
+    space: boolean;
+    alt: boolean;
+    zero: boolean;
+    width?: bigint;
+    precision?: bigint;
+  },
+): FormatSegment[] {
+  const { specifier, length, left, plus, space, alt, zero, width, precision } = options;
+  const signedSpec = specifier === 'd' || specifier === 'i';
+  const bits = length === 'hh' ? 8 : length === 'h' ? 16 : length === undefined ? 32 : 64;
+  const narrowed = signedSpec ? BigInt.asIntN(bits, raw) : BigInt.asUintN(bits, raw);
+
+  let sign = '';
+  let mag = narrowed;
+  if (signedSpec) {
+    if (narrowed < 0n) {
+      sign = '-';
+      mag = -narrowed;
+    } else if (plus) {
+      sign = '+';
+    } else if (space) {
+      sign = ' ';
+    }
+  }
+
+  const radix = specifier === 'o' ? 8 : specifier === 'x' || specifier === 'X' ? 16 : 10;
+  let prefix = '';
+  if (alt && mag !== 0n) {
+    if (specifier === 'x') prefix = '0x';
+    else if (specifier === 'X') prefix = '0X';
+  }
+
+  let digits = '';
+  if (mag === 0n && precision === 0n) {
+    if (alt && specifier === 'o') digits = '0';
+  } else {
+    digits = mag.toString(radix);
+    if (specifier === 'X') digits = digits.toUpperCase();
+  }
+
+  const minDigits = precision ?? (alt && specifier === 'o' && digits === '' ? 1n : 1n);
+  let digitZeros = 0n;
+  if (digits.length === 0) {
+    digitZeros = precision === 0n ? 0n : minDigits;
+  } else {
+    const needed = BigInt(digits.length) < minDigits ? minDigits - BigInt(digits.length) : 0n;
+    digitZeros = alt && specifier === 'o' && digits[0] !== '0' && needed === 0n ? 1n : needed;
+  }
+
+  const useZeroPad = zero && !left && precision === undefined;
+  const totalLen = BigInt(sign.length + prefix.length) + digitZeros + BigInt(digits.length);
+  const pad = width !== undefined && width > totalLen ? width - totalLen : 0n;
+
+  const segments: FormatSegment[] = [];
+  const pushAscii = (text: string) => {
+    if (text.length > 0) {
+      segments.push({ kind: 'bytes', bytes: Uint8Array.from(text, (c) => c.charCodeAt(0)) });
+    }
+  };
+
+  if (pad > 0n && !left && !useZeroPad) segments.push({ kind: 'repeat', byte: SPACE, count: pad });
+  pushAscii(sign);
+  pushAscii(prefix);
+  if (pad > 0n && useZeroPad) segments.push({ kind: 'repeat', byte: ZERO, count: pad });
+  if (digitZeros > 0n) segments.push({ kind: 'repeat', byte: ZERO, count: digitZeros });
+  pushAscii(digits);
+  if (pad > 0n && left) segments.push({ kind: 'repeat', byte: SPACE, count: pad });
+  return segments;
 }
 
 /**
@@ -174,31 +423,4 @@ function decode(bytes: Uint8Array): string {
   } catch {
     return Array.from(bytes, (b) => (b < 0x80 ? String.fromCharCode(b) : '\uFFFD')).join('');
   }
-}
-
-/**
- * Whether a conversion is valid C17 (7.21.6.1p4–p8): a known specifier, `%%` alone, and flags,
- * precision and length modifier only on the specifiers that allow them.
- */
-function isValid(conversion: string): boolean {
-  const match = /^%([-+ #0]*)(\*|[1-9][0-9]*)?(\.(?:\*|[0-9]*))?(hh|h|ll|l|j|z|t|L)?(.)$/su.exec(
-    conversion,
-  );
-  if (match === null) return false;
-  const [, flags = '', width, precision, length, specifier = ''] = match;
-  if (!SPECIFIERS.includes(specifier)) return false;
-  if (specifier === '%') return conversion === '%%';
-  if (specifier === 'n' && (flags !== '' || width !== undefined || precision !== undefined)) {
-    return false;
-  }
-  if (flags.includes('#') && !'oxXaAeEfFgG'.includes(specifier)) return false;
-  if (flags.includes('0') && !'diouxXaAeEfFgG'.includes(specifier)) return false;
-  if (precision !== undefined && !'diouxXaAeEfFgGs'.includes(specifier)) return false;
-  if (length !== undefined && !(LENGTHS.get(length) as string).includes(specifier)) return false;
-  return true;
-}
-
-/** An `int` converted to `unsigned char`. */
-function unsignedChar(value: number): number {
-  return ((value % 256) + 256) % 256;
 }
