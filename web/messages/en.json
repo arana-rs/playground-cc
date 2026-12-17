@@ -228,5 +228,6 @@
   "keys_eof": "Ctrl+D",
   "settings_source": "Source code",
   "settings_licenses": "Licenses",
-  "opens_new_tab": "(opens in a new tab)"
+  "opens_new_tab": "(opens in a new tab)",
+  "storage_unavailable": "Browser storage is unavailable or full. Your code will not be saved if you reload the page."
 }

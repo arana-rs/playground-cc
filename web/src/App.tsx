@@ -1,6 +1,7 @@
 import type { Diagnostic, Range } from 'engine';
 import {
   type ReactNode,
+  useCallback,
   useEffect,
   useId,
   useLayoutEffect,
@@ -20,7 +21,7 @@ import { m } from './paraglide/messages';
 import { getLocale, type Locale } from './paraglide/runtime';
 import { applyTheme, chooseLocale, chooseTheme, storedTheme, type Theme } from './preferences';
 import { isRunShortcut } from './shortcut';
-import { STARTER_PROGRAM } from './starter';
+import { loadSavedCode, SAVE_DELAY_MS, saveCode } from './storage';
 import { useMediaQuery } from './useMediaQuery';
 import { type RunControl, type RunStatus, useRun } from './useRun';
 
@@ -130,7 +131,11 @@ function PhoneTabs({
 
 /** The one page: the top bar, then the editor and the console, side by side or as tabs. */
 export function App({ runner }: { runner: RunControl }) {
-  const code = useRef(STARTER_PROGRAM);
+  const [initial] = useState(() => loadSavedCode());
+  const code = useRef(initial.code);
+  const [persistent, setPersistent] = useState(initial.persistent);
+  const saveTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const dirty = useRef(false);
   const editor = useRef<EditorHandle>(null);
   const area = useRef<HTMLElement>(null);
   const { status, entries, inputClosed, start, sendInput, endInput, stop } = useRun(runner);
@@ -171,6 +176,30 @@ export function App({ runner }: { runner: RunControl }) {
       marked?.range === undefined ? undefined : { range: marked.range, message: messageOf(marked) },
     [marked, locale],
   );
+
+  const flushSave = useCallback(() => {
+    clearTimeout(saveTimer.current);
+    saveTimer.current = undefined;
+    if (!dirty.current) return;
+    dirty.current = false;
+    setPersistent(saveCode(code.current));
+  }, []);
+
+  useEffect(() => {
+    const onHide = () => {
+      if (document.visibilityState === 'hidden') flushSave();
+    };
+    window.addEventListener('pagehide', flushSave);
+    window.addEventListener('beforeunload', flushSave);
+    document.addEventListener('visibilitychange', onHide);
+    return () => {
+      window.removeEventListener('pagehide', flushSave);
+      window.removeEventListener('beforeunload', flushSave);
+      document.removeEventListener('visibilitychange', onHide);
+      clearTimeout(saveTimer.current);
+      saveTimer.current = undefined;
+    };
+  }, [flushSave]);
 
   const run = () => {
     setMarked(undefined);
@@ -223,6 +252,11 @@ export function App({ runner }: { runner: RunControl }) {
           />
         }
       />
+      {!persistent && (
+        <p role="note" className="border-b bg-muted/50 px-4 py-1.5 text-xs text-muted-foreground">
+          {m.storage_unavailable()}
+        </p>
+      )}
       {phone && <PhoneTabs tab={tab} onTab={setTab} status={status} ids={ids} />}
       <main ref={area} className="flex min-h-0 flex-1">
         <div
@@ -233,13 +267,16 @@ export function App({ runner }: { runner: RunControl }) {
         >
           <Editor
             ref={editor}
-            initial={STARTER_PROGRAM}
+            initial={initial.code}
             label={m.editor_label()}
             readOnly={status.kind === 'running'}
             marker={marker}
             onChange={(text) => {
               code.current = text;
               setMarked(undefined);
+              dirty.current = true;
+              clearTimeout(saveTimer.current);
+              saveTimer.current = setTimeout(flushSave, SAVE_DELAY_MS);
             }}
           />
         </div>

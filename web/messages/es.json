@@ -228,5 +228,6 @@
   "keys_eof": "Ctrl+D",
   "settings_source": "Código fuente",
   "settings_licenses": "Licencias",
-  "opens_new_tab": "(se abre en una pestaña nueva)"
+  "opens_new_tab": "(se abre en una pestaña nueva)",
+  "storage_unavailable": "El almacenamiento del navegador no está disponible o está lleno. Tu código no se guardará si recargas la página."
 }

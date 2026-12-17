@@ -2,9 +2,9 @@
 
 Browser-based C playground for learning and teaching C, running completely client-side in a Web Worker with no backend.
 
-## Current status (0.5)
+## Current status (0.6 — MVP)
 
-Supports C11 (GCC x86-64 LP64 target) scalars, arrays, pointers, pointer arithmetic, strings, `struct`, `union`, `enum`, `typedef`, designated initializers, `sizeof`/`_Alignof`/`offsetof`, `<string.h>`, bitwise operators, globals, `static`, `const`, object-like `#define`, `printf`, interactive standard input (`scanf`, `getchar`, `fgets`, `stdin`, `FILE`), and heap allocation (`malloc`, `calloc`, `realloc`, `free`), with explicit diagnostics for unsupported constructs, format checks, undefined behavior (including use-after-free, double free, and invalid free), and leak reporting on normal exit.
+Supports C11 (GCC x86-64 LP64 target) scalars, arrays, pointers, pointer arithmetic, strings, `struct`, `union`, `enum`, `typedef`, designated initializers, `sizeof`/`_Alignof`/`offsetof`, `<string.h>`, bitwise operators, globals, `static`, `const`, object-like `#define`, `printf`, interactive standard input (`scanf`, `getchar`, `fgets`, `stdin`, `FILE`), heap allocation (`malloc`, `calloc`, `realloc`, `free`), and automatic local persistence of code in browser `localStorage`, with explicit diagnostics for unsupported constructs, format checks, undefined behavior (including use-after-free, double free, and invalid free), and leak reporting on normal exit.
 
 ## Commands
 

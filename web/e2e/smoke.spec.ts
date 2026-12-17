@@ -114,7 +114,7 @@ test.describe('the page', () => {
     await page.goto('/');
   });
 
-  test('runs the 0.5 starter program in the Worker with no leaks', async ({ page }) => {
+  test('runs the 0.6 starter program in the Worker with no leaks', async ({ page }) => {
     const input = page.getByRole('textbox', { name: 'Input' });
     const endButton = page.getByRole('button', { name: 'End of input' });
     await expect(input).toBeDisabled();
@@ -122,11 +122,34 @@ test.describe('the page', () => {
 
     await page.getByRole('button', { name: 'Run' }).click();
     await expect(consoleRegion(page).locator('.overflow-auto')).toHaveText(
-      '10 -> 20 -> 30 -> 40\nProgram exited with status 0.',
+      'first=10 -> second=20 -> third=30\nProgram exited with status 0.',
     );
     await expect(page.getByRole('status')).toHaveText('Exited with status 0');
     await expect(input).toBeDisabled();
     await expect(endButton).toBeDisabled();
+  });
+
+  test('reloads the page and keeps the edited code', async ({ page }) => {
+    await setCode(
+      page,
+      '#include <stdio.h>\nint main(void) {\nputs("debounced save");\nreturn 0;\n}\n',
+    );
+    await expect
+      .poll(() => page.evaluate(() => localStorage.getItem('playground-cc.code')))
+      .toContain('debounced save');
+    await page.reload();
+    await expect(page.getByRole('textbox', { name: 'Code' })).toContainText('debounced save');
+
+    await setCode(
+      page,
+      '#include <stdio.h>\nint main(void) {\nputs("saved across reload");\nreturn 0;\n}\n',
+    );
+    await page.reload();
+    await expect(page.getByRole('textbox', { name: 'Code' })).toContainText('saved across reload');
+    await page.getByRole('button', { name: 'Run' }).click();
+    await expect(consoleRegion(page).locator('.overflow-auto')).toHaveText(
+      'saved across reload\nProgram exited with status 0.',
+    );
   });
 
   test('runs an interactive stdin program in the Worker', async ({ page }) => {

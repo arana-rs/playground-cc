@@ -4,6 +4,8 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App, PHONE } from '../src/App';
 import { forgetChoices, LOCALE_KEY, THEME_KEY } from '../src/preferences';
+import { STARTER_PROGRAM } from '../src/starter';
+import { CODE_KEY, SAVE_DELAY_MS } from '../src/storage';
 import { STOP_DELAY_MS } from '../src/useRun';
 import { FakeRunner } from './fake-runner';
 import { setMedia } from './media';
@@ -350,5 +352,128 @@ describe('live region', () => {
   it('leaves the status in the bar silent, so a run is announced once', () => {
     page();
     expect(screen.getByRole('status').getAttribute('aria-live')).toBe('off');
+  });
+});
+
+describe('saving the code', () => {
+  it('saves edits after a typing pause, resets the debounce on edits, and restores after reload', () => {
+    vi.useFakeTimers();
+    const { view } = page();
+    act(() => {
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: 'int a = 1;' } });
+    });
+    expect(localStorage.getItem(CODE_KEY)).toBeNull();
+    act(() => vi.advanceTimersByTime(SAVE_DELAY_MS - 1));
+    expect(localStorage.getItem(CODE_KEY)).toBeNull();
+
+    // Another edit restarts the pause window.
+    act(() => {
+      view.dispatch({
+        changes: { from: view.state.doc.length, insert: '\nint main(void) { return a; }' },
+      });
+    });
+    act(() => vi.advanceTimersByTime(SAVE_DELAY_MS - 1));
+    expect(localStorage.getItem(CODE_KEY)).toBeNull();
+    act(() => vi.advanceTimersByTime(1));
+    expect(localStorage.getItem(CODE_KEY)).not.toBeNull();
+
+    const reloaded = reload();
+    const restored = 'int a = 1;\nint main(void) { return a; }';
+    expect(reloaded.view.state.doc.toString()).toBe(restored);
+    fireEvent.click(screen.getByRole('button', { name: 'Run' }));
+    expect(reloaded.runner.runs[0]?.files).toEqual([{ name: 'main.c', text: restored }]);
+  });
+
+  it('flushes unsaved edits on pagehide without overwriting from an untouched tab', () => {
+    vi.useFakeTimers();
+    const { view } = page();
+    act(() => {
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: '// pending edit' } });
+    });
+    expect(localStorage.getItem(CODE_KEY)).toBeNull();
+    act(() => {
+      window.dispatchEvent(new Event('pagehide'));
+    });
+    expect(JSON.parse(localStorage.getItem(CODE_KEY) ?? '{}')).toEqual({ code: '// pending edit' });
+
+    // A second untouched tab sees another tab's update in localStorage and must not overwrite it.
+    const untouched = reload();
+    localStorage.setItem(CODE_KEY, JSON.stringify({ code: '// newer from other tab' }));
+    act(() => {
+      window.dispatchEvent(new Event('pagehide'));
+    });
+    expect(untouched.view.state.doc.toString()).toBe('// pending edit');
+    expect(JSON.parse(localStorage.getItem(CODE_KEY) ?? '{}')).toEqual({
+      code: '// newer from other tab',
+    });
+  });
+
+  it('restores an empty editor and replaces unreadable saved data with the starter program', () => {
+    vi.useFakeTimers();
+    const { view } = page();
+    act(() => {
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: '' } });
+    });
+    act(() => vi.advanceTimersByTime(SAVE_DELAY_MS));
+    expect(reload().view.state.doc.toString()).toBe('');
+
+    localStorage.setItem(CODE_KEY, 'not valid json');
+    expect(reload().view.state.doc.toString()).toBe(STARTER_PROGRAM);
+    expect(screen.queryByRole('note')).toBeNull();
+  });
+
+  it('shows a localized notice when storage is unavailable or full, and keeps working', () => {
+    vi.useFakeTimers();
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation((key) => {
+      if (key === CODE_KEY) throw new Error('SecurityError');
+      return null;
+    });
+    page();
+    expect(screen.getByRole('note').textContent).toBe(
+      'Browser storage is unavailable or full. Your code will not be saved if you reload the page.',
+    );
+
+    vi.restoreAllMocks();
+    vi.spyOn(navigator, 'languages', 'get').mockReturnValue(['es']);
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation((key) => {
+      if (key === CODE_KEY) throw new Error('SecurityError');
+      return null;
+    });
+    reload();
+    expect(screen.getByRole('note').textContent).toBe(
+      'El almacenamiento del navegador no está disponible o está lleno. Tu código no se guardará si recargas la página.',
+    );
+
+    // Succeeding on initial load, then hitting QuotaExceededError on save shows the notice; recovering hides it.
+    vi.restoreAllMocks();
+    let failSave = true;
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      if (failSave) throw new Error('QuotaExceededError');
+    });
+    const { view } = reload();
+    expect(screen.queryByRole('note')).toBeNull();
+    act(() => {
+      view.dispatch({ changes: { from: 0, insert: '// edit\n' } });
+    });
+    act(() => vi.advanceTimersByTime(SAVE_DELAY_MS));
+    expect(screen.getByRole('note')).toBeDefined();
+
+    failSave = false;
+    act(() => {
+      view.dispatch({ changes: { from: 0, insert: '// ok\n' } });
+    });
+    act(() => vi.advanceTimersByTime(SAVE_DELAY_MS));
+    expect(screen.queryByRole('note')).toBeNull();
+  });
+
+  it('drops a pending save timer when unmounted', () => {
+    vi.useFakeTimers();
+    const { view, unmount } = page();
+    act(() => {
+      view.dispatch({ changes: { from: 0, insert: '// edit\n' } });
+    });
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+    unmount();
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

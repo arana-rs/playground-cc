@@ -44,7 +44,7 @@ describe('WorkerLoop', () => {
     const { queue, messages, run } = setup();
     run(1, STARTER_PROGRAM);
     queue.run();
-    expect(text(messages)).toBe('10 -> 20 -> 30 -> 40\n');
+    expect(text(messages)).toBe('first=10 -> second=20 -> third=30\n');
     expect(messages.at(-1)).toEqual({ type: 'ended', runId: 1, reason: 'exit', status: 0 });
   });
 
