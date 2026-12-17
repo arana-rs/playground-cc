@@ -1,6 +1,8 @@
-// C11 LP64 scalar types, promotions, usual arithmetic conversions, and runtime value conversions
+// C11 LP64 scalar, pointer, and array types, promotions, usual arithmetic conversions,
+// compatibility, and runtime scalar value conversions
 // (design/language.md#types, design/libc.md#headers-and-functions).
 import { DiagnosticError, type Range } from './diagnostic';
+import type { Steps } from './steps';
 
 export type BaseType =
   | 'void'
@@ -21,26 +23,93 @@ export type BaseType =
 
 export type IntegerBaseType = Exclude<BaseType, 'void' | 'float' | 'double'>;
 
-export interface Type {
+export interface ScalarType {
+  readonly kind: 'scalar';
   readonly base: BaseType;
   readonly const?: boolean;
   /** Standard-header typedef name preserved for diagnostics (design/errors.md#format). */
   readonly alias?: string;
 }
 
+export interface PointerType {
+  readonly kind: 'pointer';
+  readonly target: Type;
+  readonly const?: boolean;
+  readonly alias?: string;
+}
+
+export interface ArrayType {
+  readonly kind: 'array';
+  readonly element: Type;
+  readonly length?: bigint;
+  readonly const?: boolean;
+  readonly alias?: string;
+}
+
+export type Type = ScalarType | PointerType | ArrayType;
+
 export type ScalarValue = bigint | number;
 
-export const VOID_TYPE: Type = { base: 'void' };
-export const BOOL_TYPE: Type = { base: '_Bool' };
-export const CHAR_TYPE: Type = { base: 'char' };
-export const INT_TYPE: Type = { base: 'int' };
-export const UNSIGNED_INT_TYPE: Type = { base: 'unsigned int' };
-export const LONG_TYPE: Type = { base: 'long' };
-export const UNSIGNED_LONG_TYPE: Type = { base: 'unsigned long' };
-export const LONG_LONG_TYPE: Type = { base: 'long long' };
-export const UNSIGNED_LONG_LONG_TYPE: Type = { base: 'unsigned long long' };
-export const FLOAT_TYPE: Type = { base: 'float' };
-export const DOUBLE_TYPE: Type = { base: 'double' };
+export function scalarType(
+  base: BaseType,
+  options?: { const?: boolean; alias?: string },
+): ScalarType {
+  return {
+    kind: 'scalar',
+    base,
+    ...(options?.const && { const: true }),
+    ...(options?.alias !== undefined && { alias: options.alias }),
+  };
+}
+
+export function pointerType(
+  target: Type,
+  options?: { const?: boolean; alias?: string },
+): PointerType {
+  return {
+    kind: 'pointer',
+    target,
+    ...(options?.const && { const: true }),
+    ...(options?.alias !== undefined && { alias: options.alias }),
+  };
+}
+
+export function arrayType(
+  element: Type,
+  length?: bigint,
+  options?: { const?: boolean; alias?: string },
+): ArrayType {
+  return {
+    kind: 'array',
+    element,
+    ...(length !== undefined && { length }),
+    ...(options?.const && { const: true }),
+    ...(options?.alias !== undefined && { alias: options.alias }),
+  };
+}
+
+export const VOID_TYPE: ScalarType = scalarType('void');
+export const BOOL_TYPE: ScalarType = scalarType('_Bool');
+export const CHAR_TYPE: ScalarType = scalarType('char');
+export const SIGNED_CHAR_TYPE: ScalarType = scalarType('signed char');
+export const UNSIGNED_CHAR_TYPE: ScalarType = scalarType('unsigned char');
+export const INT_TYPE: ScalarType = scalarType('int');
+export const UNSIGNED_INT_TYPE: ScalarType = scalarType('unsigned int');
+export const LONG_TYPE: ScalarType = scalarType('long');
+export const UNSIGNED_LONG_TYPE: ScalarType = scalarType('unsigned long');
+export const LONG_LONG_TYPE: ScalarType = scalarType('long long');
+export const UNSIGNED_LONG_LONG_TYPE: ScalarType = scalarType('unsigned long long');
+export const FLOAT_TYPE: ScalarType = scalarType('float');
+export const DOUBLE_TYPE: ScalarType = scalarType('double');
+export const SIZE_T_TYPE: ScalarType = scalarType('unsigned long', { alias: 'size_t' });
+export const PTRDIFF_T_TYPE: ScalarType = scalarType('long', { alias: 'ptrdiff_t' });
+
+export const CHAR_PTR_TYPE: PointerType = pointerType(CHAR_TYPE);
+export const CONST_CHAR_PTR_TYPE: PointerType = pointerType(scalarType('char', { const: true }));
+export const VOID_PTR_TYPE: PointerType = pointerType(VOID_TYPE);
+export const CONST_VOID_PTR_TYPE: PointerType = pointerType(scalarType('void', { const: true }));
+
+export const POINTER_SIZE = 8;
 
 interface IntegerInfo {
   readonly size: number;
@@ -163,12 +232,15 @@ const INTEGER_INFO: Readonly<Record<IntegerBaseType, IntegerInfo>> = {
   },
 };
 
-/** Standard typedefs provided by each header in 0.2 (x86-64 Linux LP64). */
+/** Standard typedefs provided by each header in 0.3 (x86-64 Linux LP64). */
 export const HEADER_TYPES: ReadonlyMap<string, Readonly<Record<string, BaseType>>> = new Map<
   string,
   Readonly<Record<string, BaseType>>
 >([
+  ['stdio.h', { size_t: 'unsigned long' }],
+  ['stdlib.h', { size_t: 'unsigned long', wchar_t: 'int' }],
   ['stddef.h', { size_t: 'unsigned long', ptrdiff_t: 'long', wchar_t: 'int' }],
+  ['string.h', { size_t: 'unsigned long' }],
   [
     'stdint.h',
     {
@@ -204,20 +276,54 @@ export const HEADER_TYPES: ReadonlyMap<string, Readonly<Record<string, BaseType>
   ],
 ]);
 
-export function isVoid(type: Type): boolean {
-  return type.base === 'void';
+export function isVoid(type: Type): type is ScalarType & { base: 'void' } {
+  return type.kind === 'scalar' && type.base === 'void';
 }
 
-export function isFloating(type: Type): boolean {
-  return type.base === 'float' || type.base === 'double';
+export function isFloating(type: Type): type is ScalarType & { base: 'float' | 'double' } {
+  return type.kind === 'scalar' && (type.base === 'float' || type.base === 'double');
 }
 
-export function isInteger(type: Type): boolean {
-  return !isVoid(type) && !isFloating(type);
+export function isInteger(type: Type): type is ScalarType & { base: IntegerBaseType } {
+  return type.kind === 'scalar' && type.base !== 'void' && !isFloating(type);
 }
 
-export function isArithmetic(type: Type): boolean {
-  return !isVoid(type);
+export function isArithmetic(type: Type): type is ScalarType & { base: Exclude<BaseType, 'void'> } {
+  return type.kind === 'scalar' && type.base !== 'void';
+}
+
+export function isPointer(type: Type): type is PointerType {
+  return type.kind === 'pointer';
+}
+
+export function isArray(type: Type): type is ArrayType {
+  return type.kind === 'array';
+}
+
+export function isScalar(type: Type): boolean {
+  return isArithmetic(type) || isPointer(type);
+}
+
+export function isVoidPointer(type: Type): boolean {
+  return type.kind === 'pointer' && isVoid(type.target);
+}
+
+export function isCharType(type: Type): boolean {
+  return (
+    type.kind === 'scalar' &&
+    (type.base === 'char' || type.base === 'signed char' || type.base === 'unsigned char')
+  );
+}
+
+export function isComplete(type: Type): boolean {
+  if (type.kind === 'scalar') return type.base !== 'void';
+  if (type.kind === 'pointer') return true;
+  return type.length !== undefined && isComplete(type.element);
+}
+
+export function isConstType(type: Type): boolean {
+  if (type.kind === 'array') return Boolean(type.const) || isConstType(type.element);
+  return Boolean(type.const);
 }
 
 export function isSigned(base: BaseType): boolean {
@@ -226,16 +332,34 @@ export function isSigned(base: BaseType): boolean {
   return INTEGER_INFO[base].signed;
 }
 
+/** Exact byte size as `bigint`, never overflowing. Returns `0n` for void or incomplete arrays. */
+export function sizeOfBig(type: Type): bigint {
+  if (type.kind === 'pointer') return BigInt(POINTER_SIZE);
+  if (type.kind === 'array') {
+    if (type.length === undefined) return 0n;
+    return type.length * sizeOfBig(type.element);
+  }
+  if (type.base === 'void') return 0n;
+  if (type.base === 'float') return 4n;
+  if (type.base === 'double') return 8n;
+  return BigInt(INTEGER_INFO[type.base].size);
+}
+
 export function sizeOf(type: Type): number {
-  if (type.base === 'void') return 0;
-  if (type.base === 'float') return 4;
-  if (type.base === 'double') return 8;
-  return INTEGER_INFO[type.base].size;
+  return Number(sizeOfBig(type));
 }
 
 export function alignOf(type: Type): number {
-  // System V x86-64 ABI: every scalar is aligned to its size.
+  // System V x86-64 ABI: every scalar and pointer aligns to its size; arrays align to their element.
+  if (type.kind === 'array') return alignOf(type.element);
+  if (type.kind === 'pointer') return POINTER_SIZE;
   return sizeOf(type);
+}
+
+export function typeDepth(type: Type): number {
+  if (type.kind === 'scalar') return 1;
+  if (type.kind === 'pointer') return 1 + typeDepth(type.target);
+  return 1 + typeDepth(type.element);
 }
 
 export function bitsOf(base: IntegerBaseType): number {
@@ -254,52 +378,262 @@ export function maxOf(base: IntegerBaseType): bigint {
   return INTEGER_INFO[base].max;
 }
 
-export function unqualify(type: Type): Type {
+export function unqualify<T extends Type>(type: T): T {
   if (!type.const) return type;
-  return type.alias !== undefined ? { base: type.base, alias: type.alias } : { base: type.base };
+  const copy = { ...type };
+  delete (copy as { const?: boolean }).const;
+  return copy;
 }
 
-export function sameType(a: Type, b: Type, checkConst = true): boolean {
-  return a.base === b.base && (!checkConst || Boolean(a.const) === Boolean(b.const));
+export function qualifyConst(type: Type): Type {
+  if (type.kind === 'array') {
+    // C11 6.7.3p9: qualifying an array type qualifies its element type instead.
+    return {
+      kind: 'array',
+      element: qualifyConst(type.element),
+      ...(type.length !== undefined && { length: type.length }),
+      ...(type.alias !== undefined && { alias: type.alias }),
+    };
+  }
+  return { ...type, const: true };
 }
 
+export function decay(type: Type): Type {
+  if (type.kind === 'array') return pointerType(type.element);
+  return unqualify(type);
+}
+
+export function adjustParam(type: Type): Type {
+  if (type.kind === 'array') return pointerType(type.element);
+  return unqualify(type);
+}
+
+function chargeTypeStep(steps: Steps | undefined, range: Range | undefined): void {
+  if (steps !== undefined && range !== undefined) steps.charge(1, range);
+}
+
+export function sameType(
+  a: Type,
+  b: Type,
+  checkConst = true,
+  steps?: Steps,
+  range?: Range,
+): boolean {
+  chargeTypeStep(steps, range);
+  if (a.kind !== b.kind) return false;
+  if (checkConst && Boolean(a.const) !== Boolean(b.const)) return false;
+  if (a.kind === 'scalar' && b.kind === 'scalar') return a.base === b.base;
+  if (a.kind === 'pointer' && b.kind === 'pointer') {
+    return sameType(a.target, b.target, true, steps, range);
+  }
+  if (a.kind === 'array' && b.kind === 'array') {
+    return a.length === b.length && sameType(a.element, b.element, true, steps, range);
+  }
+  return false;
+}
+
+/** C11 6.2.7 type compatibility, allowing incomplete arrays to match complete ones. */
+export function compatibleTypes(
+  a: Type,
+  b: Type,
+  checkConst = true,
+  steps?: Steps,
+  range?: Range,
+): boolean {
+  chargeTypeStep(steps, range);
+  if (a.kind !== b.kind) return false;
+  if (checkConst && Boolean(a.const) !== Boolean(b.const)) return false;
+  if (a.kind === 'scalar' && b.kind === 'scalar') return a.base === b.base;
+  if (a.kind === 'pointer' && b.kind === 'pointer') {
+    return compatibleTypes(a.target, b.target, true, steps, range);
+  }
+  if (a.kind === 'array' && b.kind === 'array') {
+    if (a.length !== undefined && b.length !== undefined && a.length !== b.length) return false;
+    return compatibleTypes(a.element, b.element, true, steps, range);
+  }
+  return false;
+}
+
+/** Combines two compatible types (completing array lengths) per C11 6.2.7. */
+export function compositeType(a: Type, b: Type, steps?: Steps, range?: Range): Type | undefined {
+  chargeTypeStep(steps, range);
+  if (a.kind !== b.kind || Boolean(a.const) !== Boolean(b.const)) return undefined;
+  if (a.kind === 'scalar' && b.kind === 'scalar') {
+    if (a.base !== b.base) return undefined;
+    return a.alias !== undefined ? a : b;
+  }
+  if (a.kind === 'pointer' && b.kind === 'pointer') {
+    const target = compositeType(a.target, b.target, steps, range);
+    if (target === undefined) return undefined;
+    return pointerType(target, {
+      ...(a.const && { const: true }),
+      ...(a.alias !== undefined ? { alias: a.alias } : b.alias !== undefined && { alias: b.alias }),
+    });
+  }
+  if (a.kind === 'array' && b.kind === 'array') {
+    if (a.length !== undefined && b.length !== undefined && a.length !== b.length) return undefined;
+    const element = compositeType(a.element, b.element, steps, range);
+    if (element === undefined) return undefined;
+    const length = a.length ?? b.length;
+    return arrayType(element, length, {
+      ...(a.const && { const: true }),
+      ...(a.alias !== undefined ? { alias: a.alias } : b.alias !== undefined && { alias: b.alias }),
+    });
+  }
+  return undefined;
+}
+
+/** Formats a C type like GCC diagnostics, preserving header typedef aliases and declarator syntax. */
 export function formatType(type: Type): string {
-  const name = type.alias ?? type.base;
-  return type.const ? `const ${name}` : name;
+  let inner = '';
+  let parens = false;
+  let cur: Type = type;
+  for (;;) {
+    if (cur.kind === 'scalar') {
+      const name = cur.alias ?? cur.base;
+      const base = cur.const ? `const ${name}` : name;
+      if (inner === '') return base;
+      return inner.startsWith('[') ? `${base}${inner}` : `${base} ${inner}`;
+    }
+    if (cur.kind === 'pointer') {
+      const ptr = cur.const ? '* const' : '*';
+      if (inner === '') inner = ptr;
+      else if (cur.const) inner = `${ptr} ${inner}`;
+      else inner = `*${inner}`;
+      parens = true;
+      cur = cur.target;
+    } else {
+      const sub = cur.length === undefined ? '[]' : `[${cur.length}]`;
+      inner = parens ? `(${inner})${sub}` : `${inner}${sub}`;
+      parens = false;
+      cur = cur.element;
+    }
+  }
 }
 
 /** C11 6.3.1.1p2 integer promotions. */
 export function integerPromote(type: Type): Type {
   if (!isInteger(type)) return unqualify(type);
-  const base = type.base as IntegerBaseType;
-  if (INTEGER_INFO[base].rank < INTEGER_INFO.int.rank) return INT_TYPE;
+  if (INTEGER_INFO[type.base].rank < INTEGER_INFO.int.rank) return INT_TYPE;
   return unqualify(type);
 }
 
 /** C11 6.3.1.8 usual arithmetic conversions on LP64. */
 export function usualArithmetic(a: Type, b: Type): Type {
+  if (!isArithmetic(a) || !isArithmetic(b)) return INT_TYPE;
   if (a.base === 'double' || b.base === 'double') return DOUBLE_TYPE;
   if (a.base === 'float' || b.base === 'float') return FLOAT_TYPE;
-  const left = integerPromote(a);
-  const right = integerPromote(b);
-  if (left.base === right.base) return { base: left.base };
-  const lInfo = INTEGER_INFO[left.base as IntegerBaseType];
-  const rInfo = INTEGER_INFO[right.base as IntegerBaseType];
+  const left = integerPromote(a) as ScalarType & { base: IntegerBaseType };
+  const right = integerPromote(b) as ScalarType & { base: IntegerBaseType };
+  if (left.base === right.base) return scalarType(left.base);
+  const lInfo = INTEGER_INFO[left.base];
+  const rInfo = INTEGER_INFO[right.base];
   if (lInfo.signed === rInfo.signed) {
-    return { base: lInfo.rank >= rInfo.rank ? left.base : right.base };
+    return scalarType(lInfo.rank >= rInfo.rank ? left.base : right.base);
   }
   const [signedBase, sInfo, unsignedBase, uInfo] = lInfo.signed
     ? [left.base, lInfo, right.base, rInfo]
     : [right.base, rInfo, left.base, lInfo];
-  if (uInfo.rank >= sInfo.rank) return { base: unsignedBase };
-  if (sInfo.bits > uInfo.bits) return { base: signedBase };
-  return { base: sInfo.unsigned };
+  if (uInfo.rank >= sInfo.rank) return scalarType(unsignedBase);
+  if (sInfo.bits > uInfo.bits) return scalarType(signedBase);
+  return scalarType(sInfo.unsigned);
 }
 
 /** C11 6.5.2.2p6 default argument promotions for variadic calls. */
 export function defaultPromote(type: Type): Type {
-  if (type.base === 'float') return DOUBLE_TYPE;
+  if (type.kind === 'scalar' && type.base === 'float') return DOUBLE_TYPE;
   return integerPromote(type);
+}
+
+/**
+ * C11 6.5.16.1p1 pointer assignment compatibility (for `=`, argument passing, initializers,
+ * and `return`). `from` is expected to be decayed already.
+ */
+export function canAssignPointer(
+  to: PointerType,
+  from: Type,
+  isNullConstant: boolean,
+  steps?: Steps,
+  range?: Range,
+): boolean {
+  if (isNullConstant) return true;
+  if (from.kind !== 'pointer') return false;
+  if (from.target.const && !to.target.const) return false;
+  if (isVoid(to.target) || isVoid(from.target)) return true;
+  return compatibleTypes(unqualify(to.target), unqualify(from.target), true, steps, range);
+}
+
+/** C11 6.5.9p2 equality comparison (`==`, `!=`) between pointers or a pointer and null constant. */
+export function canCompareEqualityPointers(
+  a: Type,
+  aNull: boolean,
+  b: Type,
+  bNull: boolean,
+  steps?: Steps,
+  range?: Range,
+): boolean {
+  if (a.kind === 'pointer' && bNull) return true;
+  if (b.kind === 'pointer' && aNull) return true;
+  if (a.kind !== 'pointer' || b.kind !== 'pointer') return false;
+  if (isVoid(a.target) || isVoid(b.target)) return true;
+  return compatibleTypes(unqualify(a.target), unqualify(b.target), true, steps, range);
+}
+
+/** C11 6.5.8p2 relational comparison (`<`, `<=`, `>`, `>=`) between compatible object pointers. */
+export function canCompareRelationalPointers(
+  a: Type,
+  b: Type,
+  steps?: Steps,
+  range?: Range,
+): boolean {
+  if (a.kind !== 'pointer' || b.kind !== 'pointer') return false;
+  if (isVoid(a.target) || isVoid(b.target)) return false;
+  return compatibleTypes(unqualify(a.target), unqualify(b.target), true, steps, range);
+}
+
+/** C11 6.5.6p3 pointer subtraction (`p - q`) between compatible complete object pointers. */
+export function canSubtractPointers(a: Type, b: Type, steps?: Steps, range?: Range): boolean {
+  if (a.kind !== 'pointer' || b.kind !== 'pointer') return false;
+  if (!isComplete(a.target) || !isComplete(b.target)) return false;
+  return compatibleTypes(unqualify(a.target), unqualify(b.target), true, steps, range);
+}
+
+/** C11 6.5.15p6 composite pointer result type for `?:`, or undefined if incompatible. */
+export function commonPointerType(
+  a: Type,
+  aNull: boolean,
+  b: Type,
+  bNull: boolean,
+  steps?: Steps,
+  range?: Range,
+): PointerType | undefined {
+  if (a.kind === 'pointer' && bNull) return unqualify(a);
+  if (b.kind === 'pointer' && aNull) return unqualify(b);
+  if (a.kind !== 'pointer' || b.kind !== 'pointer') return undefined;
+  const bothConst = Boolean(a.target.const || b.target.const);
+  if (isVoid(a.target) || isVoid(b.target)) {
+    return pointerType(bothConst ? scalarType('void', { const: true }) : VOID_TYPE);
+  }
+  const baseTarget = compositeType(unqualify(a.target), unqualify(b.target), steps, range);
+  if (baseTarget === undefined) return undefined;
+  return pointerType(bothConst ? qualifyConst(baseTarget) : baseTarget);
+}
+
+/** Checks whether `(to) from` is valid in C11 / the subset (`integer_to_pointer` for non-null int→ptr). */
+export function canCast(
+  from: Type,
+  to: Type,
+  isNullConstant: boolean,
+): 'ok' | 'integer_to_pointer' | 'incompatible' {
+  if (isVoid(to)) return 'ok';
+  if (!isScalar(from) || !isScalar(to)) return 'incompatible';
+  if (isPointer(to)) {
+    if (isPointer(from)) return 'ok';
+    if (isInteger(from)) return isNullConstant ? 'ok' : 'integer_to_pointer';
+    return 'incompatible';
+  }
+  if (isPointer(from)) return isInteger(to) ? 'ok' : 'incompatible';
+  return 'ok';
 }
 
 export function zeroValue(type: Type): ScalarValue {
@@ -338,13 +672,14 @@ export function bigintToFloat(value: bigint): number {
 const TWO_POW_63 = 2 ** 63;
 const TWO_POW_64 = 2 ** 64;
 
-/** Converts a runtime scalar value from `from` to `to`, checking UB for float->int overflow. */
+/** Converts a runtime scalar arithmetic value from `from` to `to`, checking UB for float->int overflow. */
 export function convertValue(
   value: ScalarValue,
   _from: Type,
   to: Type,
   range: Range,
 ): ScalarValue | undefined {
+  if (to.kind !== 'scalar') return value;
   if (to.base === 'void') return undefined;
   if (to.base === '_Bool') {
     return (typeof value === 'bigint' ? value !== 0n : value !== 0) ? 1n : 0n;

@@ -33,10 +33,10 @@ function macroMap(entries: Readonly<Record<string, string>>): ReadonlyMap<string
   return new Map(Object.entries(entries).map(([name, body]) => [name, headerMacro(body)]));
 }
 
-/** The standard headers of 0.2 and the macros each defines, as glibc defines them on LP64 Linux. */
+/** The standard headers of 0.3 and the macros each defines, as glibc defines them on LP64 Linux. */
 const HEADERS: ReadonlyMap<string, ReadonlyMap<string, MacroBody>> = new Map([
-  ['stdio.h', macroMap({ EOF: '(-1)' })],
-  ['stdlib.h', macroMap({ EXIT_SUCCESS: '0', EXIT_FAILURE: '1' })],
+  ['stdio.h', macroMap({ EOF: '(-1)', NULL: '((void *)0)' })],
+  ['stdlib.h', macroMap({ EXIT_SUCCESS: '0', EXIT_FAILURE: '1', NULL: '((void *)0)' })],
   [
     'stdbool.h',
     macroMap({
@@ -70,7 +70,8 @@ const HEADERS: ReadonlyMap<string, ReadonlyMap<string, MacroBody>> = new Map([
       ULLONG_MAX: '18446744073709551615ULL',
     }),
   ],
-  ['stddef.h', macroMap({})],
+  ['stddef.h', macroMap({ NULL: '((void *)0)' })],
+  ['string.h', macroMap({ NULL: '((void *)0)' })],
   [
     'stdint.h',
     macroMap({

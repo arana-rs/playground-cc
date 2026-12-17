@@ -1,0 +1,25 @@
+{
+  "output": "",
+  "diagnostic": {
+    "code": "ub.dangling_pointer",
+    "args": { "name": "local" },
+    "range": {
+      "file": "main.c",
+      "start": { "line": 7, "column": 10 },
+      "end": { "line": 7, "column": 12 }
+    },
+    "stack": {
+      "frames": [
+        {
+          "function": "main",
+          "range": {
+            "file": "main.c",
+            "start": { "line": 7, "column": 10 },
+            "end": { "line": 7, "column": 12 }
+          }
+        }
+      ],
+      "total": 1
+    }
+  }
+}

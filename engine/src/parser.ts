@@ -1,4 +1,4 @@
-// The parser of the C that 0.2 accepts. Every function is a generator, so parsing pauses between
+// The parser of the C that 0.3 accepts. Every function is a generator, so parsing pauses between
 // slices like the run does (design/engine.md#before-the-run). One step per syntax node built.
 import type {
   AssignOperator,
@@ -6,6 +6,7 @@ import type {
   Block,
   Declaration,
   Declarator,
+  DeclaratorPart,
   Expression,
   FunctionDefinition,
   Include,
@@ -20,7 +21,7 @@ import type {
 import { DiagnosticError, type Range, type SyntaxCode } from './diagnostic';
 import type { Steps } from './steps';
 import type { Keyword, Token, TokenStream } from './tokens';
-import { type BaseType, HEADER_TYPES, INT_TYPE, type Type } from './types';
+import { type BaseType, HEADER_TYPES, INT_TYPE, scalarType, type Type } from './types';
 
 type Gen<T> = Generator<void, T, void>;
 
@@ -92,6 +93,19 @@ function syntaxError(code: SyntaxCode, range: Range, args: Record<string, string
 
 function unsupported(construct: string, range: Range): DiagnosticError {
   return new DiagnosticError({ code: 'unsupported.construct', args: { construct }, range });
+}
+
+function hasFunctionPointer(parts: readonly DeclaratorPart[], inParamOrTypeName: boolean): boolean {
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i] as DeclaratorPart;
+    if (part.kind === 'function') {
+      if (inParamOrTypeName) return true;
+      for (let j = 0; j < i; j++) {
+        if (parts[j]?.kind === 'pointer') return true;
+      }
+    }
+  }
+  return false;
 }
 
 export class Parser {
@@ -334,13 +348,15 @@ export class Parser {
         size = size === 'long' ? 'long long' : 'long';
       } else if (kw === 'double') {
         if (size === 'long') throw unsupported('long_double', span(first, token.range));
-        if (baseSpec !== undefined)
+        if (baseSpec !== undefined) {
           throw syntaxError('syntax.invalid_type_specifiers', token.range);
+        }
         baseSpec = 'double';
       } else {
         // void, _Bool, char, int, float
-        if (baseSpec !== undefined)
+        if (baseSpec !== undefined) {
           throw syntaxError('syntax.invalid_type_specifiers', token.range);
+        }
         baseSpec = kw as 'void' | '_Bool' | 'char' | 'int' | 'float';
       }
     }
@@ -359,7 +375,12 @@ export class Parser {
       last as Range,
     );
     return {
-      typeName: { kind: 'type_name', type, range: span(first as Range, last as Range) },
+      typeName: {
+        kind: 'type_name',
+        base: type,
+        parts: [],
+        range: span(first as Range, last as Range),
+      },
       ...(storage !== undefined && { storage, storageRange }),
     };
   }
@@ -371,10 +392,12 @@ export class Parser {
     if (declarator.name !== undefined) {
       throw syntaxError('syntax.expected_token', declarator.nameRange, { token: ')' });
     }
-    if (declarator.functions.length > 0) {
-      throw unsupported('function_pointer', span(typeName.range, declarator.range));
+    const whole =
+      declarator.parts.length > 0 ? span(typeName.range, declarator.range) : typeName.range;
+    if (hasFunctionPointer(declarator.parts, true)) {
+      throw unsupported('function_pointer', whole);
     }
-    return typeName;
+    return { kind: 'type_name', base: typeName.base, parts: declarator.parts, range: whole };
   }
 
   /** A keyword construct of a later phase, or not supported at all, keyed by its keyword. */
@@ -410,15 +433,18 @@ export class Parser {
     const declarators: Declarator[] = [];
     for (;;) {
       const declarator = (yield* this.#declarator(false)) as Declarator;
-      const [parameters] = declarator.functions;
-      if (parameters !== undefined && declarators.length === 0 && this.#is('{')) {
-        if (!fileScope || parameters.variadic) {
+      if (hasFunctionPointer(declarator.parts, false)) {
+        throw unsupported('function_pointer', span(start.range, declarator.range));
+      }
+      const firstPart = declarator.parts[0];
+      if (firstPart?.kind === 'function' && declarators.length === 0 && this.#is('{')) {
+        if (!fileScope || firstPart.params.variadic) {
           const whole = span(start.range, (yield* this.#skipGroup()).range);
           throw unsupported(fileScope ? 'variadic_function' : 'extension', whole);
         }
         this.#shadowName(declarator.name);
         this.#typedefScopes.push(new Map());
-        for (const param of parameters.params) {
+        for (const param of firstPart.params.params) {
           if (param.name !== undefined) this.#shadowName(param.name);
         }
         const body = yield* this.#block(false);
@@ -454,63 +480,108 @@ export class Parser {
   }
 
   /**
-   * A declarator: a name, maybe in parentheses, then parameter lists. In a parameter or type name
-   * it may be abstract (no name). Pointers, arrays and function pointers are of later phases.
+   * A declarator or abstract declarator: `* [const]` chains, grouped `(...)`, `[size]` arrays,
+   * and `(params)` function parameter lists. `parts` are returned innermost-first.
    */
   *#declarator(abstract: boolean): Gen<NamedDeclarator> {
     const start = this.#peek();
+    let levels = 1;
     this.#enter(start.range);
-    if (this.#is('*')) {
-      let last = start;
-      while (this.#is('*')) last = yield* this.#take();
-      if (this.#peek().kind === 'identifier') last = yield* this.#take();
-      throw unsupported('pointer', span(start.range, last.range));
-    }
-    let name: string | undefined;
-    let nameRange = start.range;
-    let functions: Parameters[] = [];
+
+    const pointers: (DeclaratorPart & { kind: 'pointer' })[] = [];
     let last: Range | undefined;
-    if (start.kind === 'identifier') {
+    while (this.#is('*')) {
+      const star = yield* this.#take();
+      this.#enter(star.range);
+      levels++;
+      let isConst = false;
+      let ptrLast = star.range;
+      for (;;) {
+        const q = this.#peek();
+        if (q.kind !== 'keyword') break;
+        if (q.keyword === 'const') {
+          yield* this.#take();
+          isConst = true;
+          ptrLast = q.range;
+        } else if (
+          q.keyword === 'volatile' ||
+          q.keyword === 'restrict' ||
+          q.keyword === '_Atomic'
+        ) {
+          throw yield* this.#keywordConstruct();
+        } else {
+          break;
+        }
+      }
+      pointers.push({ kind: 'pointer', const: isConst, range: span(star.range, ptrLast) });
+      last = ptrLast;
+    }
+
+    let name: string | undefined;
+    let nameRange = this.#peek().range;
+    let innerParts: DeclaratorPart[] = [];
+    const directStart = this.#peek();
+
+    if (directStart.kind === 'identifier') {
       yield* this.#take();
-      name = start.name;
-      last = start.range;
-    } else if (this.#is('(') && this.#is('*', 1)) {
-      const group = yield* this.#skipGroup();
-      if (!this.#is('(')) throw unsupported('pointer', span(start.range, group.range));
-      throw unsupported('function_pointer', span(start.range, (yield* this.#skipGroup()).range));
+      name = directStart.name;
+      nameRange = directStart.range;
+      last = directStart.range;
     } else if (
       this.#is('(') &&
-      ((this.#peek(1).kind === 'identifier' &&
-        this.#lookupTypedef((this.#peek(1) as Token & { kind: 'identifier' }).name) ===
-          undefined) ||
-        this.#is('(', 1) ||
-        (abstract && this.#is('*', 1)))
+      (!abstract || (!this.#is(')', 1) && !this.#is('...', 1) && !this.#startsDeclaration(1)))
     ) {
       yield* this.#take();
       const inner = yield* this.#declarator(abstract);
-      ({ name, nameRange, functions } = inner);
+      ({ name, nameRange, parts: innerParts } = inner);
       last = (yield* this.#expect(')')).range;
     } else if (!abstract) {
-      throw syntaxError('syntax.expected_identifier', start.range);
+      throw syntaxError('syntax.expected_identifier', directStart.range);
     }
-    let levels = 1;
-    for (;;) {
+
+    const postfix: DeclaratorPart[] = [];
+    while (this.#is('[') || this.#is('(')) {
       if (this.#is('[')) {
-        const open = this.#peek();
-        throw unsupported('array', span(open.range, (yield* this.#skipGroup()).range));
+        const open = yield* this.#take();
+        this.#enter(open.range);
+        levels++;
+        if (this.#is('*') && this.#is(']', 1)) {
+          yield* this.#take();
+          const close = yield* this.#take();
+          throw unsupported('vla', span(open.range, close.range));
+        }
+        const maybeQual = this.#peek();
+        if (
+          maybeQual.kind === 'keyword' &&
+          (maybeQual.keyword === 'volatile' ||
+            maybeQual.keyword === 'restrict' ||
+            maybeQual.keyword === '_Atomic')
+        ) {
+          throw yield* this.#keywordConstruct();
+        }
+        const size = this.#is(']') ? undefined : yield* this.#assignment();
+        const close = yield* this.#expect(']');
+        postfix.push({
+          kind: 'array',
+          ...(size !== undefined && { size }),
+          range: span(open.range, close.range),
+        });
+        last = close.range;
+      } else {
+        this.#enter(this.#peek().range);
+        levels++;
+        const params = yield* this.#parameters();
+        postfix.push({ kind: 'function', params, range: params.range });
+        last = params.range;
       }
-      if (!this.#is('(')) break;
-      this.#enter(this.#peek().range);
-      levels++;
-      const parameters = yield* this.#parameters();
-      functions.push(parameters);
-      last = parameters.range;
     }
+
     this.#leave(levels);
+    const parts: DeclaratorPart[] = [...innerParts, ...postfix, ...pointers.reverse()];
     return {
       ...(name !== undefined && { name }),
       nameRange,
-      functions,
+      parts,
       range: last === undefined ? start.range : span(start.range, last),
     } as NamedDeclarator;
   }
@@ -549,13 +620,19 @@ export class Parser {
     const start = this.#peek();
     const { typeName } = yield* this.#specifiers(false);
     const declarator = yield* this.#declarator(true);
-    if (declarator.functions.length > 0) {
-      throw unsupported('function_pointer', span(start.range, declarator.range));
+    const typeRange =
+      declarator.parts.length > 0 ? span(typeName.range, declarator.range) : typeName.range;
+    const range = declarator.name === undefined ? typeRange : span(start.range, declarator.range);
+    if (hasFunctionPointer(declarator.parts, true)) {
+      throw unsupported('function_pointer', range);
     }
-    const range =
-      declarator.name === undefined ? typeName.range : span(start.range, declarator.range);
     return yield* this.#node({
-      type: typeName,
+      type: {
+        kind: 'type_name',
+        base: typeName.base,
+        parts: declarator.parts,
+        range: typeRange,
+      },
       ...(declarator.name !== undefined && { name: declarator.name }),
       range,
     });
@@ -933,7 +1010,8 @@ export class Parser {
     const operand = yield* this.#cast();
     this.#leave();
     const range = span(token.range, operand.range);
-    if (operator === '&' || operator === '*') throw unsupported('pointer', range);
+    if (operator === '&') return yield* this.#node({ kind: 'address', operand, range });
+    if (operator === '*') return yield* this.#node({ kind: 'deref', operand, range });
     return yield* this.#node({
       kind: 'unary',
       operator: operator as '+' | '-' | '!' | '~',
@@ -942,7 +1020,7 @@ export class Parser {
     });
   }
 
-  /** Calls and postfix `++` and `--`; subscripts and member access are of later phases. */
+  /** Calls, subscripts, and postfix `++` and `--`; member access is of 0.5. */
   *#postfix(): Gen<Expression> {
     let expression = yield* this.#primary();
     let levels = 0;
@@ -950,7 +1028,18 @@ export class Parser {
       const token = this.#peek();
       if (token.kind !== 'punctuator') break;
       if (token.punctuator === '[') {
-        throw unsupported('array', span(expression.range, (yield* this.#skipGroup()).range));
+        this.#enter(token.range);
+        levels++;
+        yield* this.#take();
+        const index = yield* this.#expression();
+        const close = yield* this.#expect(']');
+        expression = yield* this.#node({
+          kind: 'subscript',
+          left: expression,
+          right: index,
+          range: span(expression.range, close.range),
+        });
+        continue;
       }
       if (token.punctuator === '.' || token.punctuator === '->') {
         let last = yield* this.#take();
@@ -1003,7 +1092,7 @@ export class Parser {
         return yield* this.#node({
           kind: 'constant',
           value: token.value,
-          type: { base: token.type },
+          type: scalarType(token.type),
           range: token.range,
         });
       case 'character':
@@ -1019,7 +1108,7 @@ export class Parser {
         return yield* this.#node({
           kind: 'constant',
           value: token.value,
-          type: { base: token.type },
+          type: scalarType(token.type),
           range: token.range,
         });
       case 'string':
@@ -1066,11 +1155,8 @@ function resolveSpecifierType(
   typedefAlias: string | undefined,
   range: Range,
 ): Type {
-  const withQualifiers = (base: BaseType, alias?: string): Type => ({
-    base,
-    ...(isConst && { const: true }),
-    ...(alias !== undefined && { alias }),
-  });
+  const withQualifiers = (base: BaseType, alias?: string): Type =>
+    scalarType(base, { ...(isConst && { const: true }), ...(alias !== undefined && { alias }) });
 
   if (baseSpec === 'typedef') {
     if (sign !== undefined || size !== undefined) {

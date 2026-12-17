@@ -536,4 +536,96 @@ describe('Undefined behavior', () => {
       args: { name: 'g' },
     });
   });
+
+  it('executes 0.3 arrays, pointers, provenance, indirect sequencing, and memory UBs', () => {
+    // Multi-dimensional arrays, brace elision, decay, sizeof, and string literal init.
+    expect(
+      status(
+        main(
+          'int m[2][3] = {1, 2, 3, 4}; char s[] = "hi"; return m[1][0] + m[1][1] + sizeof(m) + s[2];',
+        ),
+      ),
+    ).toBe(4 + 0 + 24 + 0);
+
+    // Pointers, arithmetic, relational comparisons, self-referential initializer.
+    expect(
+      status(
+        main(
+          'int a[4] = {10, 20, 30, 40}; int *p = a + 1; void *self = &self; p += 2; return (*p == 40) + ((p - a) == 3) + (self == &self) + (a < p);',
+        ),
+      ),
+    ).toBe(4);
+
+    // unsigned char preserves unwritten bytes and pointer provenance across copies.
+    expect(
+      status(
+        main(
+          'int x = 7; int *p = &x, *q; unsigned char *sp = (unsigned char *)&p, *dp = (unsigned char *)&q; for (int i = 0; i < 8; i++) dp[i] = sp[i]; return *q;',
+        ),
+      ),
+    ).toBe(7);
+    expect(status(main('unsigned char a; unsigned char b = a; return 0;'))).toBe(0);
+    expect(ub(main('unsigned char a; unsigned char b = a; return b;'))?.code).toBe(
+      'ub.uninitialized_read',
+    );
+
+    // Corrupted pointer bytes produce ub.invalid_pointer on use.
+    expect(
+      ub(
+        main(
+          'int x = 1; int *p = &x; unsigned char *b = (unsigned char *)&p; b[0] = 0; return *p;',
+        ),
+      )?.code,
+    ).toBe('ub.invalid_pointer');
+
+    // Out-of-bounds, null dereference, const write, string literal write, loop dangling pointer.
+    expect(ub(main('int a[2] = {1, 2}; return a[2];'))).toMatchObject({
+      code: 'ub.out_of_bounds',
+      args: { size: 8, offset: 8, name: 'a' },
+    });
+    expect(ub(main('int *p = 0; return *p;'))?.code).toBe('ub.null_dereference');
+    expect(ub(main('const int c = 1; int *p = (int *)&c; *p = 2; return c;'))).toMatchObject({
+      code: 'ub.const_write',
+      args: { name: 'c' },
+    });
+    expect(ub(main('char *s = (char *)"abc"; s[0] = 65; return 0;'))?.code).toBe(
+      'ub.string_literal_write',
+    );
+    expect(
+      ub(
+        main(
+          'int *saved; for (int i = 0; i < 1; i++) { int local = 5; saved = &local; } return *saved;',
+        ),
+      ),
+    ).toMatchObject({
+      code: 'ub.dangling_pointer',
+      args: { name: 'local' },
+    });
+    // Comparing dangling pointer with == / != is not a use; comparing with < is.
+    expect(status(main('int *p; { int x = 1; p = &x; } return p != 0;'))).toBe(1);
+    expect(ub(main('int *p; int y = 2; { int x = 1; p = &x; } return p < &y;'))?.code).toBe(
+      'ub.dangling_pointer',
+    );
+
+    // Indirect ub.unsequenced (subscript & deref).
+    expect(ub(main('int a[2] = {1, 2}; a[0] = a[0]++; return 0;'))).toMatchObject({
+      code: 'ub.unsequenced',
+      args: { name: 'a' },
+    });
+    expect(ub(main('int x = 1; int *p = &x; *p = x++; return 0;'))).toMatchObject({
+      code: 'ub.unsequenced',
+      args: { name: 'x' },
+    });
+    expect(ub(main('int a[3] = {0}; int i = 0; a[i] = i++; return 0;'))).toMatchObject({
+      code: 'ub.unsequenced',
+      args: { name: 'i' },
+    });
+
+    // int main(int argc, char *argv[]) has argc == 1, mutable argv[0] == "main", argv[1] == NULL.
+    expect(
+      status(
+        'int main(int argc, char *argv[]) { argv[0][0] = 77; return argc == 1 && argv[0][0] == 77 && argv[0][1] == 97 && argv[1] == 0; }',
+      ),
+    ).toBe(1);
+  });
 });

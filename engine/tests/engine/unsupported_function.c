@@ -1,6 +1,6 @@
 #include <stdio.h>
 
 int main(void) {
-  int n = strlen("hello");
+  int n = atoi("123");
   return n;
 }

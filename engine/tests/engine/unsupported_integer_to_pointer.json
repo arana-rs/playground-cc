@@ -1,0 +1,12 @@
+{
+  "output": "",
+  "diagnostic": {
+    "code": "unsupported.construct",
+    "args": { "construct": "integer_to_pointer" },
+    "range": {
+      "file": "main.c",
+      "start": { "line": 2, "column": 12 },
+      "end": { "line": 2, "column": 20 }
+    }
+  }
+}

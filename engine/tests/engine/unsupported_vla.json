@@ -2,11 +2,11 @@
   "output": "",
   "diagnostic": {
     "code": "unsupported.construct",
-    "args": { "construct": "array" },
+    "args": { "construct": "vla" },
     "range": {
       "file": "main.c",
-      "start": { "line": 2, "column": 13 },
-      "end": { "line": 2, "column": 16 }
+      "start": { "line": 3, "column": 8 },
+      "end": { "line": 3, "column": 11 }
     }
   }
 }

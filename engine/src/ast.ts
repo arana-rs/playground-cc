@@ -1,4 +1,4 @@
-// The syntax tree of the C that 0.2 accepts (design/language.md#supported-by-phase).
+// The syntax tree of the C that 0.3 accepts (design/language.md#supported-by-phase).
 import type { Range } from './diagnostic';
 import type { ScalarValue, Type } from './types';
 
@@ -41,6 +41,9 @@ export type Expression =
   /** The bytes of a string literal, without the terminating NUL. */
   | { kind: 'string'; bytes: Uint8Array; range: Range }
   | { kind: 'name'; name: string; range: Range }
+  | { kind: 'address'; operand: Expression; range: Range }
+  | { kind: 'deref'; operand: Expression; range: Range }
+  | { kind: 'subscript'; left: Expression; right: Expression; range: Range }
   | { kind: 'unary'; operator: '+' | '-' | '!' | '~'; operand: Expression; range: Range }
   | { kind: 'increment'; operator: '++' | '--'; prefix: boolean; operand: Expression; range: Range }
   | { kind: 'binary'; operator: BinaryOperator; left: Expression; right: Expression; range: Range }
@@ -65,9 +68,16 @@ export type Expression =
 
 export type Initializer = Expression | { kind: 'list'; items: Initializer[]; range: Range };
 
+/** Declarator modifiers ordered innermost-first (closest to the variable/inner type first). */
+export type DeclaratorPart =
+  | { kind: 'pointer'; const: boolean; range: Range }
+  | { kind: 'array'; size?: Expression; range: Range }
+  | { kind: 'function'; params: Parameters; range: Range };
+
 export interface TypeName {
   kind: 'type_name';
-  type: Type;
+  base: Type;
+  parts: DeclaratorPart[];
   range: Range;
 }
 
@@ -88,8 +98,7 @@ export interface Parameter {
 export interface Declarator {
   name: string;
   nameRange: Range;
-  /** Its function parameter lists, innermost first: more than one is a function returning one. */
-  functions: Parameters[];
+  parts: DeclaratorPart[];
   init?: Initializer;
   range: Range;
 }

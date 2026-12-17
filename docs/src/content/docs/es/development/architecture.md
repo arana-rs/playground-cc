@@ -1,6 +1,6 @@
 ---
 title: Arquitectura
-description: Cómo está construido playground-cc 0.2.
+description: Cómo está construido playground-cc 0.3.
 sidebar:
   order: 2
 ---
@@ -11,8 +11,9 @@ el navegador, dentro de un motor escrito en TypeScript, en un Web Worker.
 ## El motor (`engine/`)
 
 - **Una cadena de etapas**: analizador léxico, preprocesador, analizador
-  sintáctico, comprobador y, por último, un intérprete de bytecode. Nunca genera
-  JavaScript.
+  sintáctico, comprobador y, por último, un intérprete de bytecode respaldado
+  por un modelo de memoria por bloques con inicialización y procedencia de
+  punteros byte a byte. Nunca genera JavaScript.
 - **Pasos**: cada trabajo, antes de la ejecución y durante ella, cuesta pasos,
   descontados del presupuesto de pasos. El motor avanza en tandas de pasos y
   puede pausarse entre dos cualesquiera, así que una ejecución se puede detener
@@ -20,8 +21,9 @@ el navegador, dentro de un motor escrito en TypeScript, en un Web Worker.
 - **Los diagnósticos son datos**: un código, sus argumentos, un rango (archivo,
   línea y columna, en unidades UTF-16) y, durante la ejecución, la pila de
   llamadas. El motor no escribe texto de mensajes; el sitio traduce cada código.
-- **Biblioteca**: `printf`, `putchar` y `puts` escriben bytes, un paso cada uno,
-  con los mismos resultados que glibc.
+- **Biblioteca**: `printf`, `putchar`, `puts` y las funciones de `<string.h>`
+  avanzan byte a byte entre pasos, con los mismos resultados y comprobaciones
+  que glibc.
 - El motor no tiene tipos del DOM ni de Workers, y no importa nada del sitio.
 
 ## El Worker

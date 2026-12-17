@@ -162,22 +162,30 @@ Each check of a constraint violation before the run ([standard and target](#stan
 | `name.missing_main` | A program without a definition of `main`; no range |
 | `type.void_object` | A variable of type `void`; carries `name` |
 | `type.void_value` | The value of a `void` expression used: in an operator, a condition, an initializer, an argument or a `return` |
-| `type.not_assignable` | An assignment, `++` or `--` on something other than a variable |
-| `type.const_assign` | Assigning, incrementing or decrementing a `const`-qualified variable; carries `name` |
+| `type.not_assignable` | An assignment, `++` or `--` on something other than a modifiable lvalue (a non-lvalue or an array) |
+| `type.const_assign` | Assigning, incrementing or decrementing a `const`-qualified lvalue; carries `name` for a variable |
 | `type.expected_integer` | A non-integer operand where C11 requires an integer (`%`, `~`, `&`, `|`, `^`, `<<`, `>>`, their compound assignments, `switch`, `case`, `_Static_assert`); carries `type` |
-| `type.invalid_sizeof` | `sizeof` of `void` or a function, or `_Alignof` of `void`; carries `operator` (`sizeof` or `_Alignof`) |
+| `type.invalid_sizeof` | `sizeof` of `void`, a function or an incomplete array, or `_Alignof` of `void` or an incomplete array; carries `operator` (`sizeof` or `_Alignof`) |
 | `type.static_assert` | A `_Static_assert` whose condition evaluates to 0; carries `message` |
+| `type.not_pointer` | Dereferencing `*` or subscripting `[]` a non-pointer and non-array; carries `type` |
+| `type.not_addressable` | Taking the address `&` of something other than an lvalue |
+| `type.incomplete_type` | Using an incomplete type where a complete object type is required (`*void_ptr`, `void_ptr + 1`, a local `int a[];`); carries `type` |
+| `type.invalid_array_size` | A negative array size (`int a[-1];`) |
+| `type.invalid_array_element` | An array whose element type is `void`, a function or an incomplete type; carries `type` |
+| `type.function_returning_array` | A function declared to return an array (`int f(void)[3]`); carries `name` |
+| `type.incompatible_types` | Incompatible types in an assignment, initializer, `return`, pointer subtraction or comparison, `?:` or cast; carries `from` and `to` |
+| `type.invalid_operands` | Invalid operand types for an operator (`p + q`, `p * 2`, `-p`); carries `operator` |
 | `type.not_callable` | A call of something other than a function |
 | `type.too_few_arguments` | A call with fewer arguments than its function's parameters; carries `function` |
 | `type.too_many_arguments` | A call with more arguments than its function's parameters, `()` being none; carries `function`; the range is the first extra argument |
-| `type.argument_type` | An argument of the wrong type for a library function's parameter (`puts(42)`, `putchar("a")`); carries `function` and `position`, from 1 |
+| `type.argument_type` | An argument of the wrong type for a function's parameter (`puts(42)`, passing an incompatible pointer); carries `function` and `position`, from 1 |
 | `type.return_value_in_void` | A `return` with a value, even a `void` one, in a `void` function; carries `function` |
 | `type.missing_return_value` | A `return` without a value in a non-`void` function; carries `function` |
 | `type.conflicting_types` | A function or global variable declared again with another type, a header's declaration included; carries `name` |
 | `type.invalid_void_parameter` | `void` as a parameter other than the whole list (`(void x)`, `(int a, void)`) |
 | `type.function_returning_function` | A declarator with two parameter lists (`f(void)(void)`); carries `name` |
-| `type.invalid_initializer` | An initializer for a function, or braces around a scalar's initializer holding other than one expression |
-| `type.invalid_main` | `main` declared otherwise than `int main(void)` or `int main()` |
+| `type.invalid_initializer` | An initializer for a function, a scalar's braced initializer holding other than one expression, an initializer with too many elements, or a string literal longer than its target array |
+| `type.invalid_main` | `main` declared otherwise than `int main(void)`, `int main()` or `int main(int argc, char *argv[])` |
 | `type.not_constant` | A `case` value, `_Static_assert` condition or static-storage initializer that is not a constant expression: a variable, a call, an assignment, `++`, `--`, the comma operator, or an integer division by zero, outside an operand left unevaluated (`0 && x`) |
 | `type.constant_overflow` | A constant expression whose computation overflows its signed type, has an invalid shift, or converts a floating-point value out of range of an integer type |
 | `type.duplicate_case` | Two `case` labels with the same value in one `switch`; carries `value` |

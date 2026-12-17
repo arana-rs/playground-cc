@@ -1,0 +1,25 @@
+{
+  "output": "",
+  "diagnostic": {
+    "code": "ub.out_of_bounds",
+    "args": { "size": 8, "offset": 8, "name": "a" },
+    "range": {
+      "file": "main.c",
+      "start": { "line": 3, "column": 10 },
+      "end": { "line": 3, "column": 14 }
+    },
+    "stack": {
+      "frames": [
+        {
+          "function": "main",
+          "range": {
+            "file": "main.c",
+            "start": { "line": 3, "column": 10 },
+            "end": { "line": 3, "column": 14 }
+          }
+        }
+      ],
+      "total": 1
+    }
+  }
+}

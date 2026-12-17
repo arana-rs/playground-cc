@@ -1,6 +1,6 @@
 ---
 title: Architecture
-description: How playground-cc 0.2 is built.
+description: How playground-cc 0.3 is built.
 sidebar:
   order: 2
 ---
@@ -11,15 +11,16 @@ browser, inside an engine written in TypeScript, in a Web Worker.
 ## The engine (`engine/`)
 
 - **A pipeline**: lexer, preprocessor, parser, checker, then a bytecode
-  interpreter. It never generates JavaScript.
+  interpreter backed by a block-based memory model with per-byte initialization
+  and pointer provenance. It never generates JavaScript.
 - **Steps**: every piece of work, before the run and during it, costs steps,
   against the step budget. The engine runs in slices of steps and can pause
   between any two, so a run can be stopped at any time.
 - **Diagnostics are data**: a code, its arguments, a range (file, line and
   column, in UTF-16 units) and, during the run, the call stack. The engine
   writes no message text; the site translates each code.
-- **Library**: `printf`, `putchar` and `puts` write bytes, one step each, with
-  the same results as glibc.
+- **Library**: `printf`, `putchar`, `puts` and the `<string.h>` functions run
+  byte by byte across steps, with the same results and checks as glibc.
 - The engine has no DOM or Worker types, and imports nothing from the site.
 
 ## The Worker

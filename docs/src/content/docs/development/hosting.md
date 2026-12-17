@@ -1,6 +1,6 @@
 ---
 title: Hosting
-description: Serving playground-cc 0.2 with the Compose file.
+description: Serving playground-cc 0.3 with the Compose file.
 sidebar:
   order: 3
 ---

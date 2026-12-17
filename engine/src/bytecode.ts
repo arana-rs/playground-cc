@@ -2,19 +2,23 @@
 // whole state is a few indexes and arrays, never the JavaScript call stack
 // (design/engine.md#execution-model).
 import type { BinaryOperator, Block, Declaration, Expression, Statement } from './ast';
-import type { FunctionSymbol, Program, VariableSymbol } from './checker';
+import type { FunctionSymbol, InitPlan, Program, VariableSymbol } from './checker';
 import type { Range } from './diagnostic';
-import { conflicts, isUnsequenced } from './sequencing';
+import { conflicts, isUnsequenced, needsRuntimeSequencing } from './sequencing';
 import {
   alignOf,
   defaultPromote,
   INT_TYPE,
   integerPromote,
+  isInteger,
+  isPointer,
   isVoid,
+  type PointerType,
   type ScalarValue,
+  SIZE_T_TYPE,
   sizeOf,
+  sizeOfBig,
   type Type,
-  UNSIGNED_LONG_TYPE,
   unqualify,
   usualArithmetic,
 } from './types';
@@ -28,7 +32,12 @@ export type ArithmeticOperator = Exclude<BinaryOperator, ',' | '&&' | '||'>;
  */
 export type Instruction =
   | { op: 'constant'; value: ScalarValue; type: Type; range?: Range }
-  | { op: 'string'; bytes: Uint8Array; range: Range }
+  | { op: 'null_ptr'; range?: Range }
+  | { op: 'addr_local'; slot: number; range?: Range }
+  | { op: 'addr_static'; slot: number; range?: Range }
+  | { op: 'addr_string'; slot: number; range?: Range }
+  | { op: 'check_addr'; size: number; range: Range }
+  | { op: 'step'; range: Range }
   /** Reads a variable. */
   | {
       op: 'load';
@@ -37,7 +46,10 @@ export type Instruction =
       type: Type;
       range: Range;
       checks?: Check[];
+      memChecks?: Check[];
     }
+  /** Reads through a pointer on the stack. */
+  | { op: 'load_mem'; type: Type; range: Range; memChecks?: Check[] }
   /** `=`: stores the value and keeps it as the expression's. */
   | {
       op: 'store';
@@ -46,7 +58,10 @@ export type Instruction =
       type: Type;
       range: Range;
       checks?: Check[];
+      memChecks?: Check[];
     }
+  /** `=`: pops value then pointer, stores value through pointer and keeps value. */
+  | { op: 'store_mem'; type: Type; range: Range; memChecks?: Check[] }
   | {
       op: 'compound';
       operator: ArithmeticOperator;
@@ -57,6 +72,16 @@ export type Instruction =
       rightType: Type;
       range: Range;
       checks?: Check[];
+      memChecks?: Check[];
+    }
+  | {
+      op: 'compound_mem';
+      operator: ArithmeticOperator;
+      type: Type;
+      opType: Type;
+      rightType: Type;
+      range: Range;
+      memChecks?: Check[];
     }
   | {
       op: 'increment';
@@ -67,10 +92,27 @@ export type Instruction =
       type: Type;
       range: Range;
       checks?: Check[];
+      memChecks?: Check[];
+    }
+  | {
+      op: 'increment_mem';
+      delta: 1 | -1;
+      prefix: boolean;
+      type: Type;
+      range: Range;
+      memChecks?: Check[];
     }
   | { op: 'unary'; operator: '+' | '-' | '!' | '~'; type: Type; range: Range }
   | { op: 'binary'; operator: ArithmeticOperator; type: Type; range: Range }
-  /** Scalar conversion; `range` is set only for explicit casts (charging one step). */
+  | { op: 'ptr_add'; elemSize: bigint; subtract: boolean; range: Range }
+  | { op: 'ptr_add_rev'; elemSize: bigint; range: Range }
+  | { op: 'ptr_diff'; elemSize: bigint; range: Range }
+  | {
+      op: 'ptr_cmp';
+      operator: '==' | '!=' | '<' | '<=' | '>' | '>=';
+      range: Range;
+    }
+  /** Scalar or pointer conversion; `range` is set only for explicit casts (charging one step). */
   | { op: 'convert'; from: Type; to: Type; at: Range; range?: Range }
   /** `&&` or `||` after its left operand: when that decides, the result and a jump past the right. */
   | {
@@ -79,6 +121,7 @@ export type Instruction =
       target: number;
       range: Range;
       clears?: number[];
+      memClears?: number[];
     }
   /** The right operand of `&&` or `||` as 0 or 1. */
   | { op: 'truth' }
@@ -90,16 +133,24 @@ export type Instruction =
   /** Drops an expression statement's value. */
   | { op: 'pop' }
   /** The comma operator: drops its left operand's value. */
-  | { op: 'comma'; range: Range }
-  /** Creates a local's block: uninitialized, or with the value of its initializer. */
-  | { op: 'declare'; slot: number; type: Type; initialized: boolean; range: Range }
+  | { op: 'comma'; range: Range; memClears?: number[] }
+  /** Creates a local's block: uninitialized, or initialized from stack/bytes. */
+  | {
+      op: 'declare';
+      slot: number;
+      type: Type;
+      initKind: 'none' | 'scalar' | 'string' | 'aggregate';
+      initBytes?: Uint8Array;
+      initEntries?: { byteOffset: number; type: Type }[];
+      range: Range;
+    }
   /** The end of the scope of the locals in slots `from` to `to`: their blocks die. */
   | { op: 'leave'; from: number; to: number }
   /** A call, with its arguments' types and ranges; `used` says whether its value is used. */
   | {
       op: 'call';
       fn: FunctionSymbol;
-      argTypes: (Type | 'string')[];
+      argTypes: Type[];
       args: Range[];
       used: boolean;
       range: Range;
@@ -110,7 +161,7 @@ export type Instruction =
   /** The end of the startup code: the run ends with the status `main` returned. */
   | { op: 'exit' }
   /** The start of a full expression whose accesses are checked for sequencing. */
-  | { op: 'sequence' };
+  | { op: 'sequence'; trackMem?: boolean };
 
 /**
  * One check of an access against the others under an operator whose operands are unsequenced
@@ -147,9 +198,23 @@ function varId(symbol: VariableSymbol): number {
 }
 
 /** The code that calls `main` and ends the run with its status (design/language.md). */
-export function startup(main: FunctionSymbol): Instruction[] {
+export function startup(main: FunctionSymbol, hasArgs: boolean): Instruction[] {
   const range = main.definition?.declarator.nameRange as Range;
-  return [{ op: 'call', fn: main, argTypes: [], args: [], used: true, range }, { op: 'exit' }];
+  const code: Instruction[] = [];
+  if (hasArgs) {
+    code.push({ op: 'constant', value: 1n, type: INT_TYPE });
+    code.push({ op: 'addr_static', slot: -1 });
+  }
+  code.push({
+    op: 'call',
+    fn: main,
+    argTypes: main.type.params,
+    args: [],
+    used: true,
+    range,
+  });
+  code.push({ op: 'exit' });
+  return code;
 }
 
 export function compile(program: Program, fn: FunctionSymbol): Instruction[] {
@@ -163,16 +228,24 @@ class Compiler {
   /** Automatic local slots declared so far, in the order the checker gave them. */
   #slots: number;
   #conflicts = new Map<Expression, Set<number>>();
+  #trackMem = false;
   readonly #path: Step[] = [];
   readonly #marks = new Map<Expression, Map<number, number>>();
   readonly #clears = new Map<Expression, Set<number>>();
   #markCount = 0;
+  readonly #memMarks = new Map<string, number>();
+  readonly #memClears = new Map<Expression, Set<number>>();
+  #memMarkCount = 0;
 
   constructor(program: Program, fn: FunctionSymbol) {
     this.#program = program;
     const definition = fn.definition;
     if (definition === undefined) throw new Error(`${fn.name} has no definition`);
-    this.#slots = definition.declarator.functions[0]?.params.length ?? 0;
+    const paramCount =
+      definition.declarator.parts[0]?.kind === 'function'
+        ? definition.declarator.parts[0].params.params.length
+        : 0;
+    this.#slots = paramCount;
     this.#items(definition.body, fn.type.returns);
     const end = definition.body.range.end;
     const range: Range = { ...definition.body.range, start: { ...end, column: end.column - 1 } };
@@ -201,9 +274,16 @@ class Compiler {
     return type;
   }
 
+  #rawTypeOf(expression: Expression): Type {
+    return this.#program.rawTypes.get(expression) ?? this.#typeOf(expression);
+  }
+
   #convert(from: Type, to: Type, at: Range, explicitRange?: Range): void {
     const target = unqualify(to);
-    if (explicitRange === undefined && from.base === target.base) return;
+    if (explicitRange === undefined) {
+      if (from.kind === 'scalar' && target.kind === 'scalar' && from.base === target.base) return;
+      if (from.kind === 'pointer' && target.kind === 'pointer') return;
+    }
     this.#emit({
       op: 'convert',
       from,
@@ -226,23 +306,53 @@ class Compiler {
 
   #declaration(declaration: Declaration): void {
     for (const declarator of declaration.declarators) {
-      if (declarator.functions.length > 0) continue;
+      if (declarator.parts[0]?.kind === 'function') continue;
       const symbol = this.#variable(declarator);
       if (symbol.storage === 'static') continue; // Static locals are initialized once before main.
       if (symbol.slot !== this.#slots) throw new Error('slots out of order');
       this.#slots++;
-      const init = declarator.init?.kind === 'list' ? declarator.init.items[0] : declarator.init;
-      if (init !== undefined && init.kind !== 'list') {
-        this.#full(init, true);
-        this.#convert(this.#typeOf(init), symbol.type, init.range);
+      const plan: InitPlan | undefined = this.#program.initializers.get(declarator);
+      if (plan === undefined) {
+        this.#emit({
+          op: 'declare',
+          slot: symbol.slot,
+          type: symbol.type,
+          initKind: 'none',
+          range: declarator.range,
+        });
+      } else if (plan.kind === 'scalar') {
+        this.#full(plan.expr, true);
+        this.#convert(this.#typeOf(plan.expr), symbol.type, plan.expr.range);
+        this.#emit({
+          op: 'declare',
+          slot: symbol.slot,
+          type: symbol.type,
+          initKind: 'scalar',
+          range: declarator.range,
+        });
+      } else if (plan.kind === 'string') {
+        this.#emit({
+          op: 'declare',
+          slot: symbol.slot,
+          type: symbol.type,
+          initKind: 'string',
+          initBytes: plan.bytes,
+          range: declarator.range,
+        });
+      } else {
+        for (const entry of plan.entries) {
+          this.#full(entry.expr, true);
+          this.#convert(this.#typeOf(entry.expr), entry.type, entry.expr.range);
+        }
+        this.#emit({
+          op: 'declare',
+          slot: symbol.slot,
+          type: symbol.type,
+          initKind: 'aggregate',
+          initEntries: plan.entries.map((e) => ({ byteOffset: e.byteOffset, type: e.type })),
+          range: declarator.range,
+        });
       }
-      this.#emit({
-        op: 'declare',
-        slot: symbol.slot,
-        type: symbol.type,
-        initialized: init !== undefined,
-        range: declarator.range,
-      });
     }
   }
 
@@ -414,19 +524,36 @@ class Compiler {
 
   /** A full expression: the end of one is a sequence point. */
   #full(expression: Expression, used: boolean): void {
-    this.#conflicts = conflicts(expression, (name) => varId(this.#variable(name)));
-    if (this.#conflicts.size > 0) this.#emit({ op: 'sequence' });
+    this.#conflicts = conflicts(expression, (name) => {
+      const sym = this.#program.symbols.get(name);
+      if (sym?.kind !== 'variable' || sym.type.kind === 'array') return undefined;
+      return varId(sym);
+    });
+    this.#trackMem = needsRuntimeSequencing(expression);
+    if (this.#conflicts.size > 0 || this.#trackMem) {
+      this.#emit({ op: 'sequence', ...(this.#trackMem && { trackMem: true }) });
+    }
     this.#expression(expression, used);
     this.#conflicts = new Map();
+    this.#trackMem = false;
     this.#marks.clear();
     this.#clears.clear();
     this.#markCount = 0;
+    this.#memMarks.clear();
+    this.#memClears.clear();
+    this.#memMarkCount = 0;
   }
 
   /** The operand `child` of `node`. */
   #operand(node: Expression, child: number, operand: Expression, used: boolean): void {
     this.#path.push({ node, child });
     this.#expression(operand, used);
+    this.#path.pop();
+  }
+
+  #operandAddress(node: Expression, child: number, lvalue: Expression): void {
+    this.#path.push({ node, child });
+    this.#address(lvalue);
     this.#path.pop();
   }
 
@@ -442,6 +569,27 @@ class Compiler {
     return mark;
   }
 
+  #memMark(node: Expression, kind: 'op' | 'assign'): number {
+    const key = `${this.#pathIndex(node)}:${kind}`;
+    let mark = this.#memMarks.get(key);
+    if (mark === undefined) {
+      mark = this.#memMarkCount++;
+      this.#memMarks.set(key, mark);
+    }
+    return mark;
+  }
+
+  readonly #nodeIds = new Map<Expression, number>();
+  #nextNodeId = 1;
+  #pathIndex(node: Expression): number {
+    let id = this.#nodeIds.get(node);
+    if (id === undefined) {
+      id = this.#nextNodeId++;
+      this.#nodeIds.set(node, id);
+    }
+    return id;
+  }
+
   #checks(id: number, reads: boolean, writes: boolean, own?: Expression): Check[] | undefined {
     if (this.#conflicts.size === 0) return undefined;
     const checks: Check[] = [];
@@ -453,7 +601,7 @@ class Compiler {
     for (let i = this.#path.length - 1; i >= 0; i--) {
       const { node, child } = this.#path[i] as Step;
       if (this.#conflicts.get(node)?.has(id)) {
-        if (isUnsequenced(node)) {
+        if (isUnsequenced(node) || (node.kind === 'assign' && node.target.kind !== 'name')) {
           checks.push({ mark: this.#mark(node, id), child, reads, writes });
         } else if (node.kind === 'assign' && writes && (node.operator !== '=' || !sequenced)) {
           const mark = this.#mark(node, id);
@@ -475,6 +623,98 @@ class Compiler {
     return checks.length > 0 ? checks : undefined;
   }
 
+  #memChecks(reads: boolean, writes: boolean, ownAssign?: Expression): Check[] | undefined {
+    if (!this.#trackMem) return undefined;
+    const checks: Check[] = [];
+    if (ownAssign !== undefined && ownAssign.kind === 'assign') {
+      checks.push({
+        mark: this.#memMark(ownAssign, 'assign'),
+        child: 1,
+        reads: ownAssign.operator !== '=',
+        writes: true,
+      });
+    }
+    let sequenced = false;
+    const logicals: Expression[] = [];
+    for (let i = this.#path.length - 1; i >= 0; i--) {
+      const { node, child } = this.#path[i] as Step;
+      if (isUnsequenced(node)) {
+        checks.push({ mark: this.#memMark(node, 'op'), child, reads, writes });
+      } else if (node.kind === 'assign') {
+        if (child === 0 || child === 1) {
+          checks.push({ mark: this.#memMark(node, 'op'), child, reads, writes });
+        }
+        if (child === 1 && writes && (node.operator !== '=' || !sequenced)) {
+          const mark = this.#memMark(node, 'assign');
+          checks.push({ mark, child: 0, reads: false, writes: true });
+          if (node.operator === '=') {
+            for (const logical of logicals) {
+              const clears = this.#memClears.get(logical) ?? new Set();
+              clears.add(mark);
+              this.#memClears.set(logical, clears);
+            }
+          }
+        }
+      }
+      if (child !== 0 || isUnsequenced(node)) {
+        if (node.kind === 'call') sequenced = true;
+      } else if (node.kind === 'binary' && node.operator !== ',') logicals.push(node);
+      else if (node.kind === 'binary' || node.kind === 'conditional') sequenced = true;
+    }
+    return checks.length > 0 ? checks : undefined;
+  }
+
+  /** Emits instructions pushing the address of `lvalue` onto the stack without reading its value. */
+  #address(lvalue: Expression, stepRange?: Range): void {
+    switch (lvalue.kind) {
+      case 'name': {
+        const symbol = this.#variable(lvalue);
+        this.#emit({
+          op: symbol.storage === 'local' ? 'addr_local' : 'addr_static',
+          slot: symbol.slot,
+          ...(stepRange !== undefined && { range: stepRange }),
+        });
+        return;
+      }
+      case 'string': {
+        const slot = this.#program.strings.get(lvalue);
+        if (slot === undefined) throw new Error('missing string slot');
+        this.#emit({
+          op: 'addr_string',
+          slot,
+          ...(stepRange !== undefined && { range: stepRange }),
+        });
+        return;
+      }
+      case 'deref':
+        this.#operand(lvalue, 0, lvalue.operand, true);
+        if (stepRange !== undefined) this.#emit({ op: 'step', range: stepRange });
+        return;
+      case 'subscript': {
+        const leftPtr = isPointer(this.#typeOf(lvalue.left));
+        const ptrType = (
+          leftPtr ? this.#typeOf(lvalue.left) : this.#typeOf(lvalue.right)
+        ) as PointerType;
+        const elemSize = sizeOfBig(ptrType.target);
+        this.#operand(lvalue, 0, lvalue.left, true);
+        this.#operand(lvalue, 1, lvalue.right, true);
+        if (leftPtr) {
+          this.#emit({
+            op: 'ptr_add',
+            elemSize,
+            subtract: false,
+            range: stepRange ?? lvalue.range,
+          });
+        } else {
+          this.#emit({ op: 'ptr_add_rev', elemSize, range: stepRange ?? lvalue.range });
+        }
+        return;
+      }
+      default:
+        throw new Error(`not an lvalue: ${lvalue.kind}`);
+    }
+  }
+
   #expression(expression: Expression, used: boolean): void {
     switch (expression.kind) {
       case 'constant':
@@ -485,12 +725,24 @@ class Compiler {
           range: expression.range,
         });
         return;
-      case 'string':
-        this.#emit({ op: 'string', bytes: expression.bytes, range: expression.range });
+      case 'string': {
+        const slot = this.#program.strings.get(expression);
+        if (slot === undefined) throw new Error('missing string slot');
+        this.#emit({ op: 'addr_string', slot, range: expression.range });
         return;
+      }
       case 'name': {
         const symbol = this.#variable(expression);
+        if (symbol.type.kind === 'array') {
+          this.#emit({
+            op: symbol.storage === 'local' ? 'addr_local' : 'addr_static',
+            slot: symbol.slot,
+            range: expression.range,
+          });
+          return;
+        }
         const checks = this.#checks(varId(symbol), true, false);
+        const memChecks = this.#memChecks(true, false);
         this.#emit({
           op: 'load',
           storage: symbol.storage,
@@ -498,6 +750,27 @@ class Compiler {
           type: unqualify(symbol.type),
           range: expression.range,
           ...(checks && { checks }),
+          ...(memChecks && { memChecks }),
+        });
+        return;
+      }
+      case 'address':
+        this.#address(expression.operand, expression.range);
+        return;
+      case 'deref':
+      case 'subscript': {
+        const raw = unqualify(this.#rawTypeOf(expression));
+        this.#address(expression);
+        if (raw.kind === 'array') {
+          this.#emit({ op: 'check_addr', size: sizeOf(raw), range: expression.range });
+          return;
+        }
+        const memChecks = this.#memChecks(true, false);
+        this.#emit({
+          op: 'load_mem',
+          type: raw,
+          range: expression.range,
+          ...(memChecks && { memChecks }),
         });
         return;
       }
@@ -517,67 +790,94 @@ class Compiler {
         return;
       }
       case 'increment': {
-        const symbol = this.#variable(expression.operand);
-        const checks = this.#checks(varId(symbol), true, true);
+        const delta = expression.operator === '++' ? 1 : -1;
+        if (expression.operand.kind === 'name') {
+          const symbol = this.#variable(expression.operand);
+          const checks = this.#checks(varId(symbol), true, true);
+          const memChecks = this.#memChecks(true, true);
+          this.#emit({
+            op: 'increment',
+            delta,
+            prefix: expression.prefix,
+            storage: symbol.storage,
+            slot: symbol.slot,
+            type: unqualify(symbol.type),
+            range: expression.range,
+            ...(checks && { checks }),
+            ...(memChecks && { memChecks }),
+          });
+          return;
+        }
+        const targetType = unqualify(this.#rawTypeOf(expression.operand));
+        this.#operandAddress(expression, 0, expression.operand);
+        const memChecks = this.#memChecks(true, true);
         this.#emit({
-          op: 'increment',
-          delta: expression.operator === '++' ? 1 : -1,
+          op: 'increment_mem',
+          delta,
           prefix: expression.prefix,
-          storage: symbol.storage,
-          slot: symbol.slot,
-          type: unqualify(symbol.type),
+          type: targetType,
           range: expression.range,
-          ...(checks && { checks }),
+          ...(memChecks && { memChecks }),
         });
         return;
       }
-      case 'cast':
-        this.#operand(expression, 0, expression.operand, !isVoid(expression.type.type));
+      case 'cast': {
+        this.#operand(expression, 0, expression.operand, !isVoid(this.#typeOf(expression)));
         this.#convert(
           this.#typeOf(expression.operand),
-          expression.type.type,
+          this.#typeOf(expression),
           expression.range,
           expression.range,
         );
         return;
+      }
       case 'sizeof': {
         const operandType =
           expression.operand.kind === 'type_name'
-            ? expression.operand.type
-            : this.#typeOf(expression.operand);
+            ? (this.#program.resolvedTypes.get(expression.operand) as Type)
+            : this.#rawTypeOf(expression.operand);
         this.#emit({
           op: 'constant',
-          value: BigInt(sizeOf(operandType)),
-          type: UNSIGNED_LONG_TYPE,
+          value: sizeOfBig(operandType),
+          type: SIZE_T_TYPE,
           range: expression.range,
         });
         return;
       }
-      case 'alignof':
+      case 'alignof': {
+        const target = this.#program.resolvedTypes.get(expression.type) as Type;
         this.#emit({
           op: 'constant',
-          value: BigInt(alignOf(expression.type.type)),
-          type: UNSIGNED_LONG_TYPE,
+          value: BigInt(alignOf(target)),
+          type: SIZE_T_TYPE,
           range: expression.range,
         });
         return;
+      }
       case 'binary': {
         const { operator } = expression;
         if (operator === ',') {
           this.#operand(expression, 0, expression.left, false);
-          this.#emit({ op: 'comma', range: expression.range });
+          const memClears = this.#memClears.get(expression);
+          this.#emit({
+            op: 'comma',
+            range: expression.range,
+            ...(memClears && { memClears: [...memClears] }),
+          });
           this.#operand(expression, 1, expression.right, used);
           return;
         }
         this.#operand(expression, 0, expression.left, true);
         if (operator === '&&' || operator === '||') {
           const clears = this.#clears.get(expression);
+          const memClears = this.#memClears.get(expression);
           const logical = this.#emit({
             op: 'logical',
             operator,
             target: 0,
             range: expression.range,
             ...(clears && { clears: [...clears] }),
+            ...(memClears && { memClears: [...memClears] }),
           });
           this.#operand(expression, 1, expression.right, true);
           this.#emit({ op: 'truth' });
@@ -586,6 +886,60 @@ class Compiler {
         }
         const leftType = this.#typeOf(expression.left);
         const rightType = this.#typeOf(expression.right);
+        if (
+          operator === '==' ||
+          operator === '!=' ||
+          operator === '<' ||
+          operator === '<=' ||
+          operator === '>' ||
+          operator === '>='
+        ) {
+          if (isPointer(leftType) || isPointer(rightType)) {
+            if (isPointer(leftType) && isInteger(rightType)) {
+              this.#operand(expression, 1, expression.right, true);
+              this.#emit({
+                op: 'convert',
+                from: rightType,
+                to: leftType,
+                at: expression.right.range,
+              });
+            } else if (isInteger(leftType) && isPointer(rightType)) {
+              this.#emit({
+                op: 'convert',
+                from: leftType,
+                to: rightType,
+                at: expression.left.range,
+              });
+              this.#operand(expression, 1, expression.right, true);
+            } else {
+              this.#operand(expression, 1, expression.right, true);
+            }
+            this.#emit({ op: 'ptr_cmp', operator, range: expression.range });
+            return;
+          }
+        }
+        if (operator === '+' && (isPointer(leftType) || isPointer(rightType))) {
+          this.#operand(expression, 1, expression.right, true);
+          const elemSize = sizeOfBig(
+            ((isPointer(leftType) ? leftType : rightType) as PointerType).target,
+          );
+          if (isPointer(leftType)) {
+            this.#emit({ op: 'ptr_add', elemSize, subtract: false, range: expression.range });
+          } else {
+            this.#emit({ op: 'ptr_add_rev', elemSize, range: expression.range });
+          }
+          return;
+        }
+        if (operator === '-' && isPointer(leftType)) {
+          this.#operand(expression, 1, expression.right, true);
+          const elemSize = sizeOfBig(leftType.target);
+          if (isPointer(rightType)) {
+            this.#emit({ op: 'ptr_diff', elemSize, range: expression.range });
+          } else {
+            this.#emit({ op: 'ptr_add', elemSize, subtract: true, range: expression.range });
+          }
+          return;
+        }
         if (operator === '<<' || operator === '>>') {
           const opType = integerPromote(leftType);
           this.#convert(leftType, opType, expression.left.range);
@@ -602,25 +956,98 @@ class Compiler {
         return;
       }
       case 'assign': {
-        const symbol = this.#variable(expression.target);
-        const targetType = unqualify(symbol.type);
-        const id = varId(symbol);
-        this.#operand(expression, 0, expression.value, true);
-        const rightType = this.#typeOf(expression.value);
         const { range } = expression;
+        if (expression.target.kind === 'name') {
+          const symbol = this.#variable(expression.target);
+          const targetType = unqualify(symbol.type);
+          const id = varId(symbol);
+          this.#operand(expression, 1, expression.value, true);
+          const rightType = this.#typeOf(expression.value);
+          if (expression.operator === '=') {
+            this.#convert(rightType, targetType, expression.value.range);
+            const checks = this.#checks(id, false, true, expression);
+            const memChecks = this.#memChecks(false, true, expression);
+            this.#emit({
+              op: 'store',
+              storage: symbol.storage,
+              slot: symbol.slot,
+              type: targetType,
+              range,
+              ...(checks && { checks }),
+              ...(memChecks && { memChecks }),
+            });
+          } else {
+            const operator = expression.operator.slice(0, -1) as ArithmeticOperator;
+            if (isPointer(targetType)) {
+              const memChecks = this.#memChecks(true, true, expression);
+              const checks = this.#checks(id, true, true, expression);
+              this.#emit({
+                op: 'compound',
+                operator,
+                storage: symbol.storage,
+                slot: symbol.slot,
+                type: targetType,
+                opType: targetType,
+                rightType,
+                range,
+                ...(checks && { checks }),
+                ...(memChecks && { memChecks }),
+              });
+              return;
+            }
+            const opType =
+              operator === '<<' || operator === '>>'
+                ? integerPromote(targetType)
+                : usualArithmetic(targetType, rightType);
+            const promotedRight =
+              operator === '<<' || operator === '>>' ? integerPromote(rightType) : opType;
+            this.#convert(rightType, promotedRight, expression.value.range);
+            const checks = this.#checks(id, true, true, expression);
+            const memChecks = this.#memChecks(true, true, expression);
+            this.#emit({
+              op: 'compound',
+              operator,
+              storage: symbol.storage,
+              slot: symbol.slot,
+              type: targetType,
+              opType,
+              rightType: promotedRight,
+              range,
+              ...(checks && { checks }),
+              ...(memChecks && { memChecks }),
+            });
+          }
+          return;
+        }
+        // Indirect target (`*p` or `a[i]`): evaluate address (child 0), then value (child 1).
+        const targetType = unqualify(this.#rawTypeOf(expression.target));
+        this.#operandAddress(expression, 0, expression.target);
+        this.#operand(expression, 1, expression.value, true);
+        const rightType = this.#typeOf(expression.value);
         if (expression.operator === '=') {
           this.#convert(rightType, targetType, expression.value.range);
-          const checks = this.#checks(id, false, true, expression);
+          const memChecks = this.#memChecks(false, true, expression);
           this.#emit({
-            op: 'store',
-            storage: symbol.storage,
-            slot: symbol.slot,
+            op: 'store_mem',
             type: targetType,
             range,
-            ...(checks && { checks }),
+            ...(memChecks && { memChecks }),
           });
         } else {
           const operator = expression.operator.slice(0, -1) as ArithmeticOperator;
+          if (isPointer(targetType)) {
+            const memChecks = this.#memChecks(true, true, expression);
+            this.#emit({
+              op: 'compound_mem',
+              operator,
+              type: targetType,
+              opType: targetType,
+              rightType,
+              range,
+              ...(memChecks && { memChecks }),
+            });
+            return;
+          }
           const opType =
             operator === '<<' || operator === '>>'
               ? integerPromote(targetType)
@@ -628,17 +1055,15 @@ class Compiler {
           const promotedRight =
             operator === '<<' || operator === '>>' ? integerPromote(rightType) : opType;
           this.#convert(rightType, promotedRight, expression.value.range);
-          const checks = this.#checks(id, true, true, expression);
+          const memChecks = this.#memChecks(true, true, expression);
           this.#emit({
-            op: 'compound',
+            op: 'compound_mem',
             operator,
-            storage: symbol.storage,
-            slot: symbol.slot,
             type: targetType,
             opType,
             rightType: promotedRight,
             range,
-            ...(checks && { checks }),
+            ...(memChecks && { memChecks }),
           });
         }
         return;
@@ -667,23 +1092,19 @@ class Compiler {
       case 'call': {
         const fn = this.#program.symbols.get(expression.callee);
         if (fn?.kind !== 'function') throw new Error('not a function');
-        const argTypes: (Type | 'string')[] = [];
+        const argTypes: Type[] = [];
         for (const [i, arg] of expression.args.entries()) {
           this.#operand(expression, i, arg, true);
           const param = fn.type.params[i];
-          if (arg.kind === 'string') {
-            argTypes.push('string');
-          } else {
-            const rawType = this.#typeOf(arg);
-            const targetType =
-              param !== undefined && param !== 'string'
-                ? param
-                : i >= fn.type.params.length
-                  ? defaultPromote(rawType)
-                  : rawType;
-            this.#convert(rawType, targetType, arg.range);
-            argTypes.push(targetType);
-          }
+          const rawType = this.#typeOf(arg);
+          const targetType =
+            param !== undefined
+              ? param
+              : i >= fn.type.params.length
+                ? defaultPromote(rawType)
+                : rawType;
+          this.#convert(rawType, targetType, arg.range);
+          argTypes.push(targetType);
         }
         const args = expression.args.map((arg) => arg.range);
         this.#emit({ op: 'call', fn, argTypes, args, used, range: expression.range });

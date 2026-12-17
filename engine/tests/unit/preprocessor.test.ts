@@ -78,10 +78,10 @@ describe('Preprocessor', () => {
   });
 
   it('reports a header outside the subset', () => {
-    expect(ppError('#include <string.h>')).toEqual({
+    expect(ppError('#include <math.h>')).toEqual({
       code: 'unsupported.header',
-      args: { header: '<string.h>' },
-      range: { file: 'main.c', start: { line: 1, column: 10 }, end: { line: 1, column: 20 } },
+      args: { header: '<math.h>' },
+      range: { file: 'main.c', start: { line: 1, column: 10 }, end: { line: 1, column: 18 } },
     });
     expect(ppError('#include <unistd.h>')?.args).toEqual({ header: '<unistd.h>' });
     expect(ppError('#include <constructor>')?.code).toBe('unsupported.header');
@@ -185,6 +185,16 @@ describe('Preprocessor', () => {
       'header:<float.h>',
       'number:2',
       'number:21',
+    ]);
+    expect(spell('#include <string.h>\nNULL')).toEqual([
+      'header:<string.h>',
+      'punctuator:(',
+      'punctuator:(',
+      'identifier:void',
+      'punctuator:*',
+      'punctuator:)',
+      'number:0',
+      'punctuator:)',
     ]);
     expect(spell('#define H <stdio.h>\n#include H\nEOF')).toEqual([
       'header:<stdio.h>',

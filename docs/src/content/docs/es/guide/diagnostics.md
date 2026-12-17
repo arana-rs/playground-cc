@@ -1,6 +1,6 @@
 ---
 title: Diagnósticos
-description: Cada diagnóstico que puede mostrar playground-cc 0.2, y qué significa.
+description: Cada diagnóstico que puede mostrar playground-cc 0.3, y qué significa.
 sidebar:
   order: 4
 ---
@@ -69,11 +69,19 @@ Un valor, una llamada o una declaración no encaja con los tipos que pide C. Ant
 |---|---|
 | `type.void_object` | La variable «{name}» no puede ser de tipo «void». |
 | `type.void_value` | Una expresión «void» no tiene un valor que usar. |
-| `type.not_assignable` | Solo se puede asignar, incrementar o decrementar una variable. |
+| `type.not_assignable` | No se puede asignar, incrementar ni decrementar este valor: no es modificable. |
 | `type.const_assign` | No se puede modificar la variable «const» «{name}». |
 | `type.expected_integer` | Se esperaba un entero, no «{type}». |
 | `type.invalid_sizeof` | No se puede aplicar «{operator}» a este tipo. |
 | `type.static_assert` | Falló la aserción estática: {message} |
+| `type.not_pointer` | No se puede desreferenciar ni indexar el tipo «{type}». |
+| `type.not_addressable` | No se puede tomar la dirección de esta expresión. |
+| `type.incomplete_type` | El tipo «{type}» está incompleto aquí. |
+| `type.invalid_array_size` | El tamaño de un array no puede ser negativo. |
+| `type.invalid_array_element` | Un array no puede tener elementos de tipo «{type}». |
+| `type.function_returning_array` | «{name}» no puede devolver un array. |
+| `type.incompatible_types` | Tipos incompatibles: no se puede usar «{from}» como «{to}». |
+| `type.invalid_operands` | Operandos no válidos para el operador «{operator}». |
 | `type.not_callable` | Solo se puede llamar a una función. |
 | `type.too_few_arguments` | Faltan argumentos en la llamada a «{function}». |
 | `type.too_many_arguments` | Sobran argumentos en la llamada a «{function}». |
@@ -84,7 +92,7 @@ Un valor, una llamada o una declaración no encaja con los tipos que pide C. Ant
 | `type.invalid_void_parameter` | «void» solo puede ser la lista de parámetros entera. |
 | `type.function_returning_function` | «{name}» no puede devolver una función. |
 | `type.invalid_initializer` | Este inicializador no sirve para lo que inicializa. |
-| `type.invalid_main` | «main» debe ser «int main(void)» o «int main()». |
+| `type.invalid_main` | «main» debe ser «int main(void)», «int main()» o «int main(int argc, char *argv[])». |
 | `type.not_constant` | Esta expresión debe ser una expresión constante. |
 | `type.constant_overflow` | Esta expresión constante desborda o queda fuera de rango. |
 | `type.duplicate_case` | Dos etiquetas «case» con el valor {value}. |
@@ -120,6 +128,13 @@ El programa hizo algo que C deja sin definir. Compilado de forma nativa podría 
 | `ub.float_conversion` | El valor en coma flotante no cabe en «{type}». |
 | `ub.uninitialized_read` | Se lee «{name}» antes de que tenga un valor. |
 | `ub.unsequenced` | «{name}» se modifica y se vuelve a usar sin un punto de secuencia entre medias. |
+| `ub.out_of_bounds` | Acceso fuera de límites en «{name}»: el desplazamiento {offset} queda fuera de {size} bytes. |
+| `ub.null_dereference` | Desreferencia de puntero nulo o aritmética no válida sobre NULL. |
+| `ub.invalid_pointer` | Uso de un puntero no válido. |
+| `ub.dangling_pointer` | Uso de un puntero a «{name}» después de terminar su tiempo de vida. |
+| `ub.string_literal_write` | No se puede escribir en una cadena literal. |
+| `ub.const_write` | No se puede escribir en el objeto «const» «{name}». |
+| `ub.overlapping_copy` | El origen y el destino se solapan en «{function}». |
 | `ub.missing_return` | «{function}» terminó sin «return», pero se usa su valor. |
 | `ub.format_mismatch` | «{conversion}» no admite un argumento de tipo «{type}». |
 | `ub.format_missing_argument` | «{conversion}» no tiene argumento. |

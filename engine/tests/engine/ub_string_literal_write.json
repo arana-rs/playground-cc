@@ -1,0 +1,25 @@
+{
+  "output": "",
+  "diagnostic": {
+    "code": "ub.string_literal_write",
+    "args": {},
+    "range": {
+      "file": "main.c",
+      "start": { "line": 3, "column": 3 },
+      "end": { "line": 3, "column": 13 }
+    },
+    "stack": {
+      "frames": [
+        {
+          "function": "main",
+          "range": {
+            "file": "main.c",
+            "start": { "line": 3, "column": 3 },
+            "end": { "line": 3, "column": 13 }
+          }
+        }
+      ],
+      "total": 1
+    }
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "output": "",
+  "diagnostic": {
+    "code": "type.incompatible_types",
+    "args": { "from": "int *", "to": "double *" },
+    "range": {
+      "file": "main.c",
+      "start": { "line": 4, "column": 15 },
+      "end": { "line": 4, "column": 16 }
+    }
+  }
+}

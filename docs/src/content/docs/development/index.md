@@ -1,6 +1,6 @@
 ---
 title: Building and testing
-description: Building and testing playground-cc 0.2.
+description: Building and testing playground-cc 0.3.
 sidebar:
   order: 1
 ---

@@ -1,6 +1,6 @@
 ---
 title: Límites de ejecución
-description: Los límites de una ejecución en playground-cc 0.2.
+description: Los límites de una ejecución en playground-cc 0.3.
 sidebar:
   order: 3
 ---
@@ -20,7 +20,8 @@ detiene el programa con su diagnóstico.
 | Anidamiento de expresiones, sentencias y declaradores | 256 niveles | `limit.nesting` |
 
 - Un paso es una operación: un operador, un salto, una llamada o un retorno. Una
-  función de la biblioteca da un paso por cada byte que lee o escribe.
+  función de la biblioteca y un inicializador de array local dan un paso por
+  cada byte que procesan.
 - Un bucle infinito termina en el límite de pasos, en unos segundos, si no lo
   detienes antes.
 - Dos valores solo acortan lo que se muestra: un diagnóstico muestra hasta 100

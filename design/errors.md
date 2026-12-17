@@ -65,15 +65,23 @@ Every diagnostic, with its code. The engine produces them all, except `engine.in
 | `name.missing_main` | Before the run: no `main` function | [language](language.md#checks) |
 | `type.void_object` | Before the run: a variable of type `void`; carries `name` | [language](language.md#checks) |
 | `type.void_value` | Before the run: the value of a `void` expression used | [language](language.md#checks) |
-| `type.not_assignable` | Before the run: an assignment, `++` or `--` on something other than a variable | [language](language.md#checks) |
-| `type.const_assign` | Before the run: assigning, incrementing or decrementing a `const` variable; carries `name` | [language](language.md#checks) |
+| `type.not_assignable` | Before the run: an assignment, `++` or `--` on something other than a modifiable lvalue | [language](language.md#checks) |
+| `type.const_assign` | Before the run: assigning, incrementing or decrementing a `const`-qualified lvalue; carries `name` for a variable | [language](language.md#checks) |
 | `type.expected_integer` | Before the run: a non-integer operand where C11 requires an integer; carries `type` | [language](language.md#checks) |
-| `type.invalid_sizeof` | Before the run: `sizeof` of `void` or a function, or `_Alignof` of `void`; carries `operator` | [language](language.md#checks) |
+| `type.invalid_sizeof` | Before the run: `sizeof` of `void`, a function or an incomplete array, or `_Alignof` of `void` or an incomplete array; carries `operator` | [language](language.md#checks) |
 | `type.static_assert` | Before the run: a `_Static_assert` that failed; carries `message` | [language](language.md#checks) |
+| `type.not_pointer` | Before the run: dereferencing `*` or subscripting `[]` a non-pointer and non-array; carries `type` | [language](language.md#checks) |
+| `type.not_addressable` | Before the run: taking the address `&` of something other than an lvalue | [language](language.md#checks) |
+| `type.incomplete_type` | Before the run: using an incomplete type where a complete object type is required; carries `type` | [language](language.md#checks) |
+| `type.invalid_array_size` | Before the run: a negative array size | [language](language.md#checks) |
+| `type.invalid_array_element` | Before the run: an array with an invalid element type; carries `type` | [language](language.md#checks) |
+| `type.function_returning_array` | Before the run: a function declared to return an array; carries `name` | [language](language.md#checks) |
+| `type.incompatible_types` | Before the run: incompatible types in an expression or declaration; carries `from` and `to` | [language](language.md#checks) |
+| `type.invalid_operands` | Before the run: invalid operand types for an operator; carries `operator` | [language](language.md#checks) |
 | `type.not_callable` | Before the run: a call of something other than a function | [language](language.md#checks) |
 | `type.too_few_arguments` | Before the run: too few arguments in a call; carries `function` | [language](language.md#checks) |
 | `type.too_many_arguments` | Before the run: too many arguments in a call; carries `function` | [language](language.md#checks) |
-| `type.argument_type` | Before the run: an argument of the wrong type for a library function; carries `function` and `position` | [language](language.md#checks) |
+| `type.argument_type` | Before the run: an argument of the wrong type for a function's parameter; carries `function` and `position` | [language](language.md#checks) |
 | `type.return_value_in_void` | Before the run: a `return` with a value in a `void` function; carries `function` | [language](language.md#checks) |
 | `type.missing_return_value` | Before the run: a `return` without a value in a non-`void` function; carries `function` | [language](language.md#checks) |
 | `type.conflicting_types` | Before the run: a function or global declared again with another type; carries `name` | [language](language.md#checks) |

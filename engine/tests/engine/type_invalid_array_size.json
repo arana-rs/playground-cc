@@ -1,0 +1,12 @@
+{
+  "output": "",
+  "diagnostic": {
+    "code": "type.invalid_array_size",
+    "args": {},
+    "range": {
+      "file": "main.c",
+      "start": { "line": 2, "column": 8 },
+      "end": { "line": 2, "column": 12 }
+    }
+  }
+}

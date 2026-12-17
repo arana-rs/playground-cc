@@ -1,0 +1,12 @@
+{
+  "output": "",
+  "diagnostic": {
+    "code": "type.invalid_array_element",
+    "args": { "type": "void" },
+    "range": {
+      "file": "main.c",
+      "start": { "line": 2, "column": 9 },
+      "end": { "line": 2, "column": 12 }
+    }
+  }
+}

@@ -1,11 +1,26 @@
 import { describe, expect, it } from 'vitest';
 import { DiagnosticError, type Range } from '../../src/diagnostic';
 import {
+  adjustParam,
+  alignOf,
+  arrayType,
   BOOL_TYPE,
   bigintToFloat,
+  CHAR_PTR_TYPE,
   CHAR_TYPE,
+  CONST_CHAR_PTR_TYPE,
+  CONST_VOID_PTR_TYPE,
+  canAssignPointer,
+  canCast,
+  canCompareEqualityPointers,
+  canCompareRelationalPointers,
+  canSubtractPointers,
+  commonPointerType,
+  compatibleTypes,
+  compositeType,
   convertValue,
   DOUBLE_TYPE,
+  decay,
   defaultPromote,
   FLOAT_TYPE,
   formatType,
@@ -13,13 +28,20 @@ import {
   integerPromote,
   LONG_LONG_TYPE,
   LONG_TYPE,
+  pointerType,
+  qualifyConst,
+  SIZE_T_TYPE,
   sameType,
+  scalarType,
   sizeOf,
+  sizeOfBig,
+  typeDepth,
   UNSIGNED_INT_TYPE,
   UNSIGNED_LONG_LONG_TYPE,
   UNSIGNED_LONG_TYPE,
   unqualify,
   usualArithmetic,
+  VOID_PTR_TYPE,
   VOID_TYPE,
 } from '../../src/types';
 
@@ -33,38 +55,96 @@ describe('types', () => {
   it('computes LP64 sizes and promotions', () => {
     expect(sizeOf(BOOL_TYPE)).toBe(1);
     expect(sizeOf(CHAR_TYPE)).toBe(1);
-    expect(sizeOf({ base: 'short' })).toBe(2);
+    expect(sizeOf(scalarType('short'))).toBe(2);
     expect(sizeOf(INT_TYPE)).toBe(4);
     expect(sizeOf(LONG_TYPE)).toBe(8);
     expect(sizeOf(LONG_LONG_TYPE)).toBe(8);
     expect(sizeOf(FLOAT_TYPE)).toBe(4);
     expect(sizeOf(DOUBLE_TYPE)).toBe(8);
+    expect(sizeOf(CHAR_PTR_TYPE)).toBe(8);
+    expect(sizeOf(arrayType(INT_TYPE, 5n))).toBe(20);
+    expect(sizeOfBig(arrayType(CHAR_TYPE, 1n << 40n))).toBe(1n << 40n);
+    expect(alignOf(arrayType(INT_TYPE, 5n))).toBe(4);
+    expect(alignOf(CHAR_PTR_TYPE)).toBe(8);
 
-    expect(integerPromote({ base: 'unsigned short' }).base).toBe('int');
-    expect(integerPromote({ base: 'int', alias: 'int32_t' }).alias).toBe('int32_t');
-    expect(defaultPromote(FLOAT_TYPE).base).toBe('double');
-    expect(defaultPromote(CHAR_TYPE).base).toBe('int');
+    expect(integerPromote(scalarType('unsigned short'))).toEqual(INT_TYPE);
+    expect(integerPromote(scalarType('int', { alias: 'int32_t' })).alias).toBe('int32_t');
+    expect(defaultPromote(FLOAT_TYPE)).toEqual(DOUBLE_TYPE);
+    expect(defaultPromote(CHAR_TYPE)).toEqual(INT_TYPE);
   });
 
   it('implements C11 LP64 usual arithmetic conversions', () => {
-    expect(usualArithmetic(UNSIGNED_INT_TYPE, LONG_TYPE).base).toBe('long');
-    expect(usualArithmetic(UNSIGNED_LONG_TYPE, LONG_LONG_TYPE).base).toBe('unsigned long long');
-    expect(usualArithmetic(UNSIGNED_INT_TYPE, INT_TYPE).base).toBe('unsigned int');
-    expect(usualArithmetic(FLOAT_TYPE, LONG_LONG_TYPE).base).toBe('float');
-    expect(usualArithmetic(FLOAT_TYPE, DOUBLE_TYPE).base).toBe('double');
-    expect(usualArithmetic(CHAR_TYPE, { base: 'unsigned short' }).base).toBe('int');
+    expect(usualArithmetic(UNSIGNED_INT_TYPE, LONG_TYPE)).toEqual(LONG_TYPE);
+    expect(usualArithmetic(UNSIGNED_LONG_TYPE, LONG_LONG_TYPE)).toEqual(UNSIGNED_LONG_LONG_TYPE);
+    expect(usualArithmetic(UNSIGNED_INT_TYPE, INT_TYPE)).toEqual(UNSIGNED_INT_TYPE);
+    expect(usualArithmetic(FLOAT_TYPE, LONG_LONG_TYPE)).toEqual(FLOAT_TYPE);
+    expect(usualArithmetic(FLOAT_TYPE, DOUBLE_TYPE)).toEqual(DOUBLE_TYPE);
+    expect(usualArithmetic(CHAR_TYPE, scalarType('unsigned short'))).toEqual(INT_TYPE);
   });
 
-  it('distinguishes distinct base types and formats aliases', () => {
-    expect(sameType(CHAR_TYPE, { base: 'signed char' })).toBe(false);
+  it('distinguishes distinct types and formats pointers, arrays, and aliases', () => {
+    expect(sameType(CHAR_TYPE, scalarType('signed char'))).toBe(false);
     expect(sameType(LONG_TYPE, LONG_LONG_TYPE)).toBe(false);
-    expect(sameType(INT_TYPE, { base: 'int', alias: 'int32_t' })).toBe(true);
-    expect(sameType(INT_TYPE, { base: 'int', const: true }, true)).toBe(false);
-    expect(sameType(INT_TYPE, { base: 'int', const: true }, false)).toBe(true);
-    expect(formatType({ base: 'unsigned long', alias: 'size_t', const: true })).toBe(
+    expect(sameType(INT_TYPE, scalarType('int', { alias: 'int32_t' }))).toBe(true);
+    expect(sameType(INT_TYPE, scalarType('int', { const: true }), true)).toBe(false);
+    expect(sameType(INT_TYPE, scalarType('int', { const: true }), false)).toBe(true);
+    expect(formatType(scalarType('unsigned long', { alias: 'size_t', const: true }))).toBe(
       'const size_t',
     );
-    expect(formatType(unqualify({ base: 'int', alias: 'int32_t', const: true }))).toBe('int32_t');
+    expect(formatType(unqualify(scalarType('int', { alias: 'int32_t', const: true })))).toBe(
+      'int32_t',
+    );
+
+    expect(formatType(CHAR_PTR_TYPE)).toBe('char *');
+    expect(formatType(CONST_CHAR_PTR_TYPE)).toBe('const char *');
+    expect(formatType(pointerType(INT_TYPE, { const: true }))).toBe('int * const');
+    expect(formatType(pointerType(pointerType(INT_TYPE, { const: true })))).toBe('int * const *');
+    expect(formatType(arrayType(INT_TYPE, 3n))).toBe('int[3]');
+    expect(formatType(arrayType(arrayType(INT_TYPE, 3n), 2n))).toBe('int[2][3]');
+    expect(formatType(arrayType(INT_TYPE))).toBe('int[]');
+    expect(formatType(pointerType(arrayType(INT_TYPE, 3n)))).toBe('int (*)[3]');
+    expect(formatType(arrayType(CHAR_PTR_TYPE, 2n))).toBe('char *[2]');
+    expect(formatType(pointerType(arrayType(INT_TYPE, 3n), { const: true }))).toBe(
+      'int (* const)[3]',
+    );
+    expect(formatType(SIZE_T_TYPE)).toBe('size_t');
+    expect(typeDepth(pointerType(arrayType(INT_TYPE, 3n)))).toBe(3);
+  });
+
+  it('implements array decay, parameter adjustment, compatibility, and pointer rules', () => {
+    const arr = arrayType(INT_TYPE, 4n);
+    const constArr = qualifyConst(arr);
+    expect(formatType(constArr)).toBe('const int[4]');
+    expect(formatType(decay(constArr))).toBe('const int *');
+    expect(formatType(adjustParam(arrayType(arrayType(INT_TYPE, 3n))))).toBe('int (*)[3]');
+
+    const incomplete = arrayType(INT_TYPE);
+    expect(sameType(arr, incomplete)).toBe(false);
+    expect(compatibleTypes(arr, incomplete)).toBe(true);
+    expect(compositeType(incomplete, arr)).toEqual(arr);
+
+    expect(canAssignPointer(CONST_CHAR_PTR_TYPE, CHAR_PTR_TYPE, false)).toBe(true);
+    expect(canAssignPointer(CHAR_PTR_TYPE, CONST_CHAR_PTR_TYPE, false)).toBe(false);
+    expect(canAssignPointer(VOID_PTR_TYPE, CHAR_PTR_TYPE, false)).toBe(true);
+    expect(canAssignPointer(CHAR_PTR_TYPE, CONST_VOID_PTR_TYPE, false)).toBe(false);
+    expect(
+      canAssignPointer(pointerType(CONST_CHAR_PTR_TYPE), pointerType(CHAR_PTR_TYPE), false),
+    ).toBe(false);
+    expect(canAssignPointer(pointerType(INT_TYPE), INT_TYPE, true)).toBe(true);
+
+    expect(canCompareEqualityPointers(VOID_PTR_TYPE, false, CHAR_PTR_TYPE, false)).toBe(true);
+    expect(canCompareRelationalPointers(VOID_PTR_TYPE, CHAR_PTR_TYPE)).toBe(false);
+    expect(canCompareRelationalPointers(CONST_CHAR_PTR_TYPE, CHAR_PTR_TYPE)).toBe(true);
+    expect(canSubtractPointers(pointerType(VOID_TYPE), pointerType(VOID_TYPE))).toBe(false);
+    expect(canSubtractPointers(CONST_CHAR_PTR_TYPE, CHAR_PTR_TYPE)).toBe(true);
+    const same = commonPointerType(CHAR_PTR_TYPE, false, CONST_CHAR_PTR_TYPE, false);
+    const mixed = commonPointerType(CHAR_PTR_TYPE, false, CONST_VOID_PTR_TYPE, false);
+    expect(same && formatType(same)).toBe('const char *');
+    expect(mixed && formatType(mixed)).toBe('const void *');
+    expect(canCast(INT_TYPE, VOID_PTR_TYPE, false)).toBe('integer_to_pointer');
+    expect(canCast(INT_TYPE, VOID_PTR_TYPE, true)).toBe('ok');
+    expect(canCast(DOUBLE_TYPE, VOID_PTR_TYPE, false)).toBe('incompatible');
+    expect(canCast(VOID_PTR_TYPE, LONG_TYPE, false)).toBe('ok');
   });
 
   it('converts bigint to float without double rounding', () => {

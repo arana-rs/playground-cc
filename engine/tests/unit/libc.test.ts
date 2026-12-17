@@ -80,9 +80,9 @@ describe('printf, putchar and puts', () => {
     const empty = steps('printf("", 12, ""); return 0;');
     // `ab`, `%d`, `12`, `%s` and `xyz`.
     expect(steps('printf("ab%d%s", 12, "xyz"); return 0;') - empty).toBe(2 + 2 + 2 + 2 + 3);
-    // Each byte of the string, then the newline; `putchar` writes one byte like it.
+    // Each byte of the string, then the newline; `puts` also checks `char *` against `const char *` (+1).
     expect(steps('puts("ab"); return 0;') - steps('puts(""); return 0;')).toBe(2);
-    expect(steps('putchar(1); return 0;') - steps('puts(""); return 0;')).toBe(0);
+    expect(steps('puts(""); return 0;') - steps('putchar(1); return 0;')).toBe(1);
   });
 
   it('stop at the output limit with exactly the limit written', () => {
@@ -139,18 +139,7 @@ describe('printf format checks', () => {
   });
 
   it('stops at a valid conversion outside the subset', () => {
-    for (const conversion of [
-      '%p',
-      '%n',
-      '%Lf',
-      '%La',
-      '%Le',
-      '%Lg',
-      '%LF',
-      '%lc',
-      '%ls',
-      '%10ls',
-    ]) {
+    for (const conversion of ['%n', '%Lf', '%La', '%Le', '%Lg', '%LF', '%lc', '%ls', '%10ls']) {
       expect(check(`printf("${conversion}", 1);`), conversion).toMatchObject({
         code: 'unsupported.conversion',
         args: { conversion },
@@ -228,12 +217,12 @@ describe('library calls, edge cases', () => {
 
   it('check a conversion before its argument', () => {
     expect(run('printf("%n");').diagnostic?.code).toBe('unsupported.conversion');
-    expect(run('printf("%p");').diagnostic?.code).toBe('unsupported.conversion');
+    expect(run('printf("%p");').diagnostic?.code).toBe('ub.format_missing_argument');
     expect(run('printf("%y");').diagnostic?.code).toBe('ub.format_invalid');
   });
 
   it('tell valid conversions outside the subset from malformed ones', () => {
-    for (const conversion of ['%lc', '%ls', '%Lf', '%ln', '%n', '%p']) {
+    for (const conversion of ['%lc', '%ls', '%Lf', '%ln', '%n']) {
       expect(run(`printf("${conversion}", 1);`).diagnostic?.code, conversion).toBe(
         'unsupported.conversion',
       );
@@ -319,5 +308,93 @@ describe('library calls, edge cases', () => {
         },
       },
     });
+  });
+
+  it('supports %p and %s pointer/null/padding rules in 0.3', () => {
+    expect(run('void *p = (void *)0; printf("[%p][%8p][%-8p]", p, p, p);').output).toBe(
+      '[(nil)][   (nil)][(nil)   ]',
+    );
+    expect(
+      run('int x = 0; int *p = &x; printf("%s", (const char *)"hi"); void *vp = p; return vp != 0;')
+        .output,
+    ).toBe('hi');
+    expect(run('int x = 1; printf("%p", (void *)&x);').output).toMatch(/^0x[0-9a-f]+$/);
+    expect(run('int x = 1; printf("%p", &x);').diagnostic).toMatchObject({
+      code: 'ub.format_mismatch',
+      args: { conversion: '%p', type: 'int *' },
+    });
+    expect(run('printf("%s", (void *)"hi");').diagnostic).toMatchObject({
+      code: 'ub.format_mismatch',
+      args: { conversion: '%s', type: 'void *' },
+    });
+    expect(run('int *p; { int y = 1; p = &y; } printf("%p", (void *)p);').output).toMatch(
+      /^0x[0-9a-f]+$/,
+    );
+    expect(run('printf("[%5s][%4.0s]", "hi", "xyz");').output).toBe('[   hi][    ]');
+    expect(run('char bad[2] = {97, 98}; printf("%s", bad);').diagnostic?.code).toBe(
+      'ub.out_of_bounds',
+    );
+  });
+
+  it('supports all 14 <string.h> functions, provenance, and overlapping_copy detection', () => {
+    const runStr = (body: string, limits: Partial<Limits> = {}) => {
+      const text = `#include <stdio.h>\n#include <string.h>\nint main(void) {\n${body}\n}\n`;
+      const r = new Run({ files: [{ name: 'main.c', text }], limits: { ...LIMITS, ...limits } });
+      const bytes: number[] = [];
+      for (;;) {
+        const state = r.advance(7);
+        bytes.push(...r.takeOutput());
+        if (state.state === 'ended') {
+          const output = new TextDecoder().decode(Uint8Array.from(bytes));
+          const { end } = state;
+          return end.reason === 'exit'
+            ? { output, status: end.status }
+            : { output, diagnostic: end.diagnostic };
+        }
+      }
+    };
+    expect(
+      runStr(
+        'char a[16] = "ab"; char b[16]; strcpy(b, a); strcat(b, "cd"); printf("%zu %s", strlen(b), b);',
+      ),
+    ).toEqual({ output: '4 abcd', status: 0 });
+    expect(
+      runStr(
+        'char a[8]; memset(a, 65, 8); strncpy(a, "hi", 5); int z = (a[3] == 0 && a[4] == 0 && a[5] == 65); strncat(a, "world", 3); printf("%s", a); return z && a[5] == 0;',
+      ),
+    ).toEqual({ output: 'hiwor', status: 1 });
+    expect(
+      runStr(
+        'char s[] = "banana"; char *f = strchr(s, 97); char *r = strrchr(s, 97); char *sub = strstr(s, "nan"); return (f - s) * 100 + (r - s) * 10 + (sub - s);',
+      ).status,
+    ).toBe(152);
+    expect(
+      runStr(
+        'return (strcmp("a", "b") < 0) + (strncmp("abc", "abd", 2) == 0) * 2 + (memcmp("ab", "aa", 2) > 0) * 4;',
+      ).status,
+    ).toBe(7);
+    expect(
+      runStr(
+        'char m[10] = "abcdef"; memmove(m + 2, m, 4); memset(m + 6, 33, 2); m[8] = 0; printf("%s", m);',
+      ).output,
+    ).toBe('ababcd!!');
+    expect(
+      runStr('int x = 42; int *p = &x, *q; memcpy(&q, &p, sizeof(p)); return *q;').status,
+    ).toBe(42);
+    expect(runStr('char b[8] = "abcdef"; memcpy(b + 1, b, 3);').diagnostic).toMatchObject({
+      code: 'ub.overlapping_copy',
+      args: { function: 'memcpy' },
+    });
+    expect(runStr('char b[8] = "abcdef"; strcpy(b + 1, b);').diagnostic).toMatchObject({
+      code: 'ub.overlapping_copy',
+      args: { function: 'strcpy' },
+    });
+    expect(runStr('char b[8] = "abc"; strncat(b, b, 4);').diagnostic).toMatchObject({
+      code: 'ub.overlapping_copy',
+      args: { function: 'strncat' },
+    });
+    expect(runStr('char b[8] = "abc"; strncat(b, b, 2); printf("%s", b);').output).toBe('abcab');
+    expect(runStr('char b[4] = "abc"; memcpy(b, b, 0); return b[0] == 97;').status).toBe(1);
+    expect(runStr('return strstr("abc", "")[1];').status).toBe(98);
   });
 });

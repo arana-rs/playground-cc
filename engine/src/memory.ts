@@ -1,0 +1,573 @@
+// Block-based memory model with lazy 4 KiB pages, per-byte initialization and pointer
+// provenance, deterministic x86-64-like addresses, and memory UB detection
+// (design/memory.md).
+import { type Diagnostic, DiagnosticError, type Range } from './diagnostic';
+import { bitsOf, isSigned, POINTER_SIZE, type ScalarValue, sizeOf, type Type } from './types';
+
+export type BlockKind = 'local' | 'global' | 'string' | 'heap';
+
+export interface PointerValue {
+  readonly kind: 'pointer';
+  readonly block: Block | null;
+  readonly offset: bigint;
+  readonly address: bigint;
+  readonly invalid?: boolean;
+}
+
+export interface ByteProvenance {
+  readonly pointer: PointerValue;
+  readonly index: number;
+}
+
+export interface ByteTypeTag {
+  readonly type: Type;
+  readonly index: number;
+}
+
+/** An unwritten byte read through `unsigned char`, which may be copied without triggering UB. */
+export interface UnwrittenByteValue {
+  readonly kind: 'unwritten';
+  readonly name?: string;
+}
+
+/** A pointer byte copied through `unsigned char`, preserving its provenance. */
+export interface ProvenanceByteValue {
+  readonly kind: 'uchar';
+  readonly value: bigint;
+  readonly provenance: ByteProvenance;
+}
+
+export type RuntimeValue =
+  | ScalarValue
+  | PointerValue
+  | UnwrittenByteValue
+  | ProvenanceByteValue
+  | undefined;
+
+export interface RawCell {
+  readonly init: boolean;
+  readonly byte: number;
+  readonly provenance?: ByteProvenance;
+  readonly tag?: ByteTypeTag;
+}
+
+export const NULL_POINTER: PointerValue = {
+  kind: 'pointer',
+  block: null,
+  offset: 0n,
+  address: 0n,
+};
+
+export function isPointerValue(value: RuntimeValue): value is PointerValue {
+  return typeof value === 'object' && value !== null && value.kind === 'pointer';
+}
+
+export function isUnwrittenValue(value: RuntimeValue): value is UnwrittenByteValue {
+  return typeof value === 'object' && value !== null && value.kind === 'unwritten';
+}
+
+export function isProvenanceByteValue(value: RuntimeValue): value is ProvenanceByteValue {
+  return typeof value === 'object' && value !== null && value.kind === 'uchar';
+}
+
+const PAGE_SIZE = 4096;
+const STATIC_BASE = 0x400000n;
+const STACK_TOP = 0x7ffffff00000n;
+
+interface Page {
+  readonly bytes: Uint8Array;
+  readonly init: Uint8Array;
+  provenance?: Map<number, ByteProvenance>;
+  tags?: Map<number, ByteTypeTag>;
+}
+
+function fail(code: Diagnostic['code'], range: Range, args: Diagnostic['args'] = {}): never {
+  throw new DiagnosticError({ code, args, range });
+}
+
+function alignUp(value: bigint, align: number): bigint {
+  const a = BigInt(Math.max(1, align));
+  const rem = value % a;
+  return rem === 0n ? value : value + (a - rem);
+}
+
+function alignDown(value: bigint, align: number): bigint {
+  const a = BigInt(Math.max(1, align));
+  return value - (value % a);
+}
+
+export class Block {
+  readonly id: number;
+  readonly address: bigint;
+  readonly size: number;
+  readonly kind: BlockKind;
+  readonly readOnly: boolean;
+  readonly name?: string;
+  readonly createdAt?: Range;
+  readonly defaultInit: boolean;
+  alive = true;
+  #pages?: Map<number, Page>;
+
+  constructor(options: {
+    id: number;
+    address: bigint;
+    size: number;
+    kind: BlockKind;
+    readOnly: boolean;
+    defaultInit: boolean;
+    name?: string;
+    createdAt?: Range;
+  }) {
+    this.id = options.id;
+    this.address = options.address;
+    this.size = options.size;
+    this.kind = options.kind;
+    this.readOnly = options.readOnly;
+    this.defaultInit = options.defaultInit;
+    if (options.name !== undefined) this.name = options.name;
+    if (options.createdAt !== undefined) this.createdAt = options.createdAt;
+  }
+
+  /** Ends this block's lifetime and drops its backing pages. */
+  kill(): void {
+    this.alive = false;
+    this.#pages = undefined;
+  }
+
+  #getPage(pageIndex: number, create: boolean): Page | undefined {
+    const page = this.#pages?.get(pageIndex);
+    if (page !== undefined || !create) return page;
+    this.#pages ??= new Map();
+    const bytes = new Uint8Array(PAGE_SIZE);
+    const init = new Uint8Array(PAGE_SIZE);
+    if (this.defaultInit) init.fill(1);
+    const created: Page = { bytes, init };
+    this.#pages.set(pageIndex, created);
+    return created;
+  }
+
+  readRaw(offset: number): RawCell {
+    const pageIndex = Math.floor(offset / PAGE_SIZE);
+    const pageOffset = offset - pageIndex * PAGE_SIZE;
+    const page = this.#getPage(pageIndex, false);
+    if (page === undefined) {
+      return { init: this.defaultInit, byte: 0 };
+    }
+    const init = page.init[pageOffset] === 1;
+    const byte = page.bytes[pageOffset] as number;
+    const provenance = page.provenance?.get(pageOffset);
+    const tag = page.tags?.get(pageOffset);
+    return {
+      init,
+      byte,
+      ...(provenance !== undefined && { provenance }),
+      ...(tag !== undefined && { tag }),
+    };
+  }
+
+  writeRaw(offset: number, cell: RawCell): void {
+    const pageIndex = Math.floor(offset / PAGE_SIZE);
+    const pageOffset = offset - pageIndex * PAGE_SIZE;
+    const page = this.#getPage(pageIndex, true) as Page;
+    page.bytes[pageOffset] = cell.byte & 0xff;
+    page.init[pageOffset] = cell.init ? 1 : 0;
+    if (cell.provenance !== undefined) {
+      page.provenance ??= new Map();
+      page.provenance.set(pageOffset, cell.provenance);
+    } else {
+      page.provenance?.delete(pageOffset);
+    }
+    if (cell.tag !== undefined) {
+      page.tags ??= new Map();
+      page.tags.set(pageOffset, cell.tag);
+    } else {
+      page.tags?.delete(pageOffset);
+    }
+  }
+}
+
+export interface StackAllocSpec {
+  readonly size: number;
+  readonly align: number;
+  readonly readOnly: boolean;
+  readonly name: string;
+  readonly createdAt?: Range;
+}
+
+export class Memory {
+  #nextId = 1;
+  #staticCursor = STATIC_BASE;
+  #stackCursor = STACK_TOP;
+  readonly #view = new DataView(new ArrayBuffer(8));
+
+  /** Allocates a zero-initialized static or global block with ascending deterministic address. */
+  allocStatic(
+    size: number,
+    align: number,
+    readOnly: boolean,
+    name?: string,
+    createdAt?: Range,
+  ): Block {
+    const address = alignUp(this.#staticCursor, Math.max(16, align));
+    // Always leave at least one byte after the end so one-past-end never equals the next block.
+    this.#staticCursor = address + BigInt(Math.max(size, 1)) + 16n;
+    return new Block({
+      id: this.#nextId++,
+      address,
+      size,
+      kind: 'global',
+      readOnly,
+      defaultInit: true,
+      ...(name !== undefined && { name }),
+      ...(createdAt !== undefined && { createdAt }),
+    });
+  }
+
+  /** Allocates a read-only string literal block containing `bytes` plus its NUL terminator. */
+  allocString(bytes: Uint8Array, createdAt?: Range): Block {
+    const block = new Block({
+      id: this.#nextId++,
+      address: alignUp(this.#staticCursor, 16),
+      size: bytes.length + 1,
+      kind: 'string',
+      readOnly: true,
+      defaultInit: true,
+      ...(createdAt !== undefined && { createdAt }),
+    });
+    this.#staticCursor = block.address + BigInt(block.size) + 16n;
+    for (let i = 0; i < bytes.length; i++) {
+      block.writeRaw(i, { init: true, byte: bytes[i] as number });
+    }
+    return block;
+  }
+
+  /**
+   * Allocates all parameter/local blocks of a frame together: stack grows down across frames,
+   * and within each frame variables get ascending deterministic addresses in declaration order.
+   */
+  allocFrame(specs: readonly StackAllocSpec[]): { blocks: Block[]; previousCursor: bigint } {
+    const previousCursor = this.#stackCursor;
+    if (specs.length === 0) return { blocks: [], previousCursor };
+    let rel = 0n;
+    const relOffsets: bigint[] = [];
+    for (const spec of specs) {
+      const aligned = alignUp(rel, Math.max(1, spec.align));
+      relOffsets.push(aligned);
+      rel = aligned + BigInt(Math.max(spec.size, 1)) + 1n;
+    }
+    const frameBase = alignDown(this.#stackCursor - rel, 16);
+    this.#stackCursor = frameBase - 16n;
+    const blocks = specs.map(
+      (spec, i) =>
+        new Block({
+          id: this.#nextId++,
+          address: frameBase + (relOffsets[i] as bigint),
+          size: spec.size,
+          kind: 'local',
+          readOnly: spec.readOnly,
+          defaultInit: false,
+          name: spec.name,
+          ...(spec.createdAt !== undefined && { createdAt: spec.createdAt }),
+        }),
+    );
+    return { blocks, previousCursor };
+  }
+
+  restoreStack(previousCursor: bigint): void {
+    this.#stackCursor = previousCursor;
+  }
+
+  /** Creates a fresh local block at `template`'s precomputed stack address for block re-entry. */
+  recreateLocalBlock(template: Block): Block {
+    return new Block({
+      id: this.#nextId++,
+      address: template.address,
+      size: template.size,
+      kind: 'local',
+      readOnly: template.readOnly,
+      defaultInit: false,
+      ...(template.name !== undefined && { name: template.name }),
+      ...(template.createdAt !== undefined && { createdAt: template.createdAt }),
+    });
+  }
+
+  /** Creates a pointer to byte 0 of `block`. */
+  pointerTo(block: Block, offset = 0n): PointerValue {
+    return { kind: 'pointer', block, offset, address: block.address + offset };
+  }
+
+  /** Checks that `ptr` is valid, non-null, and refers to a live block. */
+  checkUse(ptr: PointerValue, range: Range): Block {
+    if (ptr.invalid) fail('ub.invalid_pointer', range);
+    if (ptr.block === null) fail('ub.null_dereference', range);
+    if (!ptr.block.alive) {
+      fail(
+        'ub.dangling_pointer',
+        range,
+        ptr.block.name !== undefined ? { name: ptr.block.name } : {},
+      );
+    }
+    return ptr.block;
+  }
+
+  /** Adds `byteDelta` to `ptr`, enforcing C11 one-past-end rules and null+0 exception. */
+  pointerAdd(ptr: PointerValue, byteDelta: bigint, range: Range): PointerValue {
+    if (ptr.invalid) fail('ub.invalid_pointer', range);
+    if (ptr.block === null) {
+      if (byteDelta === 0n) return NULL_POINTER;
+      fail('ub.null_dereference', range);
+    }
+    const block = this.checkUse(ptr, range);
+    const nextOffset = ptr.offset + byteDelta;
+    if (nextOffset < 0n || nextOffset > BigInt(block.size)) {
+      fail('ub.out_of_bounds', range, {
+        size: block.size,
+        offset: Number(nextOffset),
+        ...(block.name !== undefined && { name: block.name }),
+      });
+    }
+    return {
+      kind: 'pointer',
+      block,
+      offset: nextOffset,
+      address: block.address + nextOffset,
+    };
+  }
+
+  /** Checks that accessing `accessSize` bytes at `ptr` is valid, in-bounds, and writable if `write`. */
+  checkAccess(ptr: PointerValue, accessSize: number, write: boolean, range: Range): Block {
+    const block = this.checkUse(ptr, range);
+    if (ptr.offset < 0n || ptr.offset + BigInt(accessSize) > BigInt(block.size)) {
+      fail('ub.out_of_bounds', range, {
+        size: block.size,
+        offset: Number(ptr.offset),
+        ...(block.name !== undefined && { name: block.name }),
+      });
+    }
+    if (write && block.readOnly) {
+      if (block.kind === 'string') fail('ub.string_literal_write', range);
+      fail('ub.const_write', range, block.name !== undefined ? { name: block.name } : {});
+    }
+    return block;
+  }
+
+  /** Reads a scalar (arithmetic or pointer) value at `ptr`. */
+  readScalar(ptr: PointerValue, type: Type, range: Range): RuntimeValue {
+    const size = sizeOf(type);
+    const block = this.checkAccess(ptr, size, false, range);
+    const start = Number(ptr.offset);
+
+    if (type.kind === 'scalar' && type.base === 'unsigned char') {
+      const cell = block.readRaw(start);
+      if (!cell.init) {
+        return {
+          kind: 'unwritten',
+          ...(block.name !== undefined && { name: block.name }),
+        };
+      }
+      if (cell.provenance !== undefined) {
+        return {
+          kind: 'uchar',
+          value: BigInt(cell.byte),
+          provenance: cell.provenance,
+        };
+      }
+      return BigInt(cell.byte);
+    }
+
+    const cells: RawCell[] = [];
+    for (let i = 0; i < size; i++) {
+      const cell = block.readRaw(start + i);
+      if (!cell.init) {
+        fail('ub.uninitialized_read', range, block.name !== undefined ? { name: block.name } : {});
+      }
+      cells.push(cell);
+    }
+
+    if (type.kind === 'pointer') {
+      return reconstructPointer(cells);
+    }
+    if (type.kind !== 'scalar' || type.base === 'void') throw new Error('expected scalar type');
+
+    if (type.base === 'float') {
+      for (let i = 0; i < 4; i++) this.#view.setUint8(i, cells[i]?.byte as number);
+      return this.#view.getFloat32(0, true);
+    }
+    if (type.base === 'double') {
+      for (let i = 0; i < 8; i++) this.#view.setUint8(i, cells[i]?.byte as number);
+      return this.#view.getFloat64(0, true);
+    }
+
+    let raw = 0n;
+    for (let i = size - 1; i >= 0; i--) {
+      raw = (raw << 8n) | BigInt(cells[i]?.byte as number);
+    }
+    if (type.base === '_Bool') return raw !== 0n ? 1n : 0n;
+    const bits = bitsOf(type.base);
+    return isSigned(type.base) ? BigInt.asIntN(bits, raw) : BigInt.asUintN(bits, raw);
+  }
+
+  /** Writes a scalar (arithmetic or pointer) value at `ptr`. */
+  writeScalar(ptr: PointerValue, type: Type, value: RuntimeValue, range: Range): void {
+    const size = sizeOf(type);
+    const block = this.checkAccess(ptr, size, true, range);
+    this.#writeScalarRaw(block, Number(ptr.offset), type, value);
+  }
+
+  /** Initializes a scalar (or pointer) directly inside `block`, bypassing `readOnly`. */
+  initScalar(block: Block, offset: number, type: Type, value: RuntimeValue): void {
+    this.#writeScalarRaw(block, offset, type, value);
+  }
+
+  /** Initializes one byte directly inside `block`, bypassing `readOnly`. */
+  initByte(block: Block, offset: number, byte: number): void {
+    block.writeRaw(offset, { init: true, byte: byte & 0xff });
+  }
+
+  /** Initializes raw bytes directly inside `block`, bypassing `readOnly`. */
+  initBytes(block: Block, bytes: Uint8Array, offset = 0): void {
+    for (let i = 0; i < bytes.length; i++) {
+      block.writeRaw(offset + i, { init: true, byte: bytes[i] ?? 0 });
+    }
+  }
+
+  #writeScalarRaw(block: Block, start: number, type: Type, value: RuntimeValue): void {
+    const size = sizeOf(type);
+
+    if (type.kind === 'scalar' && type.base === 'unsigned char') {
+      if (isUnwrittenValue(value)) {
+        block.writeRaw(start, { init: false, byte: 0 });
+        return;
+      }
+      if (isProvenanceByteValue(value)) {
+        block.writeRaw(start, {
+          init: true,
+          byte: Number(value.value) & 0xff,
+          provenance: value.provenance,
+          tag: { type, index: 0 },
+        });
+        return;
+      }
+      const byte = Number(BigInt.asUintN(8, value as bigint));
+      block.writeRaw(start, { init: true, byte, tag: { type, index: 0 } });
+      return;
+    }
+
+    if (type.kind === 'pointer') {
+      const ptrVal = value as PointerValue;
+      let addr = BigInt.asUintN(64, ptrVal.address);
+      const keepProv = !ptrVal.invalid && ptrVal.address !== 0n;
+      for (let i = 0; i < POINTER_SIZE; i++) {
+        const byte = Number(addr & 0xffn);
+        addr >>= 8n;
+        block.writeRaw(start + i, {
+          init: true,
+          byte,
+          ...(keepProv && { provenance: { pointer: ptrVal, index: i } }),
+          tag: { type, index: i },
+        });
+      }
+      return;
+    }
+    if (type.kind !== 'scalar' || type.base === 'void') throw new Error('expected scalar type');
+
+    if (type.base === 'float') {
+      this.#view.setFloat32(0, value as number, true);
+      for (let i = 0; i < 4; i++) {
+        block.writeRaw(start + i, {
+          init: true,
+          byte: this.#view.getUint8(i),
+          tag: { type, index: i },
+        });
+      }
+      return;
+    }
+    if (type.base === 'double') {
+      this.#view.setFloat64(0, value as number, true);
+      for (let i = 0; i < 8; i++) {
+        block.writeRaw(start + i, {
+          init: true,
+          byte: this.#view.getUint8(i),
+          tag: { type, index: i },
+        });
+      }
+      return;
+    }
+
+    const raw =
+      type.base === '_Bool'
+        ? (value as bigint) !== 0n
+          ? 1n
+          : 0n
+        : BigInt.asUintN(bitsOf(type.base), value as bigint);
+    let temp = raw;
+    for (let i = 0; i < size; i++) {
+      block.writeRaw(start + i, {
+        init: true,
+        byte: Number(temp & 0xffn),
+        tag: { type, index: i },
+      });
+      temp >>= 8n;
+    }
+  }
+
+  /** Reads one initialized byte at `ptr` (for strings, `printf("%s")`, `puts`, `<string.h>`). */
+  readByte(ptr: PointerValue, range: Range): number {
+    const block = this.checkAccess(ptr, 1, false, range);
+    const cell = block.readRaw(Number(ptr.offset));
+    if (!cell.init) {
+      fail('ub.uninitialized_read', range, block.name !== undefined ? { name: block.name } : {});
+    }
+    return cell.byte;
+  }
+
+  /** Writes one initialized byte at `ptr`, clearing any pointer provenance. */
+  writeByte(ptr: PointerValue, byte: number, range: Range): void {
+    const block = this.checkAccess(ptr, 1, true, range);
+    block.writeRaw(Number(ptr.offset), { init: true, byte: byte & 0xff });
+  }
+
+  /** Copies one raw byte cell (including unwritten state and pointer provenance) for `memcpy`/`memmove`. */
+  copyCell(dst: PointerValue, src: PointerValue, range: Range): void {
+    const srcBlock = this.checkAccess(src, 1, false, range);
+    const dstBlock = this.checkAccess(dst, 1, true, range);
+    const cell = srcBlock.readRaw(Number(src.offset));
+    dstBlock.writeRaw(Number(dst.offset), cell);
+  }
+}
+
+function sameProvenanceTarget(a: PointerValue, b: PointerValue): boolean {
+  return (
+    a.block === b.block &&
+    a.offset === b.offset &&
+    a.address === b.address &&
+    Boolean(a.invalid) === Boolean(b.invalid)
+  );
+}
+
+function reconstructPointer(cells: readonly RawCell[]): PointerValue {
+  let rawAddr = 0n;
+  for (let i = POINTER_SIZE - 1; i >= 0; i--) {
+    rawAddr = (rawAddr << 8n) | BigInt(cells[i]?.byte as number);
+  }
+  const firstProv = cells[0]?.provenance;
+  if (firstProv !== undefined && firstProv.index === 0) {
+    let valid = true;
+    for (let i = 1; i < POINTER_SIZE; i++) {
+      const prov = cells[i]?.provenance;
+      if (
+        prov === undefined ||
+        prov.index !== i ||
+        !sameProvenanceTarget(prov.pointer, firstProv.pointer)
+      ) {
+        valid = false;
+        break;
+      }
+    }
+    if (valid) return firstProv.pointer;
+  }
+  if (rawAddr === 0n && cells.every((c) => c.provenance === undefined)) {
+    return NULL_POINTER;
+  }
+  return { kind: 'pointer', block: null, offset: 0n, address: rawAddr, invalid: true };
+}

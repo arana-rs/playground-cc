@@ -1,6 +1,6 @@
 ---
 title: Using the playground
-description: Writing and running a C program in playground-cc 0.2.
+description: Writing and running a C program in playground-cc 0.3.
 sidebar:
   order: 1
 ---

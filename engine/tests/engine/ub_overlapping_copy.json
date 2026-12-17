@@ -1,0 +1,25 @@
+{
+  "output": "",
+  "diagnostic": {
+    "code": "ub.overlapping_copy",
+    "args": { "function": "memcpy" },
+    "range": {
+      "file": "main.c",
+      "start": { "line": 5, "column": 3 },
+      "end": { "line": 5, "column": 22 }
+    },
+    "stack": {
+      "frames": [
+        {
+          "function": "main",
+          "range": {
+            "file": "main.c",
+            "start": { "line": 5, "column": 3 },
+            "end": { "line": 5, "column": 22 }
+          }
+        }
+      ],
+      "total": 1
+    }
+  }
+}

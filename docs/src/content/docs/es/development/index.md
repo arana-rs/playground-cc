@@ -1,6 +1,6 @@
 ---
 title: Compilar y probar
-description: Compilar y probar playground-cc 0.2.
+description: Compilar y probar playground-cc 0.3.
 sidebar:
   order: 1
 ---

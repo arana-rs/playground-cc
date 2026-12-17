@@ -1,9 +1,18 @@
 // The standard library as the checker sees it: the subset's functions, by header, and the name of
 // every other C11 library function (design/libc.md#headers-and-functions).
-import { INT_TYPE, type Type, VOID_TYPE } from './types';
+import {
+  CHAR_PTR_TYPE,
+  CONST_CHAR_PTR_TYPE,
+  CONST_VOID_PTR_TYPE,
+  INT_TYPE,
+  SIZE_T_TYPE,
+  type Type,
+  VOID_PTR_TYPE,
+  VOID_TYPE,
+} from './types';
 
-/** A parameter type a library function takes: `string` is a `const char *`. */
-export type LibraryParameter = 'string' | Type;
+/** A parameter type a library function takes. */
+export type LibraryParameter = Type;
 
 export interface LibraryFunction {
   name: string;
@@ -12,14 +21,14 @@ export interface LibraryFunction {
   variadic: boolean;
 }
 
-/** The functions each supported header declares in 0.2. */
+/** The functions each supported header declares in 0.3. */
 export const HEADER_FUNCTIONS: ReadonlyMap<string, readonly LibraryFunction[]> = new Map([
   [
     'stdio.h',
     [
-      { name: 'printf', returns: INT_TYPE, params: ['string'], variadic: true },
+      { name: 'printf', returns: INT_TYPE, params: [CONST_CHAR_PTR_TYPE], variadic: true },
       { name: 'putchar', returns: INT_TYPE, params: [INT_TYPE], variadic: false },
-      { name: 'puts', returns: INT_TYPE, params: ['string'], variadic: false },
+      { name: 'puts', returns: INT_TYPE, params: [CONST_CHAR_PTR_TYPE], variadic: false },
     ],
   ],
   ['stdlib.h', [{ name: 'exit', returns: VOID_TYPE, params: [INT_TYPE], variadic: false }]],
@@ -28,6 +37,90 @@ export const HEADER_FUNCTIONS: ReadonlyMap<string, readonly LibraryFunction[]> =
   ['stdint.h', []],
   ['stddef.h', []],
   ['float.h', []],
+  [
+    'string.h',
+    [
+      { name: 'strlen', returns: SIZE_T_TYPE, params: [CONST_CHAR_PTR_TYPE], variadic: false },
+      {
+        name: 'strcpy',
+        returns: CHAR_PTR_TYPE,
+        params: [CHAR_PTR_TYPE, CONST_CHAR_PTR_TYPE],
+        variadic: false,
+      },
+      {
+        name: 'strncpy',
+        returns: CHAR_PTR_TYPE,
+        params: [CHAR_PTR_TYPE, CONST_CHAR_PTR_TYPE, SIZE_T_TYPE],
+        variadic: false,
+      },
+      {
+        name: 'strcat',
+        returns: CHAR_PTR_TYPE,
+        params: [CHAR_PTR_TYPE, CONST_CHAR_PTR_TYPE],
+        variadic: false,
+      },
+      {
+        name: 'strncat',
+        returns: CHAR_PTR_TYPE,
+        params: [CHAR_PTR_TYPE, CONST_CHAR_PTR_TYPE, SIZE_T_TYPE],
+        variadic: false,
+      },
+      {
+        name: 'strcmp',
+        returns: INT_TYPE,
+        params: [CONST_CHAR_PTR_TYPE, CONST_CHAR_PTR_TYPE],
+        variadic: false,
+      },
+      {
+        name: 'strncmp',
+        returns: INT_TYPE,
+        params: [CONST_CHAR_PTR_TYPE, CONST_CHAR_PTR_TYPE, SIZE_T_TYPE],
+        variadic: false,
+      },
+      {
+        name: 'strchr',
+        returns: CHAR_PTR_TYPE,
+        params: [CONST_CHAR_PTR_TYPE, INT_TYPE],
+        variadic: false,
+      },
+      {
+        name: 'strrchr',
+        returns: CHAR_PTR_TYPE,
+        params: [CONST_CHAR_PTR_TYPE, INT_TYPE],
+        variadic: false,
+      },
+      {
+        name: 'strstr',
+        returns: CHAR_PTR_TYPE,
+        params: [CONST_CHAR_PTR_TYPE, CONST_CHAR_PTR_TYPE],
+        variadic: false,
+      },
+      {
+        name: 'memcpy',
+        returns: VOID_PTR_TYPE,
+        params: [VOID_PTR_TYPE, CONST_VOID_PTR_TYPE, SIZE_T_TYPE],
+        variadic: false,
+      },
+      {
+        name: 'memmove',
+        returns: VOID_PTR_TYPE,
+        params: [VOID_PTR_TYPE, CONST_VOID_PTR_TYPE, SIZE_T_TYPE],
+        variadic: false,
+      },
+      {
+        name: 'memset',
+        returns: VOID_PTR_TYPE,
+        params: [VOID_PTR_TYPE, INT_TYPE, SIZE_T_TYPE],
+        variadic: false,
+      },
+      {
+        name: 'memcmp',
+        returns: INT_TYPE,
+        params: [CONST_VOID_PTR_TYPE, CONST_VOID_PTR_TYPE, SIZE_T_TYPE],
+        variadic: false,
+      },
+    ],
+  ],
 ]);
 
 export const SUBSET_FUNCTIONS: ReadonlyMap<string, LibraryFunction> = new Map(

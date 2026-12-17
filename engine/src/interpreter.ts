@@ -1,6 +1,6 @@
 // The resumable interpreter: it runs the instructions of `bytecode.ts` one at a time, with every
-// frame, value and position in its own arrays, so it pauses between any two steps and resumes
-// from there (design/engine.md#execution-model).
+// frame, value, and memory block in its own data structures, so it pauses between any two steps
+// and resumes from there (design/engine.md#execution-model, design/memory.md).
 import {
   type ArithmeticOperator,
   type Check,
@@ -10,32 +10,78 @@ import {
 } from './bytecode';
 import type { FunctionSymbol, Program } from './checker';
 import { type Diagnostic, DiagnosticError, type Range, type Stack } from './diagnostic';
-import { type Argument, type LibraryCall, printf, putchar, puts, type Task } from './libc';
+import {
+  type Argument,
+  type LibraryCall,
+  memcmp,
+  memcpy,
+  memmove,
+  memset,
+  printf,
+  putchar,
+  puts,
+  strcat,
+  strchr,
+  strcmp,
+  strcpy,
+  strlen,
+  strncat,
+  strncmp,
+  strncpy,
+  strrchr,
+  strstr,
+  type Task,
+} from './libc';
 import type { Limits } from './limits';
+import {
+  type Block,
+  isPointerValue,
+  isProvenanceByteValue,
+  isUnwrittenValue,
+  Memory,
+  NULL_POINTER,
+  type PointerValue,
+  type RuntimeValue,
+  type StackAllocSpec,
+} from './memory';
 import type { Steps } from './steps';
 import {
+  alignOf,
   bitsOf,
+  CHAR_PTR_TYPE,
   convertValue,
   formatType,
   INT_TYPE,
   type IntegerBaseType,
   integerPromote,
+  isConstType,
   isFloating,
   isInteger,
+  isPointer,
   isSigned,
   maxOf,
   minOf,
+  POINTER_SIZE,
+  PTRDIFF_T_TYPE,
   type ScalarValue,
+  SIZE_T_TYPE,
   sizeOf,
+  sizeOfBig,
   type Type,
 } from './types';
-
-/** A value on the operand stack or in variable storage. */
-type RuntimeValue = ScalarValue | Uint8Array | undefined;
 
 interface StackEntry {
   value: RuntimeValue;
   bytes: number;
+}
+
+interface MemAccess {
+  blockId: number;
+  start: number;
+  end: number;
+  child: number;
+  reads: boolean;
+  writes: boolean;
 }
 
 interface Frame {
@@ -45,8 +91,12 @@ interface Frame {
   call: Range;
   code: Instruction[];
   pc: number;
-  /** Where its slots start in the locals. */
-  base: number;
+  /** Precomputed local/parameter block templates for this frame. */
+  templates: Block[];
+  /** Live block per slot (parameters live from call; locals become live at `declare`). */
+  blocks: (Block | undefined)[];
+  /** Stack cursor to restore on return. */
+  previousCursor: bigint;
   /** Its size on the stack in bytes. */
   bytes: number;
   /** Whether the caller uses its value. */
@@ -55,38 +105,56 @@ interface Frame {
   epoch: number;
   epochs: number[];
   children: number[];
+  /** Runtime byte-range accesses recorded under indirect-sequencing marks in this expression. */
+  memSeq: Map<number, MemAccess[]>;
 }
 
 /** The return address and the saved frame pointer, as on x86-64 (design/memory.md). */
 const FRAME_OVERHEAD = 16;
-const POINTER_SIZE = 8;
 
-const LIBRARY: Readonly<Record<string, (call: LibraryCall) => Task>> = { printf, putchar, puts };
+const LIBRARY: Readonly<Record<string, (call: LibraryCall) => Task>> = {
+  printf,
+  putchar,
+  puts,
+  strlen,
+  strcpy,
+  strncpy,
+  strcat,
+  strncat,
+  strcmp,
+  strncmp,
+  strchr,
+  strrchr,
+  strstr,
+  memcpy,
+  memmove,
+  memset,
+  memcmp,
+};
 
 function fail(code: Diagnostic['code'], range: Range, args: Diagnostic['args'] = {}): never {
   throw new DiagnosticError({ code, args, range });
-}
-
-function isTruthy(value: RuntimeValue): boolean {
-  if (typeof value === 'bigint') return value !== 0n;
-  if (typeof value === 'number') return value !== 0;
-  return value !== undefined;
 }
 
 export class Interpreter {
   readonly #program: Program;
   readonly #steps: Steps;
   readonly #limits: Readonly<Limits>;
+  readonly #memory = new Memory();
   readonly #code = new Map<FunctionSymbol, Instruction[]>();
   readonly #frames: Frame[];
-  readonly #locals: RuntimeValue[] = [];
-  readonly #statics: ScalarValue[];
+  readonly #stringBlocks: Block[];
+  readonly #staticBlocks: Block[];
+  readonly #argvBlock: Block | undefined;
   readonly #values: StackEntry[] = [];
   #stackBytes = 0;
   #valueBytes = 0;
   #status: number | undefined;
   /** The library call in progress, which takes the next steps until it returns. */
   #task: Task | undefined;
+  #taskReturnBytes = 0;
+  /** The byte-by-byte local array initialization task in progress, if any. */
+  #initTask: Generator<void, void, void> | undefined;
   /** The output written since the last `takeOutput`, and the run's total in bytes. */
   #output: number[] = [];
   #outputBytes = 0;
@@ -95,11 +163,47 @@ export class Interpreter {
     this.#program = program;
     this.#steps = steps;
     this.#limits = limits;
-    this.#statics = program.statics.map((entry) => entry.init);
+
+    this.#stringBlocks = program.stringLiterals.map((bytes) => this.#memory.allocString(bytes));
+    this.#staticBlocks = program.statics.map((entry) =>
+      this.#memory.allocStatic(
+        sizeOf(entry.type),
+        alignOf(entry.type),
+        isConstType(entry.type),
+        entry.name,
+      ),
+    );
+    for (const [slot, entry] of program.statics.entries()) {
+      const block = this.#staticBlocks[slot] as Block;
+      for (const write of entry.writes) {
+        let runtimeVal: RuntimeValue;
+        if (write.value.kind === 'scalar') runtimeVal = write.value.value;
+        else if (write.value.kind === 'null') runtimeVal = NULL_POINTER;
+        else {
+          const targetBlock =
+            write.value.target === 'static'
+              ? (this.#staticBlocks[write.value.slot] as Block)
+              : (this.#stringBlocks[write.value.slot] as Block);
+          runtimeVal = this.#memory.pointerTo(targetBlock, write.value.offset);
+        }
+        this.#memory.initScalar(block, write.byteOffset, write.type, runtimeVal);
+      }
+    }
+
+    if (program.mainHasArgs) {
+      const argv0 = this.#memory.allocStatic(5, 1, false);
+      this.#memory.initBytes(argv0, Uint8Array.from([0x6d, 0x61, 0x69, 0x6e, 0x00]));
+      const argv = this.#memory.allocStatic(POINTER_SIZE * 2, POINTER_SIZE, false, 'argv');
+      this.#memory.initScalar(argv, 0, CHAR_PTR_TYPE, this.#memory.pointerTo(argv0));
+      this.#memory.initScalar(argv, POINTER_SIZE, CHAR_PTR_TYPE, NULL_POINTER);
+      this.#argvBlock = argv;
+    }
+
     // The startup code calls `main`: its frame is not the program's and takes no stack.
-    const code = startup(program.main);
-    const call = (code[0] as Instruction & { op: 'call' }).range;
-    this.#frames = [frame(undefined, call, code, 0, 0, true)];
+    const code = startup(program.main, program.mainHasArgs);
+    const call = (program.main.definition?.declarator.nameRange ??
+      (code.find((ins) => ins.op === 'call') as Instruction & { op: 'call' }).range) as Range;
+    this.#frames = [frame(undefined, call, code, [], [], 0n, 0, true)];
   }
 
   /**
@@ -151,11 +255,16 @@ export class Interpreter {
   }
 
   #execute(): void {
+    if (this.#initTask !== undefined) {
+      const result = this.#initTask.next();
+      if (result.done) this.#initTask = undefined;
+      return;
+    }
     if (this.#task !== undefined) {
       const result = this.#task.next();
       if (result.done) {
         this.#task = undefined;
-        this.#push(result.value, sizeOf(INT_TYPE));
+        this.#push(result.value, this.#taskReturnBytes);
       }
       return;
     }
@@ -168,111 +277,278 @@ export class Interpreter {
       case 'constant':
         this.#push(instruction.value, sizeOf(instruction.type), instruction.range);
         return;
-      case 'string':
-        this.#push(instruction.bytes, POINTER_SIZE, instruction.range);
+      case 'null_ptr':
+        this.#push(NULL_POINTER, POINTER_SIZE, instruction.range);
+        return;
+      case 'addr_local': {
+        const block = this.#ensureLocalBlock(frame, instruction.slot);
+        this.#push(this.#memory.pointerTo(block), POINTER_SIZE, instruction.range);
+        return;
+      }
+      case 'addr_static': {
+        const block =
+          instruction.slot === -1
+            ? (this.#argvBlock as Block)
+            : (this.#staticBlocks[instruction.slot] as Block);
+        this.#push(this.#memory.pointerTo(block), POINTER_SIZE, instruction.range);
+        return;
+      }
+      case 'addr_string': {
+        const block = this.#stringBlocks[instruction.slot] as Block;
+        this.#push(this.#memory.pointerTo(block), POINTER_SIZE, instruction.range);
+        return;
+      }
+      case 'check_addr': {
+        const ptr = this.#pointer(this.#values[this.#values.length - 1]?.value);
+        this.#memory.checkAccess(ptr, instruction.size, false, instruction.range);
+        return;
+      }
+      case 'step':
         return;
       case 'load': {
-        const value = this.#read(frame, instruction.storage, instruction.slot, instruction.range);
+        const block = this.#block(frame, instruction.storage, instruction.slot);
+        const value = this.#memory.readScalar(
+          this.#memory.pointerTo(block),
+          instruction.type,
+          instruction.range,
+        );
         this.#sequence(frame, instruction, instruction.range);
+        this.#memSequence(
+          frame,
+          instruction.memChecks,
+          block,
+          0,
+          sizeOf(instruction.type),
+          instruction.range,
+        );
         this.#push(value, sizeOf(instruction.type), instruction.range);
         return;
       }
+      case 'load_mem': {
+        const ptr = this.#pointer(this.#pop().value);
+        const size = sizeOf(instruction.type);
+        const block = this.#memory.checkAccess(ptr, size, false, instruction.range);
+        this.#memSequence(
+          frame,
+          instruction.memChecks,
+          block,
+          Number(ptr.offset),
+          size,
+          instruction.range,
+        );
+        const value = this.#memory.readScalar(ptr, instruction.type, instruction.range);
+        this.#push(value, size, instruction.range);
+        return;
+      }
       case 'store': {
-        const value = this.#scalar(this.#pop().value);
+        const value = this.#pop().value;
+        const block = this.#block(frame, instruction.storage, instruction.slot);
         this.#sequence(frame, instruction, instruction.range);
-        this.#writeVar(frame, instruction.storage, instruction.slot, value);
+        this.#memSequence(
+          frame,
+          instruction.memChecks,
+          block,
+          0,
+          sizeOf(instruction.type),
+          instruction.range,
+        );
+        this.#memory.writeScalar(
+          this.#memory.pointerTo(block),
+          instruction.type,
+          value,
+          instruction.range,
+        );
         this.#push(value, sizeOf(instruction.type));
         return;
       }
-      case 'compound': {
-        const right = this.#scalar(this.#pop().value);
-        const leftRaw = this.#read(frame, instruction.storage, instruction.slot, instruction.range);
-        this.#sequence(frame, instruction, instruction.range);
-        const left = convertValue(
-          leftRaw,
-          instruction.type,
-          instruction.opType,
-          instruction.range,
-        ) as ScalarValue;
-        const computed = arithmetic(
-          instruction.operator,
-          instruction.opType,
-          left,
-          right,
+      case 'store_mem': {
+        const value = this.#pop().value;
+        const ptr = this.#pointer(this.#pop().value);
+        const size = sizeOf(instruction.type);
+        const block = this.#memory.checkAccess(ptr, size, true, instruction.range);
+        this.#memSequence(
+          frame,
+          instruction.memChecks,
+          block,
+          Number(ptr.offset),
+          size,
           instruction.range,
         );
-        const resultType = comparison(instruction.operator) ? INT_TYPE : instruction.opType;
-        const stored = convertValue(
-          computed,
-          resultType,
-          instruction.type,
+        this.#memory.writeScalar(ptr, instruction.type, value, instruction.range);
+        this.#push(value, size);
+        return;
+      }
+      case 'compound': {
+        const right = this.#unboxScalar(this.#pop().value, instruction.range);
+        const block = this.#block(frame, instruction.storage, instruction.slot);
+        const ptrToBlock = this.#memory.pointerTo(block);
+        const leftRaw = this.#memory.readScalar(ptrToBlock, instruction.type, instruction.range);
+        this.#sequence(frame, instruction, instruction.range);
+        this.#memSequence(
+          frame,
+          instruction.memChecks,
+          block,
+          0,
+          sizeOf(instruction.type),
           instruction.range,
-        ) as ScalarValue;
-        this.#writeVar(frame, instruction.storage, instruction.slot, stored);
+        );
+        let stored: RuntimeValue;
+        if (isPointer(instruction.type)) {
+          const elemSize = sizeOfBig(instruction.type.target);
+          const idx = right as bigint;
+          const delta = (instruction.operator === '-' ? -idx : idx) * elemSize;
+          stored = this.#memory.pointerAdd(leftRaw as PointerValue, delta, instruction.range);
+        } else {
+          const left = convertValue(
+            this.#unboxScalar(leftRaw, instruction.range),
+            instruction.type,
+            instruction.opType,
+            instruction.range,
+          ) as ScalarValue;
+          const computed = arithmetic(
+            instruction.operator,
+            instruction.opType,
+            left,
+            right,
+            instruction.range,
+          );
+          const resultType = comparison(instruction.operator) ? INT_TYPE : instruction.opType;
+          stored = convertValue(
+            computed,
+            resultType,
+            instruction.type,
+            instruction.range,
+          ) as ScalarValue;
+        }
+        this.#memory.writeScalar(ptrToBlock, instruction.type, stored, instruction.range);
         this.#push(stored, sizeOf(instruction.type));
         return;
       }
+      case 'compound_mem': {
+        const right = this.#unboxScalar(this.#pop().value, instruction.range);
+        const ptr = this.#pointer(this.#pop().value);
+        const size = sizeOf(instruction.type);
+        const block = this.#memory.checkAccess(ptr, size, true, instruction.range);
+        const leftRaw = this.#memory.readScalar(ptr, instruction.type, instruction.range);
+        this.#memSequence(
+          frame,
+          instruction.memChecks,
+          block,
+          Number(ptr.offset),
+          size,
+          instruction.range,
+        );
+        let stored: RuntimeValue;
+        if (isPointer(instruction.type)) {
+          const elemSize = sizeOfBig(instruction.type.target);
+          const idx = right as bigint;
+          const delta = (instruction.operator === '-' ? -idx : idx) * elemSize;
+          stored = this.#memory.pointerAdd(leftRaw as PointerValue, delta, instruction.range);
+        } else {
+          const left = convertValue(
+            this.#unboxScalar(leftRaw, instruction.range),
+            instruction.type,
+            instruction.opType,
+            instruction.range,
+          ) as ScalarValue;
+          const computed = arithmetic(
+            instruction.operator,
+            instruction.opType,
+            left,
+            right,
+            instruction.range,
+          );
+          const resultType = comparison(instruction.operator) ? INT_TYPE : instruction.opType;
+          stored = convertValue(
+            computed,
+            resultType,
+            instruction.type,
+            instruction.range,
+          ) as ScalarValue;
+        }
+        this.#memory.writeScalar(ptr, instruction.type, stored, instruction.range);
+        this.#push(stored, size);
+        return;
+      }
       case 'increment': {
-        const old = this.#read(frame, instruction.storage, instruction.slot, instruction.range);
+        const block = this.#block(frame, instruction.storage, instruction.slot);
+        const ptrToBlock = this.#memory.pointerTo(block);
+        const old = this.#memory.readScalar(ptrToBlock, instruction.type, instruction.range);
         this.#sequence(frame, instruction, instruction.range);
-        const opType = isInteger(instruction.type)
-          ? integerPromote(instruction.type)
-          : instruction.type;
-        const promoted = convertValue(
+        this.#memSequence(
+          frame,
+          instruction.memChecks,
+          block,
+          0,
+          sizeOf(instruction.type),
+          instruction.range,
+        );
+        const stored = this.#stepIncrement(
           old,
           instruction.type,
-          opType,
+          instruction.delta,
           instruction.range,
-        ) as ScalarValue;
-        let nextVal: ScalarValue;
-        if (isFloating(opType)) {
-          const sum = (promoted as number) + instruction.delta;
-          nextVal = opType.base === 'float' ? Math.fround(sum) : sum;
-        } else {
-          const sum = (promoted as bigint) + BigInt(instruction.delta);
-          nextVal = checkedInteger(sum, opType, instruction.range);
-        }
-        const stored = convertValue(
-          nextVal,
-          opType,
-          instruction.type,
-          instruction.range,
-        ) as ScalarValue;
+        );
         this.#push(instruction.prefix ? stored : old, sizeOf(instruction.type), instruction.range);
-        this.#writeVar(frame, instruction.storage, instruction.slot, stored);
+        this.#memory.writeScalar(ptrToBlock, instruction.type, stored, instruction.range);
+        return;
+      }
+      case 'increment_mem': {
+        const ptr = this.#pointer(this.#pop().value);
+        const size = sizeOf(instruction.type);
+        const block = this.#memory.checkAccess(ptr, size, true, instruction.range);
+        const old = this.#memory.readScalar(ptr, instruction.type, instruction.range);
+        this.#memSequence(
+          frame,
+          instruction.memChecks,
+          block,
+          Number(ptr.offset),
+          size,
+          instruction.range,
+        );
+        const stored = this.#stepIncrement(
+          old,
+          instruction.type,
+          instruction.delta,
+          instruction.range,
+        );
+        this.#push(instruction.prefix ? stored : old, size);
+        this.#memory.writeScalar(ptr, instruction.type, stored, instruction.range);
         return;
       }
       case 'unary': {
-        const operand = this.#scalar(this.#pop().value);
+        const raw = this.#pop().value;
         if (instruction.operator === '!') {
-          this.#push(isTruthy(operand) ? 0n : 1n, sizeOf(INT_TYPE));
-        } else if (instruction.operator === '+') {
+          this.#push(this.#isTruthy(raw, instruction.range) ? 0n : 1n, sizeOf(INT_TYPE));
+          return;
+        }
+        const operand = this.#unboxScalar(raw, instruction.range);
+        if (instruction.operator === '+') {
           this.#push(operand, sizeOf(instruction.type));
         } else if (instruction.operator === '~') {
+          if (instruction.type.kind !== 'scalar') throw new Error('expected scalar');
           const base = instruction.type.base as IntegerBaseType;
           const bits = bitsOf(base);
           const inv = ~(operand as bigint);
           const val = isSigned(base) ? BigInt.asIntN(bits, inv) : BigInt.asUintN(bits, inv);
           this.#push(val, sizeOf(instruction.type));
+        } else if (isFloating(instruction.type)) {
+          const neg = -(operand as number);
+          this.#push(
+            instruction.type.base === 'float' ? Math.fround(neg) : neg,
+            sizeOf(instruction.type),
+          );
         } else {
-          if (isFloating(instruction.type)) {
-            const neg = -(operand as number);
-            this.#push(
-              instruction.type.base === 'float' ? Math.fround(neg) : neg,
-              sizeOf(instruction.type),
-            );
-          } else {
-            this.#push(
-              checkedInteger(-(operand as bigint), instruction.type, instruction.range),
-              sizeOf(instruction.type),
-            );
-          }
+          this.#push(
+            checkedInteger(-(operand as bigint), instruction.type, instruction.range),
+            sizeOf(instruction.type),
+          );
         }
         return;
       }
       case 'binary': {
-        const right = this.#scalar(this.#pop().value);
-        const left = this.#scalar(this.#pop().value);
+        const right = this.#unboxScalar(this.#pop().value, instruction.range);
+        const left = this.#unboxScalar(this.#pop().value, instruction.range);
         const result = arithmetic(
           instruction.operator,
           instruction.type,
@@ -286,56 +562,179 @@ export class Interpreter {
         this.#push(result, bytes);
         return;
       }
+      case 'ptr_add': {
+        const index = this.#unboxScalar(this.#pop().value, instruction.range) as bigint;
+        const ptr = this.#pointer(this.#pop().value);
+        const delta = (instruction.subtract ? -index : index) * instruction.elemSize;
+        this.#push(this.#memory.pointerAdd(ptr, delta, instruction.range), POINTER_SIZE);
+        return;
+      }
+      case 'ptr_add_rev': {
+        const ptr = this.#pointer(this.#pop().value);
+        const index = this.#unboxScalar(this.#pop().value, instruction.range) as bigint;
+        this.#push(
+          this.#memory.pointerAdd(ptr, index * instruction.elemSize, instruction.range),
+          POINTER_SIZE,
+        );
+        return;
+      }
+      case 'ptr_diff': {
+        const right = this.#pointer(this.#pop().value);
+        const left = this.#pointer(this.#pop().value);
+        this.#memory.checkUse(left, instruction.range);
+        this.#memory.checkUse(right, instruction.range);
+        const diff = (left.address - right.address) / instruction.elemSize;
+        this.#push(checkedInteger(diff, PTRDIFF_T_TYPE, instruction.range), POINTER_SIZE);
+        return;
+      }
+      case 'ptr_cmp': {
+        const right = this.#pointer(this.#pop().value);
+        const left = this.#pointer(this.#pop().value);
+        const { operator } = instruction;
+        if (operator === '==' || operator === '!=') {
+          const eq = left.address === right.address;
+          this.#push(operator === '==' ? (eq ? 1n : 0n) : eq ? 0n : 1n, sizeOf(INT_TYPE));
+          return;
+        }
+        this.#memory.checkUse(left, instruction.range);
+        this.#memory.checkUse(right, instruction.range);
+        let cond = false;
+        switch (operator) {
+          case '<':
+            cond = left.address < right.address;
+            break;
+          case '<=':
+            cond = left.address <= right.address;
+            break;
+          case '>':
+            cond = left.address > right.address;
+            break;
+          case '>=':
+            cond = left.address >= right.address;
+            break;
+        }
+        this.#push(cond ? 1n : 0n, sizeOf(INT_TYPE));
+        return;
+      }
       case 'convert': {
         const entry = this.#pop();
-        if (instruction.to.base === 'void') {
+        const { from, to, at } = instruction;
+        if (to.kind === 'scalar' && to.base === 'void') {
           this.#push(undefined, 0);
-        } else {
-          const converted = convertValue(
-            this.#scalar(entry.value),
-            instruction.from,
-            instruction.to,
-            instruction.at,
-          );
-          this.#push(converted, sizeOf(instruction.to), instruction.at);
+          return;
         }
+        if (from.kind === 'pointer' && to.kind === 'pointer') {
+          this.#push(entry.value, POINTER_SIZE, at);
+          return;
+        }
+        if (from.kind === 'pointer' && to.kind === 'scalar') {
+          const ptr = this.#pointer(entry.value);
+          if (to.base === '_Bool') {
+            this.#push(ptr.address !== 0n ? 1n : 0n, sizeOf(to), at);
+          } else {
+            this.#push(convertValue(ptr.address, SIZE_T_TYPE, to, at), sizeOf(to), at);
+          }
+          return;
+        }
+        if (from.kind === 'scalar' && to.kind === 'pointer') {
+          const val = this.#unboxScalar(entry.value, at);
+          if (val === 0n) {
+            this.#push(NULL_POINTER, POINTER_SIZE, at);
+            return;
+          }
+          fail('unsupported.construct', at, { construct: 'integer_to_pointer' });
+        }
+        if (
+          from.kind === 'scalar' &&
+          to.kind === 'scalar' &&
+          from.base === 'unsigned char' &&
+          to.base === 'unsigned char'
+        ) {
+          this.#push(entry.value, sizeOf(to), at);
+          return;
+        }
+        const scalar = this.#unboxScalar(entry.value, at);
+        this.#push(convertValue(scalar, from, to, at), sizeOf(to), at);
         return;
       }
       case 'logical': {
-        const left = this.#scalar(this.#pop().value);
-        if (isTruthy(left) !== (instruction.operator === '&&')) {
-          this.#push(isTruthy(left) ? 1n : 0n, sizeOf(INT_TYPE));
+        const truth = this.#isTruthy(this.#pop().value, instruction.range);
+        if (truth !== (instruction.operator === '&&')) {
+          this.#push(truth ? 1n : 0n, sizeOf(INT_TYPE));
           frame.pc = instruction.target;
-        } else if (instruction.clears !== undefined) {
-          for (const mark of instruction.clears) frame.epochs[mark] = -1;
+        } else {
+          if (instruction.clears !== undefined) {
+            for (const mark of instruction.clears) frame.epochs[mark] = -1;
+          }
+          if (instruction.memClears !== undefined) {
+            for (const mark of instruction.memClears) frame.memSeq.delete(mark);
+          }
         }
         return;
       }
       case 'truth':
-        this.#push(isTruthy(this.#pop().value) ? 1n : 0n, sizeOf(INT_TYPE));
+        this.#push(
+          this.#isTruthy(this.#pop().value, this.#lastRange(frame)) ? 1n : 0n,
+          sizeOf(INT_TYPE),
+        );
         return;
       case 'branch':
-        if (!isTruthy(this.#pop().value)) frame.pc = instruction.target;
+        if (!this.#isTruthy(this.#pop().value, instruction.range)) frame.pc = instruction.target;
         return;
       case 'jump':
         frame.pc = instruction.target;
         return;
       case 'switch': {
-        const value = this.#pop().value as bigint;
+        const value = this.#unboxScalar(this.#pop().value, instruction.range) as bigint;
         frame.pc = instruction.cases.get(value) ?? instruction.otherwise;
         return;
       }
       case 'pop':
-      case 'comma':
         this.#pop();
         return;
-      case 'declare':
-        this.#locals[frame.base + instruction.slot] = instruction.initialized
-          ? this.#scalar(this.#pop().value)
-          : undefined;
+      case 'comma':
+        this.#pop();
+        if (instruction.memClears !== undefined) {
+          for (const mark of instruction.memClears) frame.memSeq.delete(mark);
+        }
         return;
+      case 'declare': {
+        const block = this.#ensureLocalBlock(frame, instruction.slot);
+        if (instruction.initKind === 'none') return;
+        if (instruction.initKind === 'scalar') {
+          const val = this.#pop().value;
+          this.#memory.initScalar(block, 0, instruction.type, val);
+          return;
+        }
+        const totalSize = sizeOf(instruction.type);
+        if (instruction.initKind === 'string') {
+          const task = this.#initStringArray(
+            block,
+            instruction.initBytes as Uint8Array,
+            totalSize,
+            instruction.range,
+          );
+          if (!task.next().done) this.#initTask = task;
+          return;
+        }
+        const entries = instruction.initEntries ?? [];
+        const popped = this.#values.splice(this.#values.length - entries.length, entries.length);
+        for (const entry of popped) this.#valueBytes -= entry.bytes;
+        const task = this.#initAggregate(
+          block,
+          entries,
+          popped.map((e) => e.value),
+          totalSize,
+          instruction.range,
+        );
+        if (!task.next().done) this.#initTask = task;
+        return;
+      }
       case 'leave':
-        this.#locals.fill(undefined, frame.base + instruction.from, frame.base + instruction.to);
+        for (let i = instruction.from; i < instruction.to; i++) {
+          frame.blocks[i]?.kill();
+          frame.blocks[i] = undefined;
+        }
         return;
       case 'call':
         this.#call(instruction);
@@ -353,11 +752,106 @@ export class Interpreter {
         return;
       case 'sequence':
         frame.epoch++;
+        if (instruction.trackMem) frame.memSeq.clear();
         return;
       case 'exit':
-        this.#status = exitStatus(this.#pop().value as bigint);
+        this.#status = exitStatus(
+          this.#unboxScalar(this.#pop().value, this.#lastRange(frame)) as bigint,
+        );
         return;
     }
+  }
+
+  *#initStringArray(
+    block: Block,
+    bytes: Uint8Array,
+    totalSize: number,
+    range: Range,
+  ): Generator<void, void, void> {
+    for (let pos = 0; pos < totalSize; pos++) {
+      if (pos > 0) {
+        yield;
+        this.#steps.charge(1, range);
+      }
+      this.#memory.initByte(block, pos, bytes[pos] ?? 0);
+    }
+  }
+
+  *#initAggregate(
+    block: Block,
+    entries: readonly { byteOffset: number; type: Type }[],
+    values: readonly RuntimeValue[],
+    totalSize: number,
+    range: Range,
+  ): Generator<void, void, void> {
+    let entryIdx = 0;
+    let activeEnd = -1;
+    for (let pos = 0; pos < totalSize; pos++) {
+      if (pos > 0) {
+        yield;
+        this.#steps.charge(1, range);
+      }
+      const next = entries[entryIdx];
+      if (next !== undefined && pos === next.byteOffset) {
+        activeEnd = pos + sizeOf(next.type) - 1;
+      }
+      if (activeEnd >= 0) {
+        if (pos === activeEnd) {
+          const entry = entries[entryIdx] as { byteOffset: number; type: Type };
+          this.#memory.initScalar(block, entry.byteOffset, entry.type, values[entryIdx]);
+          entryIdx++;
+          activeEnd = -1;
+        }
+      } else {
+        this.#memory.initByte(block, pos, 0);
+      }
+    }
+  }
+
+  #lastRange(frame: Frame): Range {
+    for (let i = frame.pc - 1; i >= 0; i--) {
+      const ins = frame.code[i];
+      if (ins !== undefined && 'range' in ins && ins.range !== undefined) return ins.range;
+    }
+    return frame.call;
+  }
+
+  #stepIncrement(old: RuntimeValue, type: Type, delta: 1 | -1, range: Range): RuntimeValue {
+    if (isPointer(type)) {
+      const elemSize = sizeOfBig(type.target);
+      return this.#memory.pointerAdd(old as PointerValue, BigInt(delta) * elemSize, range);
+    }
+    const opType = isInteger(type) ? integerPromote(type) : type;
+    const promoted = convertValue(
+      this.#unboxScalar(old, range),
+      type,
+      opType,
+      range,
+    ) as ScalarValue;
+    let nextVal: ScalarValue;
+    if (isFloating(opType)) {
+      const sum = (promoted as number) + delta;
+      nextVal = opType.kind === 'scalar' && opType.base === 'float' ? Math.fround(sum) : sum;
+    } else {
+      const sum = (promoted as bigint) + BigInt(delta);
+      nextVal = checkedInteger(sum, opType, range);
+    }
+    return convertValue(nextVal, opType, type, range) as ScalarValue;
+  }
+
+  #ensureLocalBlock(frame: Frame, slot: number): Block {
+    let block = frame.blocks[slot];
+    if (block === undefined) {
+      block = this.#memory.recreateLocalBlock(frame.templates[slot] as Block);
+      frame.blocks[slot] = block;
+    }
+    return block;
+  }
+
+  #block(frame: Frame, storage: 'local' | 'static', slot: number): Block {
+    return storage === 'local'
+      ? this.#ensureLocalBlock(frame, slot)
+      : (this.#staticBlocks[slot] as Block);
   }
 
   #varName(frame: Frame, storage: 'local' | 'static', slot: number): string {
@@ -366,21 +860,7 @@ export class Interpreter {
       : (this.#program.statics[slot]?.name as string);
   }
 
-  /** A variable's value, which must have been written. */
-  #read(frame: Frame, storage: 'local' | 'static', slot: number, range: Range): ScalarValue {
-    const value = storage === 'local' ? this.#locals[frame.base + slot] : this.#statics[slot];
-    if (value === undefined) {
-      fail('ub.uninitialized_read', range, { name: this.#varName(frame, storage, slot) });
-    }
-    return value as ScalarValue;
-  }
-
-  #writeVar(frame: Frame, storage: 'local' | 'static', slot: number, value: ScalarValue): void {
-    if (storage === 'local') this.#locals[frame.base + slot] = value;
-    else this.#statics[slot] = value;
-  }
-
-  /** Checks an access against the earlier ones of its full expression it is unsequenced with. */
+  /** Checks a direct variable access against earlier ones of its full expression. */
   #sequence(
     frame: Frame,
     access: { storage: 'local' | 'static'; slot: number; checks?: Check[] },
@@ -410,22 +890,76 @@ export class Interpreter {
     }
   }
 
-  #scalar(value: RuntimeValue): ScalarValue {
+  /** Checks an indirect or aliased byte-range access against earlier ones in this full expression. */
+  #memSequence(
+    frame: Frame,
+    checks: Check[] | undefined,
+    block: Block,
+    start: number,
+    size: number,
+    range: Range,
+  ): void {
+    if (checks === undefined) return;
+    const end = start + size;
+    for (const check of checks) {
+      let list = frame.memSeq.get(check.mark);
+      if (list === undefined) {
+        list = [];
+        frame.memSeq.set(check.mark, list);
+      }
+      for (const entry of list) {
+        if (
+          entry.blockId === block.id &&
+          entry.start < end &&
+          start < entry.end &&
+          entry.child < check.child &&
+          (entry.writes || (check.writes && entry.reads))
+        ) {
+          fail('ub.unsequenced', range, block.name !== undefined ? { name: block.name } : {});
+        }
+      }
+      list.push({
+        blockId: block.id,
+        start,
+        end,
+        child: check.child,
+        reads: check.reads,
+        writes: check.writes,
+      });
+    }
+  }
+
+  #unboxScalar(value: RuntimeValue, range: Range): ScalarValue {
+    if (isUnwrittenValue(value)) {
+      fail('ub.uninitialized_read', range, value.name !== undefined ? { name: value.name } : {});
+    }
+    if (isProvenanceByteValue(value)) return value.value;
     if (typeof value !== 'bigint' && typeof value !== 'number') {
       throw new Error('not a scalar value');
     }
     return value;
   }
 
+  #isTruthy(value: RuntimeValue, range: Range): boolean {
+    if (isPointerValue(value)) return value.address !== 0n;
+    const scalar = this.#unboxScalar(value, range);
+    return typeof scalar === 'bigint' ? scalar !== 0n : scalar !== 0;
+  }
+
+  #pointer(value: RuntimeValue): PointerValue {
+    if (!isPointerValue(value)) throw new Error('not a pointer value');
+    return value;
+  }
+
   #call(call: Instruction & { op: 'call' }): void {
     const { fn } = call;
-    const count = call.args.length;
+    const count = call.argTypes.length;
     const entries = this.#values.splice(this.#values.length - count, count);
     for (const entry of entries) this.#valueBytes -= entry.bytes;
     if (fn.definition === undefined) {
       const args: Argument[] = entries.map((entry, i) => ({
-        value: entry.value as ScalarValue | Uint8Array,
-        type: call.argTypes[i] as Type | 'string',
+        value: entry.value,
+        type: call.argTypes[i] as Type,
       }));
       this.#library(fn, args, call);
       return;
@@ -436,23 +970,41 @@ export class Interpreter {
       this.#code.set(fn, code);
     }
     // The whole frame is charged at the call, as a native frame is (design/memory.md).
-    let localsSize = 0;
-    for (const local of fn.locals) localsSize += sizeOf(local.type);
-    const bytes = FRAME_OVERHEAD + localsSize;
-    if (bytes > this.#limits.stack - this.#stackBytes - this.#valueBytes) {
+    let localsSize = 0n;
+    for (const local of fn.locals) localsSize += sizeOfBig(local.type);
+    const totalNeeded = BigInt(FRAME_OVERHEAD) + localsSize;
+    if (totalNeeded > BigInt(this.#limits.stack - this.#stackBytes - this.#valueBytes)) {
       fail('limit.stack', call.range, { limit: this.#limits.stack });
     }
+    const bytes = Number(totalNeeded);
     this.#stackBytes += bytes;
-    const base = this.#locals.length;
-    for (const entry of entries) this.#locals.push(entry.value);
-    this.#locals.length = base + fn.locals.length;
-    this.#frames.push(frame(fn, call.range, code, base, bytes, call.used));
+
+    const specs: StackAllocSpec[] = fn.locals.map((local) => ({
+      size: sizeOf(local.type),
+      align: alignOf(local.type),
+      readOnly: isConstType(local.type),
+      name: local.name,
+      createdAt: local.range,
+    }));
+    const { blocks: templates, previousCursor } = this.#memory.allocFrame(specs);
+    const blocks: (Block | undefined)[] = new Array(fn.locals.length).fill(undefined);
+    for (let i = 0; i < entries.length; i++) {
+      const block = templates[i] as Block;
+      const local = fn.locals[i];
+      if (local === undefined) throw new Error('missing parameter local');
+      this.#memory.initScalar(block, 0, local.type, (entries[i] as StackEntry).value);
+      blocks[i] = block;
+    }
+    this.#frames.push(
+      frame(fn, call.range, code, templates, blocks, previousCursor, bytes, call.used),
+    );
   }
 
   #return(value: RuntimeValue, bytes: number): void {
-    const frame = this.#frames.pop() as Frame;
-    this.#locals.length = frame.base;
-    this.#stackBytes -= frame.bytes;
+    const popped = this.#frames.pop() as Frame;
+    for (const block of popped.blocks) block?.kill();
+    this.#memory.restoreStack(popped.previousCursor);
+    this.#stackBytes -= popped.bytes;
     this.#push(value, bytes);
   }
 
@@ -460,14 +1012,18 @@ export class Interpreter {
   #library(fn: FunctionSymbol, args: Argument[], call: Instruction & { op: 'call' }): void {
     const name = fn.library?.name as string;
     if (name === 'exit') {
-      this.#status = exitStatus((args[0] as Argument).value as bigint);
+      this.#status = exitStatus(
+        this.#unboxScalar((args[0] as Argument).value, call.args[0] ?? call.range) as bigint,
+      );
       return;
     }
+    this.#taskReturnBytes = sizeOf(fn.type.returns);
     this.#task = (LIBRARY[name] as (call: LibraryCall) => Task)({
       args,
       ranges: call.args,
       range: call.range,
       steps: this.#steps,
+      memory: this.#memory,
       write: (byte, range) => this.#write(byte, range),
     });
   }
@@ -486,11 +1042,27 @@ function frame(
   fn: FunctionSymbol | undefined,
   call: Range,
   code: Instruction[],
-  base: number,
+  templates: Block[],
+  blocks: (Block | undefined)[],
+  previousCursor: bigint,
   bytes: number,
   used: boolean,
 ): Frame {
-  return { fn, call, code, pc: 0, base, bytes, used, epoch: 0, epochs: [], children: [] };
+  return {
+    fn,
+    call,
+    code,
+    pc: 0,
+    templates,
+    blocks,
+    previousCursor,
+    bytes,
+    used,
+    epoch: 0,
+    epochs: [],
+    children: [],
+    memSeq: new Map(),
+  };
 }
 
 /** The status Linux reports: the value modulo 256 (design/language.md#supported-by-phase). */
@@ -503,6 +1075,7 @@ function comparison(operator: ArithmeticOperator): boolean {
 }
 
 function checkedInteger(value: bigint, type: Type, range: Range): bigint {
+  if (type.kind !== 'scalar') throw new Error('expected scalar');
   const base = type.base as IntegerBaseType;
   if (isSigned(base)) {
     if (value < minOf(base) || value > maxOf(base)) {
@@ -556,9 +1129,10 @@ function arithmetic(
       default:
         throw new Error(`invalid float operator: ${operator}`);
     }
-    return type.base === 'float' ? Math.fround(res) : res;
+    return type.kind === 'scalar' && type.base === 'float' ? Math.fround(res) : res;
   }
 
+  if (type.kind !== 'scalar') throw new Error('expected scalar');
   const l = left as bigint;
   const r = right as bigint;
   const base = type.base as IntegerBaseType;

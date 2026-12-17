@@ -1,0 +1,25 @@
+{
+  "output": "",
+  "diagnostic": {
+    "code": "ub.uninitialized_read",
+    "args": { "name": "b" },
+    "range": {
+      "file": "main.c",
+      "start": { "line": 4, "column": 10 },
+      "end": { "line": 4, "column": 11 }
+    },
+    "stack": {
+      "frames": [
+        {
+          "function": "main",
+          "range": {
+            "file": "main.c",
+            "start": { "line": 4, "column": 10 },
+            "end": { "line": 4, "column": 11 }
+          }
+        }
+      ],
+      "total": 1
+    }
+  }
+}

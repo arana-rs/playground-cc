@@ -1,12 +1,12 @@
 {
   "output": "",
   "diagnostic": {
-    "code": "unsupported.conversion",
-    "args": { "conversion": "%p" },
+    "code": "limit.stack",
+    "args": { "limit": 8388608 },
     "range": {
       "file": "main.c",
-      "start": { "line": 4, "column": 10 },
-      "end": { "line": 4, "column": 14 }
+      "start": { "line": 7, "column": 10 },
+      "end": { "line": 7, "column": 13 }
     },
     "stack": {
       "frames": [
@@ -14,8 +14,8 @@
           "function": "main",
           "range": {
             "file": "main.c",
-            "start": { "line": 4, "column": 10 },
-            "end": { "line": 4, "column": 14 }
+            "start": { "line": 7, "column": 10 },
+            "end": { "line": 7, "column": 13 }
           }
         }
       ],

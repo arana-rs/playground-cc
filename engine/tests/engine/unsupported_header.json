@@ -2,11 +2,11 @@
   "output": "",
   "diagnostic": {
     "code": "unsupported.header",
-    "args": { "header": "<string.h>" },
+    "args": { "header": "<math.h>" },
     "range": {
       "file": "main.c",
       "start": { "line": 2, "column": 10 },
-      "end": { "line": 2, "column": 20 }
+      "end": { "line": 2, "column": 18 }
     }
   }
 }

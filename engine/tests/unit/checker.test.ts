@@ -126,10 +126,8 @@ int main() {
       expect(own.library).toBeUndefined();
     }
     expect(
-      construct(
-        `int putchar(int c) { return c; }\n#include <stdio.h>\n${main('return putchar("a");')}`,
-      ),
-    ).toBe('array');
+      code(`int putchar(int c) { return c; }\n#include <stdio.h>\n${main('return putchar("a");')}`),
+    ).toBe('type.argument_type');
   });
 
   it('reports names', () => {
@@ -177,10 +175,10 @@ int main() {
   });
 
   it('reports C11 library functions outside the subset, before undeclared names', () => {
-    expect(checkError(main('return strlen("x");'))).toMatchObject({
+    expect(checkError(main('return atoi("x");'))).toMatchObject({
       code: 'unsupported.function',
-      args: { name: 'strlen' },
-      range: { start: { column: 25 }, end: { column: 31 } },
+      args: { name: 'atoi' },
+      range: { start: { column: 25 }, end: { column: 29 } },
     });
     expect(inMain('return abs(1);')).toBe('unsupported.function');
     expect(code(`int abs(int);\n${main('return abs(1);')}`)).toBe('unsupported.function');
@@ -209,8 +207,8 @@ int main() {
     expect(inMain('int a; a + 1 = 2;')).toBe('type.not_assignable');
     expect(inMain('5++;')).toBe('type.not_assignable');
     // The target is checked as an expression first.
-    expect(construct(main('"a" = 1;'))).toBe('array');
-    expect(inMain('strlen("a") = 1;')).toBe('unsupported.function');
+    expect(inMain('"a" = 1;')).toBe('type.not_assignable');
+    expect(inMain('atoi("a") = 1;')).toBe('unsupported.function');
     expect(code(`int g(void);\n${main('g = 1;')}`)).toBe('type.not_assignable');
     expect(inMain('int a; a();')).toBe('type.not_callable');
     expect(code(`int g(void);\n${main('return g()();')}`)).toBe('type.not_callable');
@@ -236,21 +234,23 @@ int main() {
     });
     expect(code(`#include <stdio.h>\n${main('putchar("a");')}`)).toBe('type.argument_type');
     expect(code(`#include <stdlib.h>\n${main('exit("1");')}`)).toBe('type.argument_type');
-    expect(construct(`#include <stdio.h>\n${main('puts(0);')}`)).toBe('pointer');
+    expect(code(`#include <stdio.h>\n${main('puts(0);')}`)).toBeUndefined();
     expect(
       code(`#include <stdio.h>\n${main('printf("%d %s", 1, "x"); return 0;')}`),
     ).toBeUndefined();
   });
 
-  it('accepts string literals only as arguments of library functions', () => {
+  it('checks string literals as char arrays and pointers', () => {
     expect(checkError(main('int x = "a";'))).toMatchObject({
-      code: 'unsupported.construct',
-      args: { construct: 'array' },
-      range: { start: { column: 26 }, end: { column: 29 } },
+      code: 'type.incompatible_types',
+      args: { from: 'char *', to: 'int' },
     });
-    expect(construct(`int f(int x);\n${main('return f("a");')}`)).toBe('array');
-    expect(construct(`#include <stdio.h>\n${main('puts(1 ? "a" : "b");')}`)).toBe('array');
-    expect(construct(`int f(int, ...);\n${main('return f(1, "a");')}`)).toBe('array');
+    expect(code(`int f(int x);\n${main('return f("a");')}`)).toBe('type.argument_type');
+    expect(code(`#include <stdio.h>\n${main('puts(1 ? "a" : "b");')}`)).toBeUndefined();
+    expect(
+      code(`#include <stdio.h>\n${main('printf("%s", 1 ? "a" : "b"); return 0;')}`),
+    ).toBeUndefined();
+    expect(code(`int f(int, ...);\n${main('return f(1, "a");')}`)).toBe('name.undefined_function');
   });
 
   it('answers a function used as a value as a function pointer', () => {
@@ -306,13 +306,18 @@ int main() {
     expect(inMain('for (int f(void);;) ;')).toBe('syntax.for_declaration');
   });
 
-  it('accepts only the main forms of 0.1', () => {
+  it('accepts the main forms of 0.3', () => {
     expect(code('int main() { return 0; }')).toBeUndefined();
+    expect(code('int main(int argc, char *argv[]) { return argc + (argv != 0); }')).toBeUndefined();
+    expect(code('int main(int argc, char **argv) { return argc + (argv != 0); }')).toBeUndefined();
     expect(checkError('void main(void) { }')).toMatchObject({
       code: 'type.invalid_main',
       range: { start: { column: 1 }, end: { column: 16 } },
     });
     expect(code('int main(int argc) { return argc; }')).toBe('type.invalid_main');
+    expect(code('int main(int argc, const char **argv) { return argc; }')).toBe(
+      'type.invalid_main',
+    );
     expect(code('int main(int, ...);\nint main(void) { return 0; }')).toBe('type.invalid_main');
   });
 
@@ -356,12 +361,12 @@ int main() {
     // An operand, evaluated or not, is still checked as an expression.
     expect(inMain('switch (1) { case 0 && y: ; }')).toBe('name.undeclared');
     expect(inMain('switch (1) { case 1 || (1 = 2): ; }')).toBe('type.not_assignable');
-    expect(construct(main('switch (1) { case 1 ? 2 : "a": ; }'))).toBe('array');
-    expect(construct(main('switch (1) { case "a": ; }'))).toBe('array');
+    expect(inMain('switch (1) { case 1 ? 2 : "a": ; }')).toBe('type.incompatible_types');
+    expect(inMain('switch (1) { case "a": ; }')).toBe('type.expected_integer');
     expect(code(`void v(void) {}\n${main('switch (1) { case 0 ? v() : 3: ; }')}`)).toBe(
       'type.void_value',
     );
-    expect(inMain('switch (1) { case strlen("a"): ; }')).toBe('unsupported.function');
+    expect(inMain('switch (1) { case atoi("a"): ; }')).toBe('unsupported.function');
   });
 
   it('adds up string literals, globals, and static locals as static data', () => {
@@ -463,7 +468,7 @@ int main() {
       code: 'type.invalid_sizeof',
       args: { operator: '_Alignof' },
     });
-    expect(construct(main('return (int)sizeof("a");'))).toBe('array');
+    expect(inMain('return (int)sizeof("a");')).toBeUndefined();
     expect(inMain('int x = 1; (void)x; return 0;')).toBeUndefined();
 
     // Integer-only operations and 64-bit / float constant expressions.
@@ -491,6 +496,54 @@ int main() {
     expect(inMain('switch (1L) { case 9223372036854775807L + 1L: ; }')).toBe(
       'type.constant_overflow',
     );
+  });
+
+  it('checks phase 0.3 arrays, pointers, initializers, and pointer constraints', () => {
+    expect(inMain('int x = 1; return *x;')).toBe('type.not_pointer');
+    expect(inMain('int x = 1; return x[0];')).toBe('type.not_pointer');
+    expect(inMain('int a[3]; return a[1.5];')).toBe('type.expected_integer');
+    expect(inMain('return &(1 + 2);')).toBe('type.not_addressable');
+    expect(inMain('int a[];')).toBe('type.incomplete_type');
+    expect(inMain('void *p = 0; return *(int *)p;')).toBeUndefined();
+    expect(inMain('void *p = 0; *p;')).toBe('type.incomplete_type');
+    expect(inMain('void *p = 0; p + 1;')).toBe('type.incomplete_type');
+    expect(inMain('int a[-1];')).toBe('type.invalid_array_size');
+    expect(construct(main('int a[0];'))).toBe('extension');
+    expect(construct(main('int n = 2; int a[n];'))).toBe('vla');
+    expect(inMain('void a[3];')).toBe('type.invalid_array_element');
+    expect(inMain('int a[2][];')).toBe('type.invalid_array_element');
+    expect(code('int f(void)[3]; int main(void) { return 0; }')).toBe(
+      'type.function_returning_array',
+    );
+    expect(inMain('int a[2]; int b[2]; a = b;')).toBe('type.not_assignable');
+    expect(inMain('const int a[2] = {1, 2}; a[0] = 3;')).toBe('type.const_assign');
+    expect(inMain('const int *p = 0; *p = 1;')).toBe('type.const_assign');
+    expect(inMain('int a[2] = {1, 2, 3};')).toBe('type.invalid_initializer');
+    expect(inMain('char s[3] = "abcd";')).toBe('type.invalid_initializer');
+    expect(inMain('char s[3] = "abc"; return s[2];')).toBeUndefined();
+    expect(inMain('int a[2][2] = {1, 2, 3}; return a[1][1];')).toBeUndefined();
+    expect(inMain('int *p = 1;')).toBe('type.incompatible_types');
+    expect(inMain('const int x = 1; int *p = &x;')).toBe('type.incompatible_types');
+    expect(inMain('int x = 1; int *p = &x; char *q = p;')).toBe('type.incompatible_types');
+    expect(inMain('int x = 1; int *p = &x; void *v = p; return p < v;')).toBe(
+      'type.incompatible_types',
+    );
+    expect(inMain('int x = 1; int *p = &x; return p == (void *)0;')).toBeUndefined();
+    expect(inMain('int x = 1; int *p = &x; return -p;')).toBe('type.invalid_operands');
+    expect(inMain('int x = 1; int *p = &x; p + p;')).toBe('type.invalid_operands');
+    expect(inMain('int x = 1; int *p = &x; p * 2;')).toBe('type.invalid_operands');
+    expect(construct(main('int x = 1; int *p = (int *)x;'))).toBe('integer_to_pointer');
+    expect(inMain('int *p = (int *)1.5;')).toBe('type.incompatible_types');
+    expect(code('int a[]; int a[3] = {1, 2, 3}; int main(void) { return a[0]; }')).toBeUndefined();
+    expect(
+      code(
+        'int a[3]; int a[] = {1, 2}; int main(void) { _Static_assert(sizeof a == 12, "sz"); return 0; }',
+      ),
+    ).toBeUndefined();
+    expect(code('static int a[]; int main(void) { return 0; }')).toBe('type.incomplete_type');
+    expect(
+      code('int a[3] = {1, 2, 3}; int *p = a + 1; int main(void) { return *p; }'),
+    ).toBeUndefined();
   });
 
   it('charges one step per node and gives the same result in slices', () => {

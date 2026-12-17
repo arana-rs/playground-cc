@@ -1,0 +1,12 @@
+{
+  "output": "",
+  "diagnostic": {
+    "code": "unsupported.construct",
+    "args": { "construct": "extension" },
+    "range": {
+      "file": "main.c",
+      "start": { "line": 2, "column": 8 },
+      "end": { "line": 2, "column": 11 }
+    }
+  }
+}

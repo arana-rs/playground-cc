@@ -1,0 +1,25 @@
+{
+  "output": "",
+  "diagnostic": {
+    "code": "ub.const_write",
+    "args": { "name": "c" },
+    "range": {
+      "file": "main.c",
+      "start": { "line": 4, "column": 3 },
+      "end": { "line": 4, "column": 9 }
+    },
+    "stack": {
+      "frames": [
+        {
+          "function": "main",
+          "range": {
+            "file": "main.c",
+            "start": { "line": 4, "column": 3 },
+            "end": { "line": 4, "column": 9 }
+          }
+        }
+      ],
+      "total": 1
+    }
+  }
+}

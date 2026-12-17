@@ -1,0 +1,25 @@
+{
+  "output": "",
+  "diagnostic": {
+    "code": "ub.null_dereference",
+    "args": {},
+    "range": {
+      "file": "main.c",
+      "start": { "line": 3, "column": 10 },
+      "end": { "line": 3, "column": 12 }
+    },
+    "stack": {
+      "frames": [
+        {
+          "function": "main",
+          "range": {
+            "file": "main.c",
+            "start": { "line": 3, "column": 10 },
+            "end": { "line": 3, "column": 12 }
+          }
+        }
+      ],
+      "total": 1
+    }
+  }
+}

@@ -73,14 +73,15 @@ const construct = (text: string): string | number | undefined => {
 const inMain = (body: string) => construct(`int main(void) { ${body} }`);
 
 const name = (n: string) => ({ kind: 'name', name: n });
-const typeName = (base: string, extra: Record<string, unknown> = {}) => ({
+const typeName = (base: string, extra: Record<string, unknown> = {}, parts: unknown[] = []) => ({
   kind: 'type_name',
-  type: { base, ...extra },
+  base: { kind: 'scalar', base, ...extra },
+  parts,
 });
-const constant = (value: number | bigint, base = typeof value === 'number' ? 'int' : 'int') => ({
+const constant = (value: number | bigint, base = 'int') => ({
   kind: 'constant',
   value: typeof value === 'number' && base !== 'float' && base !== 'double' ? BigInt(value) : value,
-  type: { base },
+  type: { kind: 'scalar', base },
 });
 
 describe('Parser', () => {
@@ -96,10 +97,13 @@ describe('Parser', () => {
         declarators: [
           {
             name: 'add',
-            functions: [
+            parts: [
               {
-                params: [{ type: typeName('int'), name: 'a' }, { type: typeName('int') }],
-                variadic: false,
+                kind: 'function',
+                params: {
+                  params: [{ type: typeName('int'), name: 'a' }, { type: typeName('int') }],
+                  variadic: false,
+                },
               },
             ],
           },
@@ -108,13 +112,19 @@ describe('Parser', () => {
       {
         kind: 'function',
         type: typeName('void'),
-        declarator: { name: 'f', functions: [{ params: [], variadic: false }] },
+        declarator: {
+          name: 'f',
+          parts: [{ kind: 'function', params: { params: [], variadic: false } }],
+        },
         body: { kind: 'block', items: [] },
       },
       {
         kind: 'function',
         type: typeName('int'),
-        declarator: { name: 'main', functions: [{ params: [], variadic: false }] },
+        declarator: {
+          name: 'main',
+          parts: [{ kind: 'function', params: { params: [], variadic: false } }],
+        },
         body: { kind: 'block', items: [{ kind: 'return', value: constant(0n, 'int') }] },
       },
     ]);
@@ -141,20 +151,23 @@ describe('Parser', () => {
       kind: 'declaration',
       type: typeName('int'),
       declarators: [
-        { name: 'a', functions: [], init: constant(1n, 'int') },
-        { name: 'b', functions: [] },
-        { name: 'c', functions: [], init: { kind: 'list', items: [constant(2n, 'int')] } },
+        { name: 'a', parts: [], init: constant(1n, 'int') },
+        { name: 'b', parts: [] },
+        { name: 'c', parts: [], init: { kind: 'list', items: [constant(2n, 'int')] } },
       ],
     });
-    expect(statement('int (x);')).toMatchObject({ declarators: [{ name: 'x', functions: [] }] });
+    expect(statement('int (x);')).toMatchObject({ declarators: [{ name: 'x', parts: [] }] });
     expect(statement('int f(void), (g)(int);')).toMatchObject({
       declarators: [
         { name: 'f' },
-        { name: 'g', functions: [{ params: [{ type: typeName('int') }] }] },
+        {
+          name: 'g',
+          parts: [{ kind: 'function', params: { params: [{ type: typeName('int') }] } }],
+        },
       ],
     });
     expect(shape(parse('int f(int, ...);').unit.items[0])).toMatchObject({
-      declarators: [{ functions: [{ variadic: true }] }],
+      declarators: [{ parts: [{ kind: 'function', params: { variadic: true } }] }],
     });
   });
 
@@ -163,7 +176,7 @@ describe('Parser', () => {
       kind: 'declaration',
       storage: 'static',
       type: typeName('unsigned long long', { const: true }),
-      declarators: [{ name: 'x', functions: [], init: constant(1n, 'unsigned long long') }],
+      declarators: [{ name: 'x', parts: [], init: constant(1n, 'unsigned long long') }],
     });
     expect(
       shape(
@@ -185,12 +198,12 @@ describe('Parser', () => {
       {
         kind: 'declaration',
         type: typeName('int', { alias: 'int32_t' }),
-        declarators: [{ name: 'a', functions: [] }],
+        declarators: [{ name: 'a', parts: [] }],
       },
       {
         kind: 'declaration',
         type: typeName('unsigned long', { alias: 'size_t' }),
-        declarators: [{ name: 'b', functions: [] }],
+        declarators: [{ name: 'b', parts: [] }],
       },
     ]);
     expect(shape(parse('_Static_assert(1, "ok");').unit.items[0])).toEqual({
@@ -419,6 +432,74 @@ describe('Parser', () => {
     expect(inMain('do ; for')).toBe('syntax.expected_token');
   });
 
+  it('parses phase 0.3 arrays, pointers, pointer expressions, and subscripts', () => {
+    expect(statement('int a[2][3];')).toMatchObject({
+      declarators: [
+        {
+          name: 'a',
+          parts: [
+            { kind: 'array', size: constant(2) },
+            { kind: 'array', size: constant(3) },
+          ],
+        },
+      ],
+    });
+    expect(statement('const int * const *p;')).toMatchObject({
+      type: typeName('int', { const: true }),
+      declarators: [
+        {
+          name: 'p',
+          parts: [
+            { kind: 'pointer', const: false },
+            { kind: 'pointer', const: true },
+          ],
+        },
+      ],
+    });
+    expect(statement('int (*p)[3];')).toMatchObject({
+      type: typeName('int'),
+      declarators: [
+        {
+          name: 'p',
+          parts: [
+            { kind: 'pointer', const: false },
+            { kind: 'array', size: constant(3) },
+          ],
+        },
+      ],
+    });
+    expect(statement('int *a[3];')).toMatchObject({
+      type: typeName('int'),
+      declarators: [
+        {
+          name: 'a',
+          parts: [
+            { kind: 'array', size: constant(3) },
+            { kind: 'pointer', const: false },
+          ],
+        },
+      ],
+    });
+    expect(parse('int *f(void) { return 0; }').unit.items[0]).toMatchObject({
+      kind: 'function',
+      declarator: {
+        name: 'f',
+        parts: [{ kind: 'function' }, { kind: 'pointer', const: false }],
+      },
+    });
+    expect(expression('(const char *)0')).toMatchObject({
+      kind: 'cast',
+      type: typeName('char', { const: true }, [{ kind: 'pointer', const: false }]),
+    });
+    expect(expression('*&a[i]')).toEqual({
+      kind: 'deref',
+      operand: {
+        kind: 'address',
+        operand: { kind: 'subscript', left: name('a'), right: name('i') },
+      },
+    });
+  });
+
   it('answers constructs of later phases with their keys', () => {
     expect(construct('typedef int t;')).toBe('typedef');
     expect(construct('extern int x;')).toBe('extern');
@@ -427,19 +508,15 @@ describe('Parser', () => {
       range: { start: { column: 1 }, end: { column: 24 } },
     });
     expect(construct('enum e;')).toBe('enum');
-    expect(inMain('int a[3];')).toBe('array');
-    expect(inMain('a[0] = 1;')).toBe('array');
-    expect(construct('int f(int a[]);')).toBe('array');
-    expect(inMain('int *p;')).toBe('pointer');
-    expect(inMain('return *p;')).toBe('pointer');
-    expect(inMain('f(&x);')).toBe('pointer');
-    expect(inMain('int (*p);')).toBe('pointer');
     expect(inMain('x.y = 1;')).toBe('member_access');
     expect(inMain('x->y = 1;')).toBe('member_access');
     expect(inMain('int x = { .y = 1 };')).toBe('designated_initializer');
     expect(inMain('int x = { [0] = 1 };')).toBe('designated_initializer');
     expect(inMain('int (*f)(int);')).toBe('function_pointer');
     expect(construct('int g(int f(int));')).toBe('function_pointer');
+    expect(inMain('int * restrict p;')).toBe('restrict');
+    expect(inMain('int * volatile p;')).toBe('volatile');
+    expect(construct('void f(int a[*]);')).toBe('vla');
   });
 
   it('answers constructs not supported at all with their keys', () => {
@@ -462,10 +539,7 @@ describe('Parser', () => {
     expect(inMain('long double d;')).toBe('long_double');
     expect(inMain('double long d;')).toBe('long_double');
     expect(inMain('++(int){1};')).toBe('compound_literal');
-    expect(parseError('int main(void) { int **p, q; }')).toMatchObject({
-      args: { construct: 'pointer' },
-      range: { start: { column: 22 }, end: { column: 25 } },
-    });
+    expect(parseError('int main(void) { int **p, q; }')).toBeUndefined();
     expect(parseError('int main(void) {\n  int g(void) { return 1; }\n}')).toMatchObject({
       args: { construct: 'extension' },
       range: { start: { line: 2, column: 3 }, end: { line: 2, column: 28 } },

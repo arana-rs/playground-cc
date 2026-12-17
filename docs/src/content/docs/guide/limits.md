@@ -1,6 +1,6 @@
 ---
 title: Run limits
-description: The limits of a run in playground-cc 0.2.
+description: The limits of a run in playground-cc 0.3.
 sidebar:
   order: 3
 ---
@@ -20,7 +20,8 @@ diagnostic.
 | Nesting of expressions, statements and declarators | 256 levels | `limit.nesting` |
 
 - A step is one operation: one operator, one jump, one call or one return. A
-  library function takes one step per byte it reads or writes.
+  library function and a local array initializer take one step per byte they
+  process.
 - An endless loop ends at the step limit, in a few seconds, if you do not stop
   it first.
 - Two values only shorten what is shown: a diagnostic shows up to 100 stack

@@ -1,6 +1,6 @@
 ---
 title: Diagnostics
-description: Every diagnostic playground-cc 0.2 can show, and what it means.
+description: Every diagnostic playground-cc 0.3 can show, and what it means.
 sidebar:
   order: 4
 ---
@@ -69,11 +69,19 @@ A value, call or declaration does not fit the types C requires. Before the run.
 |---|---|
 | `type.void_object` | The variable ‘{name}’ cannot have type ‘void’. |
 | `type.void_value` | A ‘void’ expression has no value to use. |
-| `type.not_assignable` | Only a variable can be assigned, incremented or decremented. |
+| `type.not_assignable` | Cannot assign, increment or decrement this value: it is not modifiable. |
 | `type.const_assign` | Cannot modify the ‘const’ variable ‘{name}’. |
 | `type.expected_integer` | Expected an integer, not ‘{type}’. |
 | `type.invalid_sizeof` | Cannot apply ‘{operator}’ to this type. |
 | `type.static_assert` | Static assertion failed: {message} |
+| `type.not_pointer` | Cannot dereference or subscript type ‘{type}’. |
+| `type.not_addressable` | Cannot take the address of this expression. |
+| `type.incomplete_type` | Type ‘{type}’ is incomplete here. |
+| `type.invalid_array_size` | Array size cannot be negative. |
+| `type.invalid_array_element` | An array cannot have element type ‘{type}’. |
+| `type.function_returning_array` | ‘{name}’ cannot return an array. |
+| `type.incompatible_types` | Incompatible types: cannot use ‘{from}’ as ‘{to}’. |
+| `type.invalid_operands` | Invalid operands for operator ‘{operator}’. |
 | `type.not_callable` | Only a function can be called. |
 | `type.too_few_arguments` | Too few arguments in the call to ‘{function}’. |
 | `type.too_many_arguments` | Too many arguments in the call to ‘{function}’. |
@@ -84,7 +92,7 @@ A value, call or declaration does not fit the types C requires. Before the run.
 | `type.invalid_void_parameter` | ‘void’ can only be the whole parameter list. |
 | `type.function_returning_function` | ‘{name}’ cannot return a function. |
 | `type.invalid_initializer` | This initializer does not fit what it initializes. |
-| `type.invalid_main` | ‘main’ must be ‘int main(void)’ or ‘int main()’. |
+| `type.invalid_main` | ‘main’ must be ‘int main(void)’, ‘int main()’ or ‘int main(int argc, char *argv[])’. |
 | `type.not_constant` | This expression must be a constant expression. |
 | `type.constant_overflow` | This constant expression overflows or is out of range. |
 | `type.duplicate_case` | Two ‘case’ labels with the value {value}. |
@@ -120,6 +128,13 @@ The program did something C leaves undefined. A native build could print anythin
 | `ub.float_conversion` | Floating-point value does not fit in ‘{type}’. |
 | `ub.uninitialized_read` | ‘{name}’ is read before it has a value. |
 | `ub.unsequenced` | ‘{name}’ is modified and used again with no sequence point between them. |
+| `ub.out_of_bounds` | Out-of-bounds access on ‘{name}’: offset {offset} is outside {size} bytes. |
+| `ub.null_dereference` | Null pointer dereference or invalid arithmetic on NULL. |
+| `ub.invalid_pointer` | Using an invalid pointer. |
+| `ub.dangling_pointer` | Using a pointer to ‘{name}’ after its lifetime has ended. |
+| `ub.string_literal_write` | Cannot write into a string literal. |
+| `ub.const_write` | Cannot write into the ‘const’ object ‘{name}’. |
+| `ub.overlapping_copy` | Overlapping source and destination in ‘{function}’. |
 | `ub.missing_return` | ‘{function}’ ended without ‘return’, but its value is used. |
 | `ub.format_mismatch` | ‘{conversion}’ does not take an argument of type ‘{type}’. |
 | `ub.format_missing_argument` | ‘{conversion}’ has no argument. |

@@ -131,7 +131,7 @@ describe('end of a run', () => {
     const cases: [Diagnostic, string][] = [
       [{ code: 'unsupported.construct', args: { construct: 'cast' } }, 'Not supported: casts.'],
       [{ code: 'unsupported.construct', args: { construct: 'char' } }, 'Not supported: ‘char’.'],
-      [{ code: 'ub.out_of_bounds' as Diagnostic['code'], args: {} }, 'Error ub.out_of_bounds.'],
+      [{ code: 'ub.use_after_free' as Diagnostic['code'], args: {} }, 'Error ub.use_after_free.'],
       [
         { code: 'name.undeclared', args: { name: `a${ch(0x202e)}b` } },
         '‘aU+202Eb’ is not declared.',
@@ -233,6 +233,36 @@ describe('links, markers and the editor', () => {
       if (node !== undefined) rendered.push(node);
     });
     expect(rendered.map((node) => node.textContent)).toEqual(['#error xU+202Ey']);
+  });
+
+  it('formats named and unnamed diagnostics with numeric size and offset args', () => {
+    const { runner, console } = started();
+    act(() =>
+      runner.last.ended({
+        reason: 'diagnostic',
+        diagnostic: {
+          code: 'ub.out_of_bounds',
+          args: { size: 1000, offset: 1200, name: 'buf' },
+          range: at(1, 1, 3),
+        },
+      }),
+    );
+    expect(console.textContent).toContain(
+      'Out-of-bounds access on ‘buf’: offset 1,200 is outside 1,000 bytes.',
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Run' }));
+    act(() =>
+      runner.last.ended({
+        reason: 'diagnostic',
+        diagnostic: {
+          code: 'ub.out_of_bounds',
+          args: { size: 4, offset: 4 },
+          range: at(1, 1, 3),
+        },
+      }),
+    );
+    expect(console.textContent).toContain('Out-of-bounds access: offset 4 is outside 4 bytes.');
   });
 
   it('does not mark a diagnostic without a range', () => {

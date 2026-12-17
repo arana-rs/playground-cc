@@ -8,7 +8,7 @@ type Message = (params?: Record<string, string>) => string;
 const messages = m as unknown as Record<string, Message | undefined>;
 
 /** Args that are counts or sizes, formatted with the locale; every other arg goes as written. */
-const NUMBER_ARGS = new Set(['limit', 'position']);
+const NUMBER_ARGS = new Set(['limit', 'offset', 'position', 'size']);
 
 export function formatNumber(value: number): string {
   return new Intl.NumberFormat(getLocale()).format(value);
@@ -32,7 +32,10 @@ function construct(key: string): string {
 
 /** A diagnostic's message, or the generic one with its code when the code has none. */
 export function messageOf(diagnostic: Diagnostic): string {
-  const message = messageFunction(diagnostic.code);
+  const message =
+    (diagnostic.args.name === undefined
+      ? messageFunction(`${diagnostic.code}_unnamed`)
+      : undefined) ?? messageFunction(diagnostic.code);
   if (message === undefined) return m.diagnostic_unknown({ code: diagnostic.code });
   const params: Record<string, string> = {};
   for (const [name, value] of Object.entries(diagnostic.args)) {
