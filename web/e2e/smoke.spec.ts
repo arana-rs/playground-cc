@@ -114,9 +114,11 @@ test.describe('the page', () => {
     await page.goto('/');
   });
 
-  test('runs hello world in the Worker', async ({ page }) => {
+  test('runs the starter program in the Worker', async ({ page }) => {
     await page.getByRole('button', { name: 'Run' }).click();
-    await expect(consoleRegion(page)).toHaveText(/^Hello, world!\nProgram exited with status 0\.$/);
+    await expect(consoleRegion(page)).toHaveText(
+      /^Hello, world!\ndouble \(64 bits, 15 digits\): 3\.14159265 \| float: 3\.14159274\nmask: 0x0f \(ready: 1\)\nProgram exited with status 0\.$/,
+    );
   });
 
   test('stops an infinite loop', async ({ page }) => {

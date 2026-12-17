@@ -11,8 +11,8 @@ así que un programa largo o infinito nunca congela la página.
 
 ## Escribir y ejecutar
 
-- Escribe tu programa en el editor de la izquierda. Empieza con un programa hola
-  mundo. Resalta el C y empareja las llaves, y no completa el código por ti.
+- Escribe tu programa en el editor de la izquierda. Empieza con un programa de
+  ejemplo. Resalta el C y empareja las llaves, y no completa el código por ti.
 - Pulsa **Ejecutar**, o **Ctrl+Enter** (**⌘+Enter** en macOS) en cualquier parte
   de la página. Mientras el programa se ejecuta, el editor es de solo lectura,
   así que cada línea a la que apunta un diagnóstico es el código que se ejecutó.

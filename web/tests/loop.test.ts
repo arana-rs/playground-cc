@@ -1,5 +1,6 @@
 import { Run } from 'engine';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { STARTER_PROGRAM } from '../src/starter';
 import { WorkerLoop } from '../src/worker/loop';
 import type { FromWorker } from '../src/worker/protocol';
 import { Queue } from './queue';
@@ -37,6 +38,16 @@ describe('WorkerLoop', () => {
       { type: 'output', runId: 1, text: 'Hello, world!\n' },
       { type: 'ended', runId: 1, reason: 'exit', status: 3 },
     ]);
+  });
+
+  it('runs the starter program cleanly through the engine', () => {
+    const { queue, messages, run } = setup();
+    run(1, STARTER_PROGRAM);
+    queue.run();
+    expect(text(messages)).toBe(
+      'Hello, world!\ndouble (64 bits, 15 digits): 3.14159265 | float: 3.14159274\nmask: 0x0f (ready: 1)\n',
+    );
+    expect(messages.at(-1)).toEqual({ type: 'ended', runId: 1, reason: 'exit', status: 0 });
   });
 
   it('sends output once per slice, and yields between slices', () => {

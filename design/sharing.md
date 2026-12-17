@@ -18,7 +18,7 @@ How a program leaves the browser and comes back: a share link or an exported fil
   - decompression counts the bytes the `DecompressionStream` produces, all chunks together, and stops once they pass the largest JSON a valid program can take: the source size limit and the longest names for the most files, every character escaped at its longest, plus the format's fixed parts;
   - the parsed program must then pass the [file-name rule](#file-names) and fit the source size limit, all texts together.
 - **Refused with a notice**, leaving the editor as it was: a link too long, too large once decompressed, malformed, of an unknown version, with no files, with more files than the file limit, or with a file name the [file-name rule](#file-names) rejects.
-- **The saved code** stays as it was while the shared program is only viewed ([frontend](frontend.md#saving-the-code)). The first edit asks for confirmation when the saved code is the user's own (not the hello world program and not the same as the shared one); once confirmed, the shared program replaces it, and the fragment is removed from the address bar so a reload shows the user's code.
+- **The saved code** stays as it was while the shared program is only viewed ([frontend](frontend.md#saving-the-code)). The first edit asks for confirmation when the saved code is the user's own (not the starter program and not the same as the shared one); once confirmed, the shared program replaces it, and the fragment is removed from the address bar so a reload shows the user's code.
 - **A new fragment while the page is open** (`hashchange`) is opened the same way.
 - **During a run, debug session or memory view session**, a link is not opened: a notice asks to stop or close it first.
 

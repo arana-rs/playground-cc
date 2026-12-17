@@ -16,11 +16,11 @@ import { SameWidth } from './components/SameWidth';
 import { Settings } from './components/Settings';
 import { statusText, TopBar } from './components/TopBar';
 import { formatNumber, messageOf } from './diagnostics';
-import { HELLO_WORLD } from './hello';
 import { m } from './paraglide/messages';
 import { getLocale, type Locale } from './paraglide/runtime';
 import { applyTheme, chooseLocale, chooseTheme, storedTheme, type Theme } from './preferences';
 import { isRunShortcut } from './shortcut';
+import { STARTER_PROGRAM } from './starter';
 import { useMediaQuery } from './useMediaQuery';
 import { type RunControl, type RunStatus, useRun } from './useRun';
 
@@ -106,7 +106,7 @@ function PhoneTabs({
 
 /** The one page: the top bar, then the editor and the console, side by side or as tabs. */
 export function App({ runner }: { runner: RunControl }) {
-  const code = useRef(HELLO_WORLD);
+  const code = useRef(STARTER_PROGRAM);
   const editor = useRef<EditorHandle>(null);
   const area = useRef<HTMLElement>(null);
   const { status, output, start, stop } = useRun(runner);
@@ -207,7 +207,7 @@ export function App({ runner }: { runner: RunControl }) {
         >
           <Editor
             ref={editor}
-            initial={HELLO_WORLD}
+            initial={STARTER_PROGRAM}
             label={m.editor_label()}
             readOnly={status.kind === 'running'}
             marker={marker}

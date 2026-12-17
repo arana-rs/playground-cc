@@ -35,9 +35,9 @@ The base of the web app: technologies, the single page, diagnostics, preferences
 
 ## Saving the code
 
-- The code is saved in `localStorage` on every change, after a short pause in typing, and restored when the page loads (0.6). With nothing saved, the page starts with a hello world program.
+- The code is saved in `localStorage` on every change, after a short pause in typing, and restored when the page loads (0.6). With nothing saved, the page starts with a starter program.
 - When `localStorage` is unavailable or full, the playground keeps working and shows a notice that the code will not survive a reload.
-- Saved data that cannot be read is replaced by the hello world program.
+- Saved data that cannot be read is replaced by the starter program.
 - Two tabs save to the same place: the last one to save wins, with no live sync between them.
 - A share link (0.11, 1.0) opens its program without overwriting the saved code; the saved code is replaced only once the user edits the shared one, after a confirmation when the saved code is the user's own ([sharing](sharing.md#opening-a-link)).
 - Saved code is never migrated: code that a new release no longer accepts gets its diagnostics when it runs.

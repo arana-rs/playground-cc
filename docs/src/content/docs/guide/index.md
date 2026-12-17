@@ -11,7 +11,7 @@ never freezes the page.
 
 ## Write and run
 
-- Write your program in the editor on the left. It starts with a hello world
+- Write your program in the editor on the left. It starts with a starter
   program. It highlights C and matches brackets, and does not complete code for
   you.
 - Press **Run**, or **Ctrl+Enter** (**⌘+Enter** on macOS) anywhere on the page.
