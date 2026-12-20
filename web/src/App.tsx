@@ -39,6 +39,14 @@ function announcementOf(status: RunStatus, previous?: RunStatus): string | undef
       }
       if (!previous.waitingInput && status.waitingInput) return m.status_waiting_input();
       return undefined;
+    case 'paused':
+      if (previous?.kind === 'paused') return undefined;
+      return status.location !== undefined
+        ? `${m.status_paused()} (${m.console_range({
+            line: formatNumber(status.location.start.line),
+            column: formatNumber(status.location.start.column),
+          })})`
+        : m.status_paused();
     case 'exited': {
       const exited = m.console_exited({ status: formatNumber(status.status) });
       if (status.leaks === undefined) return exited;
@@ -138,7 +146,21 @@ export function App({ runner }: { runner: RunControl }) {
   const dirty = useRef(false);
   const editor = useRef<EditorHandle>(null);
   const area = useRef<HTMLElement>(null);
-  const { status, entries, inputClosed, start, sendInput, endInput, stop } = useRun(runner);
+  const {
+    status,
+    entries,
+    inputClosed,
+    debugDiagnostic,
+    debugging,
+    commandInFlight,
+    start,
+    startDebug,
+    sendCommand,
+    sendInput,
+    endInput,
+    stop,
+    pause,
+  } = useRun(runner);
   /** The diagnostic marked in the editor: until the code changes or the next run starts. */
   const [marked, setMarked] = useState<Diagnostic>();
   const [locale, setLocale] = useState<Locale>(getLocale);
@@ -170,6 +192,20 @@ export function App({ runner }: { runner: RunControl }) {
     prevStatus.current = status;
     if (text !== undefined) setAnnouncement((before) => ({ text, count: before.count + 1 }));
   }, [status]);
+
+  const prevDebugDiagnostic = useRef<Diagnostic>(undefined);
+  useEffect(() => {
+    if (debugDiagnostic !== undefined) {
+      setMarked(debugDiagnostic.range !== undefined ? debugDiagnostic : undefined);
+    } else if (
+      debugging ||
+      (prevDebugDiagnostic.current !== undefined && status.kind !== 'diagnostic')
+    ) {
+      setMarked(undefined);
+    }
+    prevDebugDiagnostic.current = debugDiagnostic;
+  }, [debugDiagnostic, debugging, status.kind]);
+
   // biome-ignore lint/correctness/useExhaustiveDependencies: the message is translated, so it follows the language.
   const marker = useMemo<Marker | undefined>(
     () =>
@@ -206,6 +242,11 @@ export function App({ runner }: { runner: RunControl }) {
     if (phone) setTab('console');
     start(code.current);
   };
+  const debug = () => {
+    setMarked(undefined);
+    if (phone) setTab('console');
+    startDebug(code.current);
+  };
   const reveal = (range: Range) => {
     // On phones the editor shows first, so it can take the focus.
     if (phone) flushSync(() => setTab('code'));
@@ -213,8 +254,8 @@ export function App({ runner }: { runner: RunControl }) {
   };
 
   // Ctrl+Enter anywhere on the page, before CodeMirror's own binding for those keys sees it.
-  const latest = useRef({ status, run, stop });
-  latest.current = { status, run, stop };
+  const latest = useRef({ status, debugging, run, stop });
+  latest.current = { status, debugging, run, stop };
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (!isRunShortcut(event)) return;
@@ -222,7 +263,8 @@ export function App({ runner }: { runner: RunControl }) {
       event.stopPropagation();
       // A held key repeats; it would turn a Run into a Stop a second later.
       if (event.repeat) return;
-      const { status, run, stop } = latest.current;
+      const { status, debugging, run, stop } = latest.current;
+      if (debugging) return;
       if (status.kind !== 'running') run();
       else if (status.stoppable) stop();
     };
@@ -236,6 +278,7 @@ export function App({ runner }: { runner: RunControl }) {
         status={status}
         showStatus={!phone}
         onRun={run}
+        onDebug={debug}
         onStop={stop}
         settings={
           <Settings
@@ -269,8 +312,9 @@ export function App({ runner }: { runner: RunControl }) {
             ref={editor}
             initial={initial.code}
             label={m.editor_label()}
-            readOnly={status.kind === 'running'}
+            readOnly={status.kind === 'running' || status.kind === 'paused'}
             marker={marker}
+            pausedLine={status.kind === 'paused' ? status.location?.start.line : undefined}
             onChange={(text) => {
               code.current = text;
               setMarked(undefined);
@@ -291,8 +335,11 @@ export function App({ runner }: { runner: RunControl }) {
             status={status}
             inputClosed={inputClosed}
             visible={!phone || tab === 'console'}
+            commandInFlight={commandInFlight}
             onSendInput={sendInput}
             onEndInput={endInput}
+            onSendCommand={sendCommand}
+            onPause={pause}
             onReveal={reveal}
           />
         </div>

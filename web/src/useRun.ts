@@ -1,5 +1,6 @@
-// The state of the runs: the status the top bar shows and the output the console shows.
-import type { Diagnostic, LeakReport, SourceInput } from 'engine';
+// The state of the runs and debug sessions: the status the top bar shows and the entries the
+// console shows.
+import type { DebugAnswer, Diagnostic, LeakReport, Range, SourceInput } from 'engine';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { RunCallbacks } from './runner';
 import type { RunEnded } from './worker/protocol';
@@ -7,6 +8,8 @@ import type { RunEnded } from './worker/protocol';
 /** What the UI needs of the Runner. */
 export interface RunControl {
   run(files: SourceInput[], callbacks: RunCallbacks): void;
+  debug(files: SourceInput[], callbacks: RunCallbacks): void;
+  sendCommand(text: string): void;
   sendInput(text: string): void;
   endInput(): void;
   stop(): void;
@@ -18,17 +21,26 @@ export interface RunControl {
  */
 export const STOP_DELAY_MS = 1000;
 
+/**
+ * Brief delay before showing "Running" for an in-flight debugger command so synchronous commands
+ * like `print` do not flicker between Paused and Running.
+ */
+const COMMAND_RUNNING_DELAY_MS = 25;
+
 export type RunStatus =
   | { kind: 'ready' }
-  /** `stoppable` once the run has lasted {@link STOP_DELAY_MS}. */
-  | { kind: 'running'; stoppable: boolean; waitingInput: boolean }
+  /** `stoppable` once a plain run has lasted {@link STOP_DELAY_MS}; `debug` during a debug session. */
+  | { kind: 'running'; stoppable: boolean; waitingInput: boolean; debug?: boolean }
+  | { kind: 'paused'; location?: Range }
   | { kind: 'exited'; status: number; leaks?: LeakReport }
   | { kind: 'stopped' }
   | { kind: 'diagnostic'; diagnostic: Diagnostic };
 
 export type ConsoleEntry =
   | { readonly kind: 'output'; readonly chunks: readonly string[] }
-  | { readonly kind: 'input'; readonly text: string };
+  | { readonly kind: 'input'; readonly text: string }
+  | { readonly kind: 'command'; readonly text: string }
+  | { readonly kind: 'answer'; readonly item: DebugAnswer };
 
 function ended(end: RunEnded): RunStatus {
   switch (end.reason) {
@@ -68,23 +80,52 @@ function appendOutput(entries: readonly ConsoleEntry[], text: string): readonly 
   return [...entries, { kind: 'output', chunks: [text] }];
 }
 
+function appendAnswers(
+  entries: readonly ConsoleEntry[],
+  items: readonly DebugAnswer[],
+): readonly ConsoleEntry[] {
+  if (items.length === 0) return entries;
+  return [...entries, ...items.map((item): ConsoleEntry => ({ kind: 'answer', item }))];
+}
+
 export function useRun(runner: RunControl) {
   const [status, setStatus] = useState<RunStatus>({ kind: 'ready' });
-  /** Program output chunks interleaved with user input echoes. */
+  /** Program output chunks interleaved with input echoes, commands, and debugger answers. */
   const [entries, setEntries] = useState<readonly ConsoleEntry[]>([]);
   const [inputClosed, setInputClosed] = useState(false);
+  /** Runtime diagnostic reported during the current debug pause, if any. */
+  const [debugDiagnostic, setDebugDiagnostic] = useState<Diagnostic>();
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const commandTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const commandInFlight = useRef(false);
 
-  useEffect(() => () => clearTimeout(timer.current), []);
+  const clearCommandTimer = useCallback(() => {
+    clearTimeout(commandTimer.current);
+    commandTimer.current = undefined;
+  }, []);
+
+  useEffect(
+    () => () => {
+      clearTimeout(timer.current);
+      clearTimeout(commandTimer.current);
+    },
+    [],
+  );
 
   const start = useCallback(
     (code: string) => {
+      clearCommandTimer();
+      commandInFlight.current = false;
+      setDebugDiagnostic(undefined);
       setEntries([]);
       setInputClosed(false);
       setStatus({ kind: 'running', stoppable: false, waitingInput: false });
       clearTimeout(timer.current);
       timer.current = setTimeout(
-        () => setStatus((now) => (now.kind === 'running' ? { ...now, stoppable: true } : now)),
+        () =>
+          setStatus((now) =>
+            now.kind === 'running' && !now.debug ? { ...now, stoppable: true } : now,
+          ),
         STOP_DELAY_MS,
       );
       runner.run([{ name: 'main.c', text: code }], {
@@ -93,12 +134,96 @@ export function useRun(runner: RunControl) {
           setStatus((now) => (now.kind === 'running' ? { ...now, waitingInput: true } : now)),
         ended: (end) => {
           clearTimeout(timer.current);
+          clearCommandTimer();
+          commandInFlight.current = false;
           setStatus(ended(end));
         },
       });
     },
-    [runner],
+    [runner, clearCommandTimer],
   );
+
+  const startDebug = useCallback(
+    (code: string) => {
+      clearTimeout(timer.current);
+      clearCommandTimer();
+      commandInFlight.current = false;
+      setDebugDiagnostic(undefined);
+      setEntries([]);
+      setInputClosed(false);
+      setStatus({ kind: 'running', stoppable: false, waitingInput: false, debug: true });
+      runner.debug([{ name: 'main.c', text: code }], {
+        output: (text) => {
+          clearCommandTimer();
+          if (commandInFlight.current) {
+            setStatus((now) =>
+              now.kind === 'paused'
+                ? { kind: 'running', stoppable: false, waitingInput: false, debug: true }
+                : now,
+            );
+          }
+          setEntries((before) => appendOutput(before, text));
+        },
+        waitingInput: () => {
+          clearCommandTimer();
+          setStatus({ kind: 'running', stoppable: false, waitingInput: true, debug: true });
+        },
+        answers: (items) => {
+          for (const item of items) {
+            if (item.kind === 'program_starting') {
+              clearCommandTimer();
+              setDebugDiagnostic(undefined);
+              setInputClosed(false);
+              if (commandInFlight.current) {
+                setStatus({ kind: 'running', stoppable: false, waitingInput: false, debug: true });
+              }
+            } else if (item.kind === 'program_killed') {
+              setDebugDiagnostic(undefined);
+            } else if (item.kind === 'diagnostic') {
+              setDebugDiagnostic(item.diagnostic);
+            }
+          }
+          setEntries((before) => appendAnswers(before, items));
+        },
+        prompt: (location) => {
+          clearCommandTimer();
+          commandInFlight.current = false;
+          setInputClosed(false);
+          setStatus({ kind: 'paused', ...(location !== undefined && { location }) });
+        },
+        ended: (end) => {
+          clearTimeout(timer.current);
+          clearCommandTimer();
+          commandInFlight.current = false;
+          setDebugDiagnostic(undefined);
+          setStatus(ended(end));
+        },
+      });
+    },
+    [runner, clearCommandTimer],
+  );
+
+  const sendCommand = useCallback(
+    (text: string) => {
+      setEntries((before) => [...before, { kind: 'command', text }]);
+      setInputClosed(false);
+      commandInFlight.current = true;
+      clearCommandTimer();
+      commandTimer.current = setTimeout(() => {
+        commandTimer.current = undefined;
+        if (commandInFlight.current) {
+          setStatus((now) =>
+            now.kind === 'paused'
+              ? { kind: 'running', stoppable: false, waitingInput: false, debug: true }
+              : now,
+          );
+        }
+      }, COMMAND_RUNNING_DELAY_MS);
+      runner.sendCommand(text);
+    },
+    [runner, clearCommandTimer],
+  );
+
   const sendInput = useCallback(
     (text: string) => {
       setStatus((now) => (now.kind === 'running' ? { ...now, waitingInput: false } : now));
@@ -107,12 +232,38 @@ export function useRun(runner: RunControl) {
     },
     [runner],
   );
+
   const endInput = useCallback(() => {
+    if (status.kind === 'paused') {
+      sendCommand('quit');
+      return;
+    }
     setInputClosed(true);
     setStatus((now) => (now.kind === 'running' ? { ...now, waitingInput: false } : now));
     runner.endInput();
-  }, [runner]);
-  const stop = useCallback(() => runner.stop(), [runner]);
+  }, [runner, status.kind, sendCommand]);
 
-  return { status, entries, inputClosed, start, sendInput, endInput, stop };
+  const stop = useCallback(() => runner.stop(), [runner]);
+  const pause = useCallback(() => runner.stop(), [runner]);
+
+  const debugging =
+    status.kind === 'paused' || (status.kind === 'running' && Boolean(status.debug));
+  const paused = status.kind === 'paused';
+
+  return {
+    status,
+    entries,
+    inputClosed,
+    debugDiagnostic,
+    debugging,
+    paused,
+    commandInFlight,
+    start,
+    startDebug,
+    sendCommand,
+    sendInput,
+    endInput,
+    stop,
+    pause,
+  };
 }

@@ -276,3 +276,322 @@ int main(void) {
     expect(messages.slice(1)).toEqual([{ type: 'ended', runId: 2, reason: 'stopped' }]);
   });
 });
+
+describe('WorkerLoop debug sessions', () => {
+  const debug = (loop: WorkerLoop, runId: number, text: string) =>
+    loop.handle({ type: 'debug', runId, files: [{ name: 'main.c', text }] });
+
+  it('runs a full debug session and flushes stdout before program_exited', () => {
+    const { queue, messages, loop } = setup();
+    debug(
+      loop,
+      1,
+      `#include <stdio.h>
+int main(void) {
+  int x = 10;
+  printf("out=%d", x);
+  return 0;
+}
+`,
+    );
+    queue.run();
+    expect(messages).toEqual([{ type: 'prompt', runId: 1 }]);
+
+    messages.length = 0;
+    loop.handle({ type: 'command', runId: 1, text: 'break main' });
+    expect(messages[0]).toMatchObject({
+      type: 'answers',
+      runId: 1,
+      items: [{ kind: 'breakpoint_set', id: 1 }],
+    });
+    expect(messages[1]).toEqual({ type: 'prompt', runId: 1 });
+
+    messages.length = 0;
+    loop.handle({ type: 'command', runId: 1, text: 'run' });
+    queue.run();
+    expect(messages[0]).toMatchObject({
+      type: 'answers',
+      runId: 1,
+      items: [{ kind: 'program_starting' }],
+    });
+    expect(messages[1]).toMatchObject({
+      type: 'answers',
+      runId: 1,
+      items: [{ kind: 'breakpoint_hit', id: 1 }],
+    });
+    expect(messages[2]).toMatchObject({
+      type: 'prompt',
+      runId: 1,
+      location: { file: 'main.c', start: { line: 3 } },
+    });
+
+    messages.length = 0;
+    loop.handle({ type: 'command', runId: 1, text: 'continue' });
+    queue.run();
+    const outputIdx = messages.findIndex((m) => m.type === 'output' && m.text === 'out=10');
+    const exitedIdx = messages.findIndex(
+      (m) => m.type === 'answers' && m.items.some((item) => item.kind === 'program_exited'),
+    );
+    expect(outputIdx).toBeGreaterThanOrEqual(0);
+    expect(exitedIdx).toBeGreaterThan(outputIdx);
+    expect(messages.at(-1)).toEqual({ type: 'prompt', runId: 1 });
+  });
+
+  it('supports start, next, print, and quit (ended with reason stopped)', () => {
+    const { queue, messages, loop } = setup();
+    debug(
+      loop,
+      2,
+      `#include <stdio.h>
+int main(void) {
+  int a = 41;
+  a = a + 1;
+  return 0;
+}
+`,
+    );
+    queue.run();
+    expect(messages).toEqual([{ type: 'prompt', runId: 2 }]);
+
+    messages.length = 0;
+    loop.handle({ type: 'command', runId: 2, text: 'start' });
+    queue.run();
+    expect(messages.at(-1)).toMatchObject({
+      type: 'prompt',
+      runId: 2,
+      location: { start: { line: 3 } },
+    });
+
+    messages.length = 0;
+    loop.handle({ type: 'command', runId: 2, text: 'next' });
+    queue.run();
+    expect(messages.at(-1)).toMatchObject({
+      type: 'prompt',
+      runId: 2,
+      location: { start: { line: 4 } },
+    });
+
+    messages.length = 0;
+    loop.handle({ type: 'command', runId: 2, text: 'print a' });
+    expect(messages[0]).toMatchObject({
+      type: 'answers',
+      runId: 2,
+      items: [{ kind: 'value', historyIndex: 1, value: { kind: 'int', text: '41' } }],
+    });
+    expect(messages[1]).toMatchObject({
+      type: 'prompt',
+      runId: 2,
+      location: { start: { line: 4 } },
+    });
+
+    messages.length = 0;
+    loop.handle({ type: 'command', runId: 2, text: 'quit' });
+    expect(messages).toEqual([{ type: 'ended', runId: 2, reason: 'stopped' }]);
+  });
+
+  it('ignores command while running and ignores input/end_input while at prompt', () => {
+    const { queue, messages, loop } = setup(20);
+    debug(loop, 3, program('for (int i = 0; i < 50; i++) {} return getchar();'));
+    queue.run();
+    expect(messages).toEqual([{ type: 'prompt', runId: 3 }]);
+
+    // While at prompt, input and end_input are ignored (do not increment received or affect run).
+    messages.length = 0;
+    loop.handle({ type: 'input', runId: 3, text: 'ignored-at-prompt' });
+    loop.handle({ type: 'end_input', runId: 3 });
+    expect(messages).toEqual([]);
+
+    loop.handle({ type: 'command', runId: 3, text: 'run' });
+    // Before first slice finishes, mode is 'running' so command is ignored.
+    messages.length = 0;
+    loop.handle({ type: 'command', runId: 3, text: 'print 1' });
+    expect(messages).toEqual([]);
+
+    queue.run();
+    // Because input/end_input at prompt were ignored, received is still 0.
+    expect(messages.at(-1)).toEqual({ type: 'waiting_input', runId: 3, received: 0 });
+  });
+
+  it('pauses an infinite loop on stop and replies with prompt without ending the session', () => {
+    const { queue, messages, loop } = setup(200);
+    debug(loop, 4, program('int i = 0;\nfor (;;) { i++; }\nreturn i;'));
+    queue.run();
+    expect(messages).toEqual([{ type: 'prompt', runId: 4 }]);
+
+    messages.length = 0;
+    loop.handle({ type: 'command', runId: 4, text: 'run' });
+    queue.run(5);
+    expect(messages.some((m) => m.type === 'ended')).toBe(false);
+
+    loop.handle({ type: 'stop', runId: 4 });
+    expect(messages.some((m) => m.type === 'ended')).toBe(false);
+    expect(messages.at(-1)).toMatchObject({ type: 'prompt', runId: 4 });
+    expect(
+      messages.some(
+        (m) =>
+          m.type === 'answers' &&
+          m.items.some((item) => item.kind === 'stopped' && item.reason === 'pause'),
+      ),
+    ).toBe(true);
+
+    // No more slices run after pause until the user resumes.
+    const count = messages.length;
+    queue.run();
+    expect(messages.length).toBe(count);
+  });
+
+  it('pauses on stop while waiting_input and replies with prompt', () => {
+    const { queue, messages, loop } = setup(100);
+    debug(loop, 5, program('int x = getchar();\nreturn x;'));
+    queue.run();
+    loop.handle({ type: 'command', runId: 5, text: 'run' });
+    queue.run();
+    expect(messages.at(-1)).toEqual({ type: 'waiting_input', runId: 5, received: 0 });
+
+    messages.length = 0;
+    loop.handle({ type: 'stop', runId: 5 });
+    expect(messages.some((m) => m.type === 'ended')).toBe(false);
+    expect(messages.at(-1)).toMatchObject({ type: 'prompt', runId: 5 });
+  });
+
+  it('keeps received monotonic across re-runs with interactive stdin in one session', () => {
+    const { queue, messages, loop } = setup(100);
+    debug(loop, 6, program('int n = 0;\nif (scanf("%d", &n) == 1) printf("n=%d;", n);\nreturn 0;'));
+    queue.run();
+
+    // First run
+    messages.length = 0;
+    loop.handle({ type: 'command', runId: 6, text: 'run' });
+    queue.run();
+    expect(messages.at(-1)).toEqual({ type: 'waiting_input', runId: 6, received: 0 });
+    loop.handle({ type: 'input', runId: 6, text: '11' });
+    queue.run();
+    expect(text(messages)).toBe('n=11;');
+    expect(messages.at(-1)).toEqual({ type: 'prompt', runId: 6 });
+
+    // Second run inside the same session: received continues at 1
+    messages.length = 0;
+    loop.handle({ type: 'command', runId: 6, text: 'run' });
+    queue.run();
+    expect(messages.at(-1)).toEqual({ type: 'waiting_input', runId: 6, received: 1 });
+    loop.handle({ type: 'input', runId: 6, text: '22' });
+    queue.run();
+    expect(text(messages)).toBe('n=22;');
+    expect(messages.at(-1)).toEqual({ type: 'prompt', runId: 6 });
+  });
+
+  it('flushes incomplete UTF-8 before program_exited and resets decoder on re-run', () => {
+    const { queue, messages, loop } = setup(1);
+    debug(
+      loop,
+      7,
+      `#include <stdio.h>
+int main(void) {
+  int mode = 0;
+  scanf("%d", &mode);
+  if (mode == 1) {
+    putchar(0xC3);
+  } else {
+    puts("ñandú");
+  }
+  return 0;
+}
+`,
+    );
+    queue.run();
+
+    // First run emits an incomplete UTF-8 lead byte and exits -> flushed as U+FFFD before program_exited.
+    messages.length = 0;
+    loop.handle({ type: 'command', runId: 7, text: 'run' });
+    queue.run();
+    loop.handle({ type: 'input', runId: 7, text: '1' });
+    queue.run();
+    const flushIdx = messages.findIndex((m) => m.type === 'output' && m.text === '\uFFFD');
+    const exitedIdx = messages.findIndex(
+      (m) => m.type === 'answers' && m.items.some((item) => item.kind === 'program_exited'),
+    );
+    expect(flushIdx).toBeGreaterThanOrEqual(0);
+    expect(exitedIdx).toBeGreaterThan(flushIdx);
+
+    // Second run streams valid multi-byte UTF-8 with slice=1 -> no U+FFFD leftover.
+    messages.length = 0;
+    loop.handle({ type: 'command', runId: 7, text: 'run' });
+    queue.run();
+    loop.handle({ type: 'input', runId: 7, text: '2' });
+    queue.run();
+    for (const m of messages) {
+      if (m.type === 'output') expect(m.text).not.toContain('\uFFFD');
+    }
+    expect(text(messages)).toBe('ñandú\n');
+  });
+
+  it('resets streaming UTF-8 decoder when re-running after pausing mid-character', () => {
+    const { queue, messages, loop } = setup(5);
+    debug(
+      loop,
+      8,
+      `#include <stdio.h>
+int main(void) {
+  putchar(0xC3);
+  for (;;) {}
+}
+`,
+    );
+    queue.run();
+    loop.handle({ type: 'command', runId: 8, text: 'run' });
+    queue.run(20);
+    // Pause while 0xC3 is buffered in the decoder.
+    loop.handle({ type: 'stop', runId: 8 });
+    expect(messages.at(-1)).toMatchObject({ type: 'prompt', runId: 8 });
+
+    // Re-run: decoder is replaced so no stale 0xC3 leaks as U+FFFD before the fresh run's output.
+    messages.length = 0;
+    loop.handle({ type: 'command', runId: 8, text: 'run' });
+    queue.run(20);
+    expect(messages.some((m) => m.type === 'output' && m.text.includes('\uFFFD'))).toBe(false);
+  });
+
+  it('ends session with ended (reason diagnostic) on compile-time diagnostic', () => {
+    const { queue, messages, loop } = setup();
+    debug(loop, 9, 'int main(void) { return missing_var; }\n');
+    queue.run();
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toMatchObject({
+      type: 'ended',
+      runId: 9,
+      reason: 'diagnostic',
+      diagnostic: { code: 'name.undeclared' },
+    });
+  });
+
+  it('pauses with diagnostic answer and prompt on runtime diagnostic without ending session', () => {
+    const { queue, messages, loop } = setup();
+    debug(loop, 10, program('int zero = 0;\nreturn 1 / zero;'));
+    queue.run();
+    messages.length = 0;
+    loop.handle({ type: 'command', runId: 10, text: 'run' });
+    queue.run();
+    expect(messages.some((m) => m.type === 'ended')).toBe(false);
+    expect(
+      messages.some(
+        (m) =>
+          m.type === 'answers' &&
+          m.items.some(
+            (item) => item.kind === 'diagnostic' && item.diagnostic.code === 'ub.division_by_zero',
+          ),
+      ),
+    ).toBe(true);
+    expect(messages.at(-1)).toMatchObject({ type: 'prompt', runId: 10 });
+  });
+
+  it('ends cleanly with reason stopped when stopped while loading', () => {
+    const { queue, messages, loop } = setup();
+    debug(loop, 11, program('return 0;'));
+    // Still in 'loading' mode because queue hasn't run yet.
+    loop.handle({ type: 'stop', runId: 11 });
+    expect(messages).toEqual([{ type: 'ended', runId: 11, reason: 'stopped' }]);
+    const count = messages.length;
+    queue.run();
+    expect(messages.length).toBe(count);
+  });
+});

@@ -230,8 +230,20 @@ describe('types', () => {
     expect(containsConst(recWithConstMember)).toBe(true);
     expect(formatType(recWithConstMember)).toBe('struct <anonymous>');
 
-    const uEnum = enumType({ id: 3, tag: 'Color', complete: true, underlying: 'unsigned int' });
-    const sEnum = enumType({ id: 4, tag: 'Signed', complete: true, underlying: 'int' });
+    const uEnum = enumType({
+      id: 3,
+      tag: 'Color',
+      complete: true,
+      underlying: 'unsigned int',
+      enumerators: [],
+    });
+    const sEnum = enumType({
+      id: 4,
+      tag: 'Signed',
+      complete: true,
+      underlying: 'int',
+      enumerators: [],
+    });
     expect(sizeOf(uEnum)).toBe(4);
     expect(alignOf(uEnum)).toBe(4);
     expect(integerPromote(uEnum)).toEqual(UNSIGNED_INT_TYPE);

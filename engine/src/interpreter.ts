@@ -4,7 +4,8 @@
 import {
   type ArithmeticOperator,
   type Check,
-  compile,
+  type CompiledFunction,
+  compileWithStops,
   type InitOp,
   type Instruction,
   startup,
@@ -104,6 +105,7 @@ interface Frame {
   /** The call that made it. */
   call: Range;
   code: Instruction[];
+  stops: ReadonlyMap<number, Range>;
   pc: number;
   /** Precomputed local/parameter block templates for this frame. */
   templates: Block[];
@@ -159,13 +161,55 @@ function fail(code: Diagnostic['code'], range: Range, args: Diagnostic['args'] =
   throw new DiagnosticError({ code, args, range });
 }
 
+export interface DebugFrameView {
+  /** GDB-style index: 0 is the innermost frame, higher numbers are callers. */
+  readonly index: number;
+  readonly fn: FunctionSymbol;
+  readonly call: Range;
+  readonly code: readonly Instruction[];
+  readonly stops: ReadonlyMap<number, Range>;
+  readonly pc: number;
+  readonly blocks: readonly (Block | undefined)[];
+  readonly temps: readonly Block[];
+  readonly templates: readonly Block[];
+}
+
+export interface DebugReturnInfo {
+  readonly fn: FunctionSymbol;
+  readonly type: Type;
+  readonly value?: RuntimeValue;
+}
+
+export type StepOneResult =
+  | {
+      readonly kind: 'step';
+      readonly wroteMemory: boolean;
+      readonly enteredFrame?: boolean;
+      readonly returned?: DebugReturnInfo;
+    }
+  | { readonly kind: 'waiting_input' }
+  | { readonly kind: 'ended'; readonly status: number }
+  | { readonly kind: 'diagnostic'; readonly diagnostic: Diagnostic };
+
+const EMPTY_STOPS: ReadonlyMap<number, Range> = new Map();
+
+const WRITE_OPS: ReadonlySet<Instruction['op']> = new Set([
+  'store',
+  'store_mem',
+  'compound',
+  'compound_mem',
+  'increment',
+  'increment_mem',
+  'declare',
+]);
+
 export class Interpreter {
   readonly #program: Program;
   readonly #steps: Steps;
   readonly #limits: Readonly<Limits>;
   readonly #input: InputStream;
   readonly #memory: Memory;
-  readonly #code = new Map<FunctionSymbol, Instruction[]>();
+  readonly #code = new Map<FunctionSymbol, CompiledFunction>();
   readonly #frames: Frame[];
   readonly #stringBlocks: Block[];
   readonly #staticBlocks: Block[];
@@ -243,12 +287,140 @@ export class Interpreter {
     const code = startup(program.main, program.mainHasArgs);
     const call = (program.main.definition?.declarator.nameRange ??
       (code.find((ins) => ins.op === 'call') as Instruction & { op: 'call' }).range) as Range;
-    this.#frames = [frame(undefined, call, code, [], [], 0n, 0, true)];
+    this.#frames = [frame(undefined, call, code, EMPTY_STOPS, [], [], 0n, 0, true)];
+  }
+
+  /** The checked program this interpreter is running. */
+  get program(): Program {
+    return this.#program;
+  }
+
+  /** The interpreter's memory state. */
+  get memory(): Memory {
+    return this.#memory;
   }
 
   /** True when the last `advance` paused because a library call is waiting for `stdin`. */
   get waitingInput(): boolean {
     return this.#waitingInput;
+  }
+
+  isBusy(): boolean {
+    return this.#task !== undefined || this.#initTask !== undefined;
+  }
+
+  inLibcTask(): boolean {
+    return this.#task !== undefined;
+  }
+
+  inInitTask(): boolean {
+    return this.#initTask !== undefined;
+  }
+
+  isWaitingInput(): boolean {
+    return this.#waitingInput;
+  }
+
+  exitStatus(): number | undefined {
+    return this.#status;
+  }
+
+  /** Looks up a static block by slot (`-2` = `stdin`, `-1` = `argv`, `>= 0` = `program.statics[slot]`). */
+  staticBlock(slot: number): Block | undefined {
+    if (slot === -2) return this.#memory.stdinBlock;
+    if (slot === -1) return this.#argvBlock;
+    return this.#staticBlocks[slot];
+  }
+
+  stringBlock(index: number): Block | undefined {
+    return this.#stringBlocks[index];
+  }
+
+  /** The program's call frames, excluding startup frame 0, with index 0 as the innermost frame. */
+  debugFrames(): readonly DebugFrameView[] {
+    const out: DebugFrameView[] = [];
+    for (let i = this.#frames.length - 1; i >= 1; i--) {
+      const f = this.#frames[i] as Frame;
+      out.push({
+        index: out.length,
+        fn: f.fn as FunctionSymbol,
+        call: f.call,
+        code: f.code,
+        stops: f.stops,
+        pc: f.pc,
+        blocks: f.blocks,
+        temps: f.temps,
+        templates: f.templates,
+      });
+    }
+    return out;
+  }
+
+  /** The source location where frame `frameIndex` (0 = innermost) is currently stopped. */
+  currentStopLocation(frameIndex = 0): Range | undefined {
+    const actualIndex = this.#frames.length - 1 - frameIndex;
+    if (actualIndex < 1 || actualIndex >= this.#frames.length) return undefined;
+    if (frameIndex > 0) return (this.#frames[actualIndex + 1] as Frame).call;
+    const top = this.#frames[actualIndex] as Frame;
+    const stop = top.stops.get(top.pc);
+    if (stop !== undefined) return stop;
+    const current = top.code[top.pc];
+    if (current !== undefined && 'range' in current && current.range !== undefined) {
+      return current.range;
+    }
+    return this.#lastRange(top);
+  }
+
+  /** Executes a single interpreter step, returning structured events for the debugger. */
+  stepOne(): StepOneResult {
+    if (this.#status !== undefined) return { kind: 'ended', status: this.#status };
+    this.#waitingInput = false;
+    const framesBefore = this.#frames.length;
+    let wroteMemory = false;
+    let pendingReturn: DebugReturnInfo | undefined;
+
+    if (this.#initTask !== undefined || this.#task !== undefined) {
+      wroteMemory = true;
+    } else {
+      const top = this.#frames[framesBefore - 1] as Frame;
+      const instruction = top.code[top.pc];
+      if (instruction !== undefined) {
+        if (WRITE_OPS.has(instruction.op)) wroteMemory = true;
+        if (instruction.op === 'return' && top.fn !== undefined) {
+          const val = instruction.value ? this.#values[this.#values.length - 1]?.value : undefined;
+          pendingReturn = {
+            fn: top.fn,
+            type: top.fn.type.returns,
+            ...(instruction.value && { value: val }),
+          };
+        } else if (instruction.op === 'missing_return' && top.fn !== undefined) {
+          pendingReturn = { fn: top.fn, type: top.fn.type.returns };
+        }
+      }
+    }
+
+    try {
+      this.#execute();
+    } catch (error) {
+      if (!(error instanceof DiagnosticError)) throw error;
+      const { diagnostic } = error;
+      return {
+        kind: 'diagnostic',
+        diagnostic: { ...diagnostic, stack: this.#stack(diagnostic.range as Range) },
+      };
+    }
+
+    if (this.#status !== undefined) return { kind: 'ended', status: this.#status };
+    if (this.#waitingInput) return { kind: 'waiting_input' };
+    const framesAfter = this.#frames.length;
+    const enteredFrame = framesAfter > framesBefore;
+    const returned = framesAfter < framesBefore ? pendingReturn : undefined;
+    return {
+      kind: 'step',
+      wroteMemory,
+      ...(enteredFrame && { enteredFrame }),
+      ...(returned !== undefined && { returned }),
+    };
   }
 
   /**
@@ -1074,10 +1246,10 @@ export class Interpreter {
       this.#library(fn, args, call);
       return;
     }
-    let code = this.#code.get(fn);
-    if (code === undefined) {
-      code = compile(this.#program, fn);
-      this.#code.set(fn, code);
+    let compiled = this.#code.get(fn);
+    if (compiled === undefined) {
+      compiled = compileWithStops(this.#program, fn);
+      this.#code.set(fn, compiled);
     }
     // The whole frame is charged at the call, as a native frame is (design/memory.md).
     let localsSize = 0n;
@@ -1113,7 +1285,17 @@ export class Interpreter {
       blocks[i] = block;
     }
     this.#frames.push(
-      frame(fn, call.range, code, templates, blocks, previousCursor, bytes, call.used),
+      frame(
+        fn,
+        call.range,
+        compiled.code,
+        compiled.stops,
+        templates,
+        blocks,
+        previousCursor,
+        bytes,
+        call.used,
+      ),
     );
   }
 
@@ -1161,6 +1343,7 @@ function frame(
   fn: FunctionSymbol | undefined,
   call: Range,
   code: Instruction[],
+  stops: ReadonlyMap<number, Range>,
   templates: Block[],
   blocks: (Block | undefined)[],
   previousCursor: bigint,
@@ -1171,6 +1354,7 @@ function frame(
     fn,
     call,
     code,
+    stops,
     pc: 0,
     templates,
     blocks,

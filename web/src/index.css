@@ -34,6 +34,7 @@
   --line-number: #919191;
   --line-number-active: #333333;
   --active-line: #d8d8d8;
+  --paused-line: #e6d8a8;
   --selection: #c2c2c2;
   --code-cursor: #333333;
   --special: #b80d42;
@@ -69,6 +70,7 @@
   --line-number: #434343;
   --line-number-active: #7c7c7c;
   --active-line: #2f2f2f;
+  --paused-line: #3d351b;
   --selection: #353535;
   --code-cursor: #d0d0d0;
   --special: var(--tn-night-red);
@@ -80,6 +82,22 @@
   --syntax-comment: var(--tn-night-comment);
   --syntax-preprocessor: var(--tn-night-cyan);
   --syntax-operator: var(--tn-night-blue5);
+}
+
+/* Subtle debugger syntax colors derived from the editor's Tokyo Night tokens. */
+:root,
+.dark {
+  --dbg-prompt: color-mix(in srgb, var(--syntax-preprocessor) 70%, var(--muted-foreground));
+  --dbg-command: color-mix(in srgb, var(--syntax-keyword) 75%, var(--foreground));
+  --dbg-keyword: color-mix(in srgb, var(--syntax-keyword) 82%, var(--muted-foreground));
+  --dbg-type: color-mix(in srgb, var(--syntax-type) 82%, var(--muted-foreground));
+  --dbg-function: color-mix(in srgb, var(--syntax-function) 82%, var(--muted-foreground));
+  --dbg-string: color-mix(in srgb, var(--syntax-string) 82%, var(--muted-foreground));
+  --dbg-number: color-mix(in srgb, var(--syntax-number) 82%, var(--muted-foreground));
+  --dbg-comment: color-mix(in srgb, var(--syntax-comment) 85%, var(--muted-foreground));
+  --dbg-preprocessor: color-mix(in srgb, var(--syntax-preprocessor) 80%, var(--muted-foreground));
+  --dbg-operator: color-mix(in srgb, var(--syntax-operator) 75%, var(--muted-foreground));
+  --dbg-name: color-mix(in srgb, var(--foreground) 80%, var(--muted-foreground));
 }
 
 @theme inline {
@@ -135,6 +153,70 @@
 /* Echoed user input lines: visually distinct from program output (design/frontend-screens.md). */
 .console-input-echo {
   color: var(--muted-foreground);
+  font-style: italic;
+}
+
+/* Echoed debugger commands and answers: distinct from program output (design/debugger.md). */
+.console-command-echo {
+  color: var(--muted-foreground);
+  font-weight: 500;
+}
+
+.console-debug-answer {
+  color: var(--muted-foreground);
+}
+
+.dbg-prompt {
+  color: var(--dbg-prompt);
+}
+
+.dbg-cmd {
+  color: var(--dbg-command);
+}
+
+.dbg-line-num {
+  color: var(--line-number);
+}
+
+.dbg-syn-keyword {
+  color: var(--dbg-keyword);
+}
+
+.dbg-syn-type {
+  color: var(--dbg-type);
+}
+
+.dbg-syn-function {
+  color: var(--dbg-function);
+}
+
+.dbg-syn-string {
+  color: var(--dbg-string);
+}
+
+.dbg-syn-number {
+  color: var(--dbg-number);
+}
+
+.dbg-syn-comment {
+  color: var(--dbg-comment);
+  font-style: italic;
+}
+
+.dbg-syn-preprocessor {
+  color: var(--dbg-preprocessor);
+}
+
+.dbg-syn-operator {
+  color: var(--dbg-operator);
+}
+
+.dbg-name {
+  color: var(--dbg-name);
+}
+
+.dbg-unwritten {
+  color: var(--dbg-comment);
   font-style: italic;
 }
 

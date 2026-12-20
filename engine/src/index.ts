@@ -1,3 +1,28 @@
+export { DebugSession, type DebugSessionOptions } from './debug/session';
+export type {
+  BacktraceFrame,
+  BreakpointInfo,
+  DebugAnswer,
+  DebugArrayItem,
+  DebugCommandResult,
+  DebugError,
+  DebugErrorCode,
+  DebugRecordField,
+  DebugSessionState,
+  DebugValue,
+  ExamineLine,
+  ExamineSpec,
+  ExamineUnit,
+  FinishReturnInfo,
+  HelpTopic,
+  ListLine,
+  NamedValue,
+  PrintFormat,
+  PtypeBody,
+  PtypeEnumerator,
+  PtypeMember,
+  StopReason,
+} from './debug/types';
 export type { Diagnostic, DiagnosticCode, Frame, Position, Range, Stack } from './diagnostic';
 export { LIMITS, type Limits } from './limits';
 export type { LeakEntry, LeakReport } from './memory';

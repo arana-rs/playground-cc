@@ -109,6 +109,49 @@ const HEAP_LIMIT_ADDR = 0x700000000000n;
 const STACK_TOP = 0x7ffffff00000n;
 const sharedView = new DataView(new ArrayBuffer(8));
 
+export type DebugMemoryError =
+  | { readonly code: 'ub.invalid_pointer' }
+  | { readonly code: 'ub.null_dereference' }
+  | { readonly code: 'ub.use_after_free' }
+  | { readonly code: 'ub.dangling_pointer'; readonly name?: string }
+  | {
+      readonly code: 'ub.out_of_bounds';
+      readonly size: number;
+      readonly offset: bigint;
+      readonly name?: string;
+    }
+  | { readonly code: 'ub.string_literal_write' }
+  | { readonly code: 'ub.const_write'; readonly name?: string };
+
+export type DebugScalarRead =
+  | { readonly kind: 'unwritten' }
+  | { readonly kind: 'value'; readonly value: RuntimeValue };
+
+/** Decodes an initialized scalar/pointer/enum runtime value without mutating state or throwing diagnostics. */
+function decodeInitializedScalar(cells: readonly RawCell[], type: Type): RuntimeValue {
+  if (type.kind === 'pointer') return reconstructPointer(cells);
+  if (type.kind !== 'scalar' && !isEnum(type)) throw new Error('expected scalar type');
+
+  const base = integerBaseOrFloatBase(type);
+  if (base === 'void') throw new Error('expected non-void scalar type');
+  if (base === 'float') {
+    for (let i = 0; i < 4; i++) sharedView.setUint8(i, cells[i]?.byte as number);
+    return sharedView.getFloat32(0, true);
+  }
+  if (base === 'double') {
+    for (let i = 0; i < 8; i++) sharedView.setUint8(i, cells[i]?.byte as number);
+    return sharedView.getFloat64(0, true);
+  }
+
+  let raw = 0n;
+  for (let i = cells.length - 1; i >= 0; i--) {
+    raw = (raw << 8n) | BigInt(cells[i]?.byte as number);
+  }
+  if (base === '_Bool') return raw !== 0n ? 1n : 0n;
+  const bits = bitsOf(base);
+  return isSigned(base) ? BigInt.asIntN(bits, raw) : BigInt.asUintN(bits, raw);
+}
+
 /** Decodes a scalar/pointer/enum runtime value from initialized byte cells (used by both memory and rvalue member extraction). */
 export function decodeScalar(
   cells: readonly RawCell[],
@@ -140,27 +183,7 @@ export function decodeScalar(
     }
   }
 
-  if (type.kind === 'pointer') return reconstructPointer(cells);
-  if (type.kind !== 'scalar' && !isEnum(type)) throw new Error('expected scalar type');
-
-  const base = integerBaseOrFloatBase(type);
-  if (base === 'void') throw new Error('expected non-void scalar type');
-  if (base === 'float') {
-    for (let i = 0; i < 4; i++) sharedView.setUint8(i, cells[i]?.byte as number);
-    return sharedView.getFloat32(0, true);
-  }
-  if (base === 'double') {
-    for (let i = 0; i < 8; i++) sharedView.setUint8(i, cells[i]?.byte as number);
-    return sharedView.getFloat64(0, true);
-  }
-
-  let raw = 0n;
-  for (let i = cells.length - 1; i >= 0; i--) {
-    raw = (raw << 8n) | BigInt(cells[i]?.byte as number);
-  }
-  if (base === '_Bool') return raw !== 0n ? 1n : 0n;
-  const bits = bitsOf(base);
-  return isSigned(base) ? BigInt.asIntN(bits, raw) : BigInt.asUintN(bits, raw);
+  return decodeInitializedScalar(cells, type);
 }
 
 function integerBaseOrFloatBase(
@@ -744,6 +767,100 @@ export class Memory {
     const dstBlock = this.checkAccess(dst, 1, true, range);
     const cell = srcBlock.readRaw(Number(src.offset));
     dstBlock.writeRaw(Number(dst.offset), cell);
+  }
+
+  // Read-only and zero-step-cost helpers for the debugger.
+
+  /** Live heap blocks in allocation order. */
+  liveHeapBlocks(): readonly Block[] {
+    return Array.from(this.#liveHeap.values());
+  }
+
+  /** Safely reads one raw cell, returning `undefined` if the block is dead or offset out of bounds. */
+  readRawChecked(block: Block, offset: bigint): RawCell | undefined {
+    if (!block.alive || offset < 0n || offset >= BigInt(block.size)) return undefined;
+    return block.readRaw(Number(offset));
+  }
+
+  /** Safely reads `length` raw cells, returning `undefined` if the block is dead or range out of bounds. */
+  readBytesChecked(block: Block, offset: bigint, length: number): RawCell[] | undefined {
+    if (!block.alive || length < 0 || offset < 0n || offset + BigInt(length) > BigInt(block.size)) {
+      return undefined;
+    }
+    const start = Number(offset);
+    const cells: RawCell[] = new Array(length);
+    for (let i = 0; i < length; i++) cells[i] = block.readRaw(start + i);
+    return cells;
+  }
+
+  /** Validates a debugger memory access without throwing or charging steps. */
+  validateDebugAccess(
+    pointer: PointerValue,
+    size: bigint,
+    write: boolean,
+    isConst = false,
+  ): DebugMemoryError | undefined {
+    if (pointer.invalid) return { code: 'ub.invalid_pointer' };
+    if (pointer.block === null) return { code: 'ub.null_dereference' };
+    const block = pointer.block;
+    if (!block.alive) {
+      if (block.kind === 'heap') return { code: 'ub.use_after_free' };
+      return {
+        code: 'ub.dangling_pointer',
+        ...(block.name !== undefined && { name: block.name }),
+      };
+    }
+    if (size < 0n || pointer.offset < 0n || pointer.offset + size > BigInt(block.size)) {
+      return {
+        code: 'ub.out_of_bounds',
+        size: block.size,
+        offset: pointer.offset,
+        ...(block.name !== undefined && { name: block.name }),
+      };
+    }
+    if (write && (block.readOnly || isConst)) {
+      if (block.kind === 'string') return { code: 'ub.string_literal_write' };
+      return {
+        code: 'ub.const_write',
+        ...(block.name !== undefined && { name: block.name }),
+      };
+    }
+    return undefined;
+  }
+
+  /** Reads a scalar/pointer/enum value for the debugger, distinguishing unwritten bytes without throwing. */
+  readScalarDebug(block: Block, offset: bigint, type: Type): DebugScalarRead | undefined {
+    const size = sizeOf(type);
+    const cells = this.readBytesChecked(block, offset, size);
+    if (cells === undefined) return undefined;
+    if (type.kind === 'scalar' && type.base === 'unsigned char') {
+      const cell = cells[0] as RawCell;
+      if (!cell.init) return { kind: 'unwritten' };
+      if (cell.provenance !== undefined) {
+        return {
+          kind: 'value',
+          value: { kind: 'uchar', value: BigInt(cell.byte), provenance: cell.provenance },
+        };
+      }
+      return { kind: 'value', value: BigInt(cell.byte) };
+    }
+    for (const cell of cells) {
+      if (!cell.init) return { kind: 'unwritten' };
+    }
+    return { kind: 'value', value: decodeInitializedScalar(cells, type) };
+  }
+
+  /** Writes a scalar/pointer/enum value with zero step cost (for debugger `set var`). */
+  writeScalarDebug(block: Block, offset: bigint, type: Type, value: RuntimeValue): void {
+    this.#writeScalarRaw(block, Number(offset), type, value);
+  }
+
+  /** Writes raw cells (for debugger `set var` on structs/unions/aggregates) with zero step cost. */
+  writeAggregateDebug(block: Block, offset: bigint, cells: readonly RawCell[]): void {
+    const start = Number(offset);
+    for (let i = 0; i < cells.length; i++) {
+      block.writeRaw(start + i, cells[i] as RawCell);
+    }
   }
 }
 

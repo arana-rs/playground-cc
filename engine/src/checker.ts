@@ -16,7 +16,7 @@ import type {
   TranslationUnit,
   TypeName,
 } from './ast';
-import { type DiagnosticCode, DiagnosticError, type Range } from './diagnostic';
+import { type DiagnosticCode, DiagnosticError, type Position, type Range } from './diagnostic';
 import {
   HEADER_FUNCTIONS,
   isUnsupportedFunction,
@@ -140,6 +140,8 @@ export interface StaticVariable {
   name: string;
   type: Type;
   writes: StaticInitWrite[];
+  range?: Range;
+  fn?: FunctionSymbol;
 }
 
 export type AggregateInitOp =
@@ -191,7 +193,39 @@ export interface EnumConstantSymbol {
 
 export type Symbol = VariableSymbol | FunctionSymbol | TypedefSymbol | EnumConstantSymbol;
 
-type TagDef = RecordDef | (EnumDef & { readonly kind: 'enum' });
+export type TagDef = RecordDef | (EnumDef & { readonly kind: 'enum' });
+
+export interface OrdinaryBinding {
+  readonly name: string;
+  readonly symbol: Symbol;
+  /** Source position after which this binding is visible in its lexical scope. */
+  readonly declaredAfter: Position;
+}
+
+export interface TagBinding {
+  readonly name: string;
+  readonly def: TagDef;
+  /** Source position after which this tag binding is visible in its lexical scope. */
+  readonly declaredAfter: Position;
+}
+
+export interface LexicalScope {
+  readonly id: number;
+  readonly parentId: number | undefined;
+  readonly range: Range;
+  readonly fn?: FunctionSymbol;
+  readonly ordinary: readonly OrdinaryBinding[];
+  readonly tags: readonly TagBinding[];
+}
+
+interface MutableLexicalScope {
+  readonly id: number;
+  readonly parentId: number | undefined;
+  range: Range;
+  fn?: FunctionSymbol;
+  readonly ordinary: OrdinaryBinding[];
+  readonly tags: TagBinding[];
+}
 
 interface SwitchContext {
   promoted: Type;
@@ -215,6 +249,9 @@ export interface Program {
   cases: Map<Statement, bigint>;
   members: Map<Expression, MemberInfo>;
   offsetofs: Map<Expression, bigint>;
+  functions: ReadonlyMap<string, FunctionSymbol>;
+  scopes: readonly LexicalScope[];
+  hasOffsetof: boolean;
 }
 
 const BITWISE_OR_MOD_BINARY = new Set(['%', '&', '|', '^', '<<', '>>']);
@@ -252,6 +289,8 @@ export class Checker {
   readonly #limits: Readonly<Limits>;
   readonly #scopes: Map<string, Symbol>[] = [];
   readonly #tagScopes: Map<string, TagDef>[] = [];
+  readonly #lexicalScopes: (MutableLexicalScope | undefined)[] = [];
+  readonly #allScopes: MutableLexicalScope[] = [];
   readonly #functions = new Map<string, FunctionSymbol>();
   readonly #globals = new Map<
     string,
@@ -275,6 +314,7 @@ export class Checker {
   #function: FunctionSymbol | undefined;
   #returns: Type = INT_TYPE;
   #mainHasArgs = false;
+  #hasOffsetof = false;
   #loops = 0;
 
   constructor(unit: TranslationUnit, steps: Steps, limits: Readonly<Limits>) {
@@ -284,8 +324,7 @@ export class Checker {
   }
 
   *check(): Gen<Program> {
-    this.#scopes.push(new Map());
-    this.#tagScopes.push(new Map());
+    this.#pushScope(this.#unit.range);
     for (const item of this.#unit.items) {
       if (item.kind === 'include') yield* this.#include(item);
       else if (item.kind === 'static_assert') yield* this.#staticAssert(item);
@@ -338,6 +377,9 @@ export class Checker {
       cases: this.#cases,
       members: this.#members,
       offsetofs: this.#offsetofs,
+      functions: this.#functions,
+      scopes: this.#allScopes,
+      hasOffsetof: this.#hasOffsetof,
     };
   }
 
@@ -356,14 +398,55 @@ export class Checker {
     return this.#tagScopes[this.#tagScopes.length - 1] as Map<string, TagDef>;
   }
 
-  #pushScope(): void {
+  #pushScope(range: Range, record = true): void {
     this.#scopes.push(new Map());
     this.#tagScopes.push(new Map());
+    if (!record) {
+      this.#lexicalScopes.push(undefined);
+      return;
+    }
+    const parent = this.#findParentScope();
+    const lexical: MutableLexicalScope = {
+      id: this.#allScopes.length,
+      parentId: parent?.id,
+      range,
+      ordinary: [],
+      tags: [],
+    };
+    this.#lexicalScopes.push(lexical);
+    this.#allScopes.push(lexical);
+  }
+
+  #findParentScope(): MutableLexicalScope | undefined {
+    for (let i = this.#lexicalScopes.length - 1; i >= 0; i--) {
+      const scope = this.#lexicalScopes[i];
+      if (scope !== undefined) return scope;
+    }
+    return undefined;
   }
 
   #popScope(): void {
     this.#scopes.pop();
     this.#tagScopes.pop();
+    this.#lexicalScopes.pop();
+  }
+
+  #setOrdinary(name: string, symbol: Symbol, declaredAfter: Position): void {
+    this.#scope.set(name, symbol);
+    const lexical = this.#lexicalScopes[this.#lexicalScopes.length - 1];
+    if (lexical === undefined) return;
+    if (!lexical.ordinary.some((entry) => entry.name === name)) {
+      lexical.ordinary.push({ name, symbol, declaredAfter });
+    }
+  }
+
+  #setTag(name: string, def: TagDef, declaredAfter: Position): void {
+    this.#tagScope.set(name, def);
+    const lexical = this.#lexicalScopes[this.#lexicalScopes.length - 1];
+    if (lexical === undefined) return;
+    if (!lexical.tags.some((entry) => entry.name === name)) {
+      lexical.tags.push({ name, def, declaredAfter });
+    }
   }
 
   #lookupTag(name: string): TagDef | undefined {
@@ -445,11 +528,16 @@ export class Checker {
     if (existing !== undefined && existing.kind !== 'function') {
       throw error('name.redefined', range, { name });
     }
-    this.#scope.set(name, symbol);
+    this.#setOrdinary(name, symbol, range.start);
     return symbol;
   }
 
-  #declareLocal(name: string, type: Type, range: Range): VariableSymbol {
+  #declareLocal(
+    name: string,
+    type: Type,
+    range: Range,
+    declaredAfter: Position = range.end,
+  ): VariableSymbol {
     if (this.#scope.has(name)) throw error('name.redefined', range, { name });
     const fn = this.#function as FunctionSymbol;
     const symbol: VariableSymbol = {
@@ -461,20 +549,27 @@ export class Checker {
       range,
     };
     fn.locals.push(symbol);
-    this.#scope.set(name, symbol);
+    this.#setOrdinary(name, symbol, declaredAfter);
     return symbol;
   }
 
-  #allocateStatic(name: string, type: Type): StaticVariable {
+  #allocateStatic(name: string, type: Type, range?: Range, fn?: FunctionSymbol): StaticVariable {
     const slot = this.#statics.length;
-    const entry: StaticVariable = { slot, name, type, writes: [] };
+    const entry: StaticVariable = {
+      slot,
+      name,
+      type,
+      writes: [],
+      ...(range !== undefined && { range }),
+      ...(fn !== undefined && { fn }),
+    };
     this.#statics.push(entry);
     return entry;
   }
 
   #declareStaticLocal(name: string, type: Type, range: Range): VariableSymbol {
     if (this.#scope.has(name)) throw error('name.redefined', range, { name });
-    const entry = this.#allocateStatic(name, type);
+    const entry = this.#allocateStatic(name, type, range, this.#function);
     const symbol: VariableSymbol = {
       kind: 'variable',
       name,
@@ -483,7 +578,7 @@ export class Checker {
       slot: entry.slot,
       range,
     };
-    this.#scope.set(name, symbol);
+    this.#setOrdinary(name, symbol, range.end);
     return symbol;
   }
 
@@ -521,7 +616,7 @@ export class Checker {
       if (hasInit) existing.initialized = true;
       return { symbol: existing.symbol, entry: existingEntry };
     }
-    const entry = this.#allocateStatic(name, type);
+    const entry = this.#allocateStatic(name, type, range);
     const symbol: VariableSymbol = {
       kind: 'variable',
       name,
@@ -531,7 +626,7 @@ export class Checker {
       range,
     };
     this.#globals.set(name, { symbol, initialized: hasInit, storage });
-    this.#scope.set(name, symbol);
+    this.#setOrdinary(name, symbol, range.start);
     return { symbol, entry };
   }
 
@@ -572,7 +667,7 @@ export class Checker {
               align: 1,
               hasConstMember: false,
             };
-            if (tag !== undefined) this.#tagScope.set(tag, def);
+            if (tag !== undefined) this.#setTag(tag, def, tagRange?.end ?? specifier.range.start);
           }
 
           const members: MemberInfo[] = [];
@@ -690,7 +785,7 @@ export class Checker {
               align: 1,
               hasConstMember: false,
             };
-            this.#tagScope.set(name, def);
+            this.#setTag(name, def, tagRange?.end ?? specifier.range.start);
           }
         }
         return recordType(def, { ...(specifier.const && { const: true }) });
@@ -718,8 +813,9 @@ export class Checker {
               ...(tag !== undefined && { tag }),
               complete: false,
               underlying: 'int',
+              enumerators: [],
             };
-            if (tag !== undefined) this.#tagScope.set(tag, def);
+            if (tag !== undefined) this.#setTag(tag, def, tagRange?.end ?? specifier.range.start);
           }
           let nextVal = 0n;
           let hasNegative = false;
@@ -747,8 +843,9 @@ export class Checker {
               value: nextVal,
               range: enumerator.nameRange,
             };
-            this.#scope.set(enumerator.name, sym);
+            this.#setOrdinary(enumerator.name, sym, enumerator.nameRange.end);
             this.#symbols.set(enumerator, sym);
+            def.enumerators.push({ name: enumerator.name, value: nextVal });
             nextVal += 1n;
           }
           def.underlying = hasNegative ? 'int' : 'unsigned int';
@@ -838,24 +935,29 @@ export class Checker {
 
   *#include(include: Include): Gen<void> {
     yield* this.#visit(include.range);
+    if (include.header === 'stddef.h') this.#hasOffsetof = true;
     const types = HEADER_TYPES.get(include.header);
     if (types !== undefined) {
       for (const [name, type] of Object.entries(types)) {
         if (!this.#scope.has(name)) {
-          this.#scope.set(name, { kind: 'typedef', name, type });
+          this.#setOrdinary(name, { kind: 'typedef', name, type }, include.range.end);
         }
       }
     }
     if (include.header === 'stdio.h' && !this.#scope.has('stdin')) {
-      this.#scope.set('stdin', {
-        kind: 'variable',
-        name: 'stdin',
-        type: FILE_PTR_TYPE,
-        storage: 'static',
-        slot: -2,
-        builtin: 'stdin',
-        range: include.range,
-      });
+      this.#setOrdinary(
+        'stdin',
+        {
+          kind: 'variable',
+          name: 'stdin',
+          type: FILE_PTR_TYPE,
+          storage: 'static',
+          slot: -2,
+          builtin: 'stdin',
+          range: include.range,
+        },
+        include.range.end,
+      );
     }
     for (const library of HEADER_FUNCTIONS.get(include.header) ?? []) {
       const symbol = this.#declareFunction(library.name, library, undefined, include.range);
@@ -898,7 +1000,7 @@ export class Checker {
     if (returnType.kind === 'array') {
       throw error('type.function_returning_array', declarator.range, { name: declarator.name });
     }
-    this.#pushScope();
+    this.#pushScope(parameters.range, keepParamScope);
     const params: Type[] = [];
     const names = new Set<string>();
     for (const param of parameters.params) {
@@ -963,7 +1065,7 @@ export class Checker {
       }
       return;
     }
-    this.#scope.set(name, { kind: 'typedef', name, type });
+    this.#setOrdinary(name, { kind: 'typedef', name, type }, range.end);
   }
 
   *#declaration(declaration: Declaration, inFor = false): Gen<void> {
@@ -1521,6 +1623,7 @@ export class Checker {
     // Function definitions are always at file scope; declare `symbol` into file scope (`#scopes[0]`).
     const innerScope = this.#scopes.pop() as Map<string, Symbol>;
     const innerTags = this.#tagScopes.pop() as Map<string, TagDef>;
+    const innerLexical = this.#lexicalScopes.pop();
     const symbol = this.#declareFunction(
       declarator.name,
       type,
@@ -1539,8 +1642,13 @@ export class Checker {
     this.#function = symbol;
     this.#returns = type.returns;
     // Restore the parameter scope, which is shared with the body's outermost declarations.
+    if (innerLexical !== undefined) {
+      innerLexical.fn = symbol;
+      innerLexical.range = definition.body.range;
+    }
     this.#scopes.push(innerScope);
     this.#tagScopes.push(innerTags);
+    this.#lexicalScopes.push(innerLexical);
     const params =
       declarator.parts[0]?.kind === 'function' ? declarator.parts[0].params.params : [];
     for (const param of params) {
@@ -1550,7 +1658,10 @@ export class Checker {
       if (!isComplete(paramType)) {
         throw error('type.incomplete_type', param.range, { type: formatType(paramType) });
       }
-      this.#symbols.set(param, this.#declareLocal(param.name, paramType, param.range));
+      this.#symbols.set(
+        param,
+        this.#declareLocal(param.name, paramType, param.range, definition.body.range.start),
+      );
     }
     yield* this.#blockItems(definition.body);
     this.#popScope();
@@ -1572,7 +1683,7 @@ export class Checker {
   *#statement(statement: Statement): Gen<void> {
     switch (statement.kind) {
       case 'block':
-        this.#pushScope();
+        this.#pushScope(statement.range);
         yield* this.#blockItems(statement);
         this.#popScope();
         return;
@@ -1601,7 +1712,7 @@ export class Checker {
         return;
       case 'for':
         yield* this.#visit(statement.range);
-        this.#pushScope();
+        this.#pushScope(statement.range);
         if (statement.init?.kind === 'declaration') yield* this.#declaration(statement.init, true);
         else if (statement.init !== undefined) yield* this.#expression(statement.init);
         if (statement.test !== undefined) yield* this.#scalarCondition(statement.test);
@@ -2193,6 +2304,10 @@ export class Checker {
         }
         return this.#record(expression, SIZE_T_TYPE);
       }
+      case 'history':
+      case 'scoped':
+      case 'slice':
+        throw new Error(`unexpected debugger expression in checker: ${expression.kind}`);
       case 'offsetof': {
         yield* this.#visit(expression.range);
         const target = yield* this.#resolveTypeName(expression.type, true);
@@ -2559,6 +2674,10 @@ export class Checker {
         const target = this.#resolvedTypes.get(expression.type) as Type;
         return scalar(BigInt(alignOf(target)));
       }
+      case 'history':
+      case 'scoped':
+      case 'slice':
+        throw new Error(`unexpected debugger expression in constant eval: ${expression.kind}`);
       case 'offsetof': {
         const val = this.#offsetofs.get(expression);
         if (val === undefined) throw notConstant();

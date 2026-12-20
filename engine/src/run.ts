@@ -6,7 +6,7 @@ import { Lexer } from './lexer';
 import type { Limits } from './limits';
 import type { LeakReport } from './memory';
 import { Parser } from './parser';
-import { Preprocessor } from './preprocessor';
+import { type MacroBody, Preprocessor } from './preprocessor';
 import { SourceFile, utf8Length } from './source';
 import { Steps } from './steps';
 import { TokenStream } from './tokens';
@@ -32,6 +32,62 @@ export type RunState =
   | { state: 'waiting_input' }
   | { state: 'ended'; end: RunEnd };
 
+export interface CompiledProgram {
+  readonly files: SourceFile[];
+  readonly program: Program;
+  readonly macros: ReadonlyMap<string, MacroBody>;
+  readonly steps: Steps;
+}
+
+export interface CompilationTask {
+  readonly generator: Generator<void, CompiledProgram, void>;
+  setPauseAt(pauseAt: number): void;
+}
+
+/**
+ * Checks source size and runs Lexer -> Preprocessor -> TokenStream -> Parser -> Checker
+ * as a pausable generator so `Run` and `DebugSession` share one compilation pipeline.
+ */
+export function createCompilation(
+  files: SourceFile[],
+  steps: Steps,
+  limits: Readonly<Limits>,
+): CompilationTask {
+  let parser: Parser | undefined;
+  let checker: Checker | undefined;
+  let currentPauseAt = 0;
+
+  function* run(): Generator<void, CompiledProgram, void> {
+    let size = 0;
+    for (const file of files) size += utf8Length(file.text);
+    if (size > limits.source) {
+      throw new DiagnosticError({ code: 'limit.source', args: { limit: limits.source } });
+    }
+    // One file until 0.9 (design/worker-protocol.md).
+    const file = files[0];
+    if (file === undefined) throw new Error('a run needs a file');
+    const lexer = new Lexer(file, steps);
+    const preprocessor = new Preprocessor(lexer, steps);
+    const tokens = new TokenStream(preprocessor, steps);
+    parser = new Parser(tokens, steps, limits.nesting);
+    parser.pauseAt = currentPauseAt;
+    const unit = yield* parser.parse();
+    checker = new Checker(unit, steps, limits);
+    checker.pauseAt = currentPauseAt;
+    const program = yield* checker.check();
+    return { files, program, macros: preprocessor.macros(), steps };
+  }
+
+  return {
+    generator: run(),
+    setPauseAt(pauseAt: number): void {
+      currentPauseAt = pauseAt;
+      if (parser !== undefined) parser.pauseAt = pauseAt;
+      if (checker !== undefined) checker.pauseAt = pauseAt;
+    },
+  };
+}
+
 /**
  * One run of a program. The caller advances it in slices of steps; between two calls the run
  * keeps its whole state. An exception thrown by `advance` is a bug in the engine.
@@ -41,9 +97,7 @@ export class Run {
   readonly #files: SourceFile[];
   readonly #limits: Readonly<Limits>;
   readonly #input = new InputStream();
-  #parser: Parser | undefined;
-  #checker: Checker | undefined;
-  #beforeRun: Generator<void, Program, void> | undefined;
+  #compilation: CompilationTask | undefined;
   #interpreter: Interpreter | undefined;
   #end: RunEnd | undefined;
 
@@ -71,24 +125,14 @@ export class Run {
   advance(maxSteps: number): RunState {
     if (this.#end === undefined) {
       try {
-        if (this.#parser === undefined || this.#beforeRun === undefined) {
-          this.#checkSourceSize();
-          // One file until 0.9 (design/worker-protocol.md).
-          const file = this.#files[0];
-          if (file === undefined) throw new Error('a run needs a file');
-          const lexer = new Lexer(file, this.#steps);
-          const tokens = new TokenStream(new Preprocessor(lexer, this.#steps), this.#steps);
-          this.#parser = new Parser(tokens, this.#steps, this.#limits.nesting);
-          this.#beforeRun = this.#translate(this.#parser);
-        }
+        this.#compilation ??= createCompilation(this.#files, this.#steps, this.#limits);
         const pauseAt = this.#steps.used + maxSteps;
         if (this.#interpreter === undefined) {
-          this.#parser.pauseAt = pauseAt;
-          if (this.#checker !== undefined) this.#checker.pauseAt = pauseAt;
-          const translated = this.#beforeRun.next();
+          this.#compilation.setPauseAt(pauseAt);
+          const translated = this.#compilation.generator.next();
           if (!translated.done) return { state: 'running' };
           this.#interpreter = new Interpreter(
-            translated.value,
+            translated.value.program,
             this.#steps,
             this.#limits,
             this.#input,
@@ -111,25 +155,9 @@ export class Run {
     return { state: 'ended', end: this.#end };
   }
 
-  /** Parsing, then checking: the steps before the run, paused between slices. */
-  *#translate(parser: Parser): Generator<void, Program, void> {
-    const unit = yield* parser.parse();
-    this.#checker = new Checker(unit, this.#steps, this.#limits);
-    this.#checker.pauseAt = parser.pauseAt;
-    return yield* this.#checker.check();
-  }
-
   /** The program output written since the last call, as bytes. */
   takeOutput(): Uint8Array {
     return this.#interpreter?.takeOutput() ?? new Uint8Array(0);
-  }
-
-  #checkSourceSize(): void {
-    let size = 0;
-    for (const file of this.#files) size += utf8Length(file.text);
-    if (size > this.#limits.source) {
-      throw new DiagnosticError({ code: 'limit.source', args: { limit: this.#limits.source } });
-    }
   }
 }
 
@@ -137,7 +165,7 @@ export class Run {
  * The diagnostic with each string arg, and each frame's function name, longer than `length`
  * characters cut to that length, `…` last.
  */
-function cutArgs(diagnostic: Diagnostic, length: number): Diagnostic {
+export function cutArgs(diagnostic: Diagnostic, length: number): Diagnostic {
   const cut = (value: string): string => {
     const characters = Array.from(value);
     return characters.length > length ? `${characters.slice(0, length - 1).join('')}…` : value;

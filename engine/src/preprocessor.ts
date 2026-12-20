@@ -7,13 +7,13 @@ import { SourceFile, utf8Length } from './source';
 import { Steps } from './steps';
 import type { PPTokenSource } from './tokens';
 
-interface MacroToken {
+export interface MacroToken {
   readonly kind: PPTokenKind;
   readonly text: string;
   readonly spaceBefore: boolean;
 }
 
-type MacroBody = readonly MacroToken[];
+export type MacroBody = readonly MacroToken[];
 
 interface QueuedToken extends PPToken {
   hideSet?: ReadonlySet<string>;
@@ -188,9 +188,19 @@ export class Preprocessor implements PPTokenSource {
   /** Tokens read ahead, or produced by a macro, to hand out before reading more. */
   readonly #queue: QueuedToken[] = [];
 
-  constructor(lexer: Lexer, steps: Steps) {
+  constructor(lexer: Lexer, steps: Steps, initialMacros?: ReadonlyMap<string, MacroBody>) {
     this.#lexer = lexer;
     this.#steps = steps;
+    if (initialMacros !== undefined) {
+      for (const [name, body] of initialMacros) {
+        this.#macros.set(name, body);
+      }
+    }
+  }
+
+  /** Returns a read-only copy of the current object-like macro table. */
+  macros(): ReadonlyMap<string, MacroBody> {
+    return new Map(this.#macros);
   }
 
   next(): PPToken {

@@ -77,11 +77,17 @@ export interface RecordType {
   readonly alias?: string;
 }
 
+export interface EnumeratorInfo {
+  readonly name: string;
+  readonly value: bigint;
+}
+
 export interface EnumDef {
   readonly id: number;
   readonly tag?: string;
   complete: boolean;
   underlying: 'int' | 'unsigned int';
+  enumerators: EnumeratorInfo[];
 }
 
 export interface EnumType {
@@ -156,6 +162,14 @@ export function enumType(def: EnumDef, options?: { const?: boolean; alias?: stri
 
 export function withAlias<T extends Type>(type: T, alias: string): T {
   return { ...type, alias };
+}
+
+/** Strips only the outer typedef `alias`, preserving qualifiers and any nested aliases. */
+export function unwrapOuterAlias<T extends Type>(type: T): T {
+  if (type.alias === undefined) return type;
+  const copy = { ...type };
+  delete (copy as { alias?: string }).alias;
+  return copy;
 }
 
 export const VOID_TYPE: ScalarType = scalarType('void');

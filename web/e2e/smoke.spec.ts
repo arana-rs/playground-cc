@@ -243,4 +243,53 @@ test.describe('the page', () => {
     const licenses = await opened;
     await expect(licenses.locator('body')).toContainText('playground-cc is licensed under');
   });
+
+  test('debugs the starter program with break, run, next, print, backtrace, continue, and quit', async ({
+    page,
+  }) => {
+    const runButton = page.getByRole('button', { name: 'Run' });
+    const debugButton = page.getByRole('button', { name: 'Debug' });
+    const cmdInput = page.getByRole('textbox', { name: 'Debugger command' });
+    const consoleOut = consoleRegion(page).locator('.overflow-auto');
+
+    const sendCommand = async (cmd: string) => {
+      await cmdInput.fill(cmd);
+      await cmdInput.press('Enter');
+    };
+
+    await debugButton.click();
+    await expect(page.getByRole('status')).toHaveText('Paused');
+    await expect(cmdInput).toBeEnabled();
+    await expect(runButton).toBeDisabled();
+    await expect(debugButton).toBeDisabled();
+
+    await sendCommand('break push_front');
+    await expect(consoleOut).toContainText('Breakpoint 1');
+
+    await sendCommand('run');
+    await expect(consoleOut).toContainText('Breakpoint 1, push_front ()');
+    await expect(page.locator('.cm-pausedLine')).toHaveCount(1);
+    await expect(runButton).toBeDisabled();
+
+    await sendCommand('next');
+    await expect(page.locator('.cm-pausedLine')).toHaveCount(1);
+
+    await sendCommand('print value');
+    await expect(consoleOut).toContainText('$1 = 30');
+
+    await sendCommand('backtrace');
+    await expect(consoleOut).toContainText('#0  push_front ()');
+    await expect(consoleOut).toContainText('#1  main ()');
+
+    await sendCommand('delete 1');
+    await sendCommand('continue');
+    await expect(consoleOut).toContainText('first=10 -> second=20 -> third=30');
+    await expect(consoleOut).toContainText('Program exited with status 0.');
+    await expect(page.getByRole('status')).toHaveText('Paused');
+
+    await sendCommand('quit');
+    await expect(page.getByRole('status')).toHaveText('Stopped');
+    await expect(runButton).toBeEnabled();
+    await expect(debugButton).toBeEnabled();
+  });
 });

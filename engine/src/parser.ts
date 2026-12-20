@@ -114,22 +114,61 @@ function hasFunctionPointer(parts: readonly DeclaratorPart[], inParamOrTypeName:
   return false;
 }
 
+function drain<T>(generator: Generator<void, T, void>): T {
+  for (;;) {
+    const result = generator.next();
+    if (result.done) return result.value;
+  }
+}
+
 export class Parser {
   /** The step count at which the parser pauses until the next slice. */
   pauseAt = 0;
   readonly #tokens: TokenStream;
   readonly #steps: Steps;
   readonly #nesting: number;
+  readonly #debug: boolean;
   readonly #buffer: Token[] = [];
   /** Scopes of typedef names (`true` = typedef, `false` = shadowed by an ordinary identifier). */
   readonly #typedefScopes: Map<string, boolean>[] = [new Map()];
   #hasOffsetof = false;
   #depth = 0;
 
-  constructor(tokens: TokenStream, steps: Steps, nesting: number) {
+  constructor(tokens: TokenStream, steps: Steps, nesting: number, options?: { debug?: boolean }) {
     this.#tokens = tokens;
     this.#steps = steps;
     this.#nesting = nesting;
+    this.#debug = options?.debug ?? false;
+  }
+
+  /** Parses a single debugger expression using seeded typedef names and verifies `eof`. */
+  parseExpression(typedefs: ReadonlyMap<string, boolean>, hasOffsetof: boolean): Expression {
+    this.#resetForDebug(typedefs, hasOffsetof);
+    const expression = drain(this.#expression());
+    const next = this.#peek();
+    if (next.kind !== 'eof') {
+      throw syntaxError('syntax.expected_expression', next.range);
+    }
+    return expression;
+  }
+
+  /** Parses a single abstract type name using seeded typedef names and verifies `eof`. */
+  parseTypeName(typedefs: ReadonlyMap<string, boolean>, hasOffsetof: boolean): TypeName {
+    this.#resetForDebug(typedefs, hasOffsetof);
+    const typeName = drain(this.#typeName());
+    const next = this.#peek();
+    if (next.kind !== 'eof') {
+      throw syntaxError('syntax.expected_type', next.range);
+    }
+    return typeName;
+  }
+
+  #resetForDebug(typedefs: ReadonlyMap<string, boolean>, hasOffsetof: boolean): void {
+    this.pauseAt = Number.POSITIVE_INFINITY;
+    this.#typedefScopes.length = 0;
+    this.#typedefScopes.push(new Map(typedefs));
+    this.#hasOffsetof = hasOffsetof;
+    this.#depth = 0;
   }
 
   *parse(): Gen<TranslationUnit> {
@@ -217,6 +256,7 @@ export class Parser {
   #startsDeclaration(ahead = 0): boolean {
     const token = this.#peek(ahead);
     if (token.kind === 'keyword') return DECLARATION_KEYWORDS.has(token.keyword);
+    if (this.#debug && this.#is('::', ahead + 1)) return false;
     return token.kind === 'identifier' && this.#isTypedef(token.name);
   }
 
@@ -449,6 +489,7 @@ export class Parser {
         range: span(startToken.range, lastRange),
       };
     }
+    if (this.#debug) throw syntaxError('syntax.expected_type', this.#peek().range);
     const open = yield* this.#take();
     this.#enter(open.range);
     const items: StructBodyItem[] = [];
@@ -549,6 +590,7 @@ export class Parser {
         range: span(startToken.range, lastRange),
       };
     }
+    if (this.#debug) throw syntaxError('syntax.expected_type', this.#peek().range);
     const open = yield* this.#take();
     this.#enter(open.range);
     if (this.#is('}')) {
@@ -1167,6 +1209,20 @@ export class Parser {
     let levels = 0;
     for (;;) {
       const token = this.#peek();
+      if (this.#debug && token.kind === 'punctuator' && token.punctuator === '@') {
+        if (11 < minimum) break;
+        yield* this.#take();
+        this.#enter(token.range);
+        levels++;
+        const count = yield* this.#binary(12);
+        left = yield* this.#node({
+          kind: 'slice',
+          operand: left,
+          count,
+          range: span(left.range, count.range),
+        });
+        continue;
+      }
       const precedence = token.kind === 'punctuator' ? PRECEDENCE.get(token.punctuator) : undefined;
       if (precedence === undefined || precedence < minimum) break;
       const operator = (token as Token & { kind: 'punctuator' }).punctuator as BinaryOperator;
@@ -1375,7 +1431,33 @@ export class Parser {
   *#primary(): Gen<Expression> {
     const token = this.#peek();
     switch (token.kind) {
+      case 'history':
+        if (!this.#debug) break;
+        yield* this.#take();
+        return yield* this.#node({
+          kind: 'history',
+          prev: token.prev,
+          ...(token.index !== undefined && { index: token.index }),
+          range: token.range,
+        });
       case 'identifier':
+        if (this.#debug && this.#is('::', 1)) {
+          const scopeTok = yield* this.#take();
+          yield* this.#take(); // '::'
+          const nameTok = this.#peek();
+          if (nameTok.kind !== 'identifier') {
+            throw syntaxError('syntax.expected_identifier', nameTok.range);
+          }
+          yield* this.#take();
+          return yield* this.#node({
+            kind: 'scoped',
+            scope: token.name,
+            name: nameTok.name,
+            scopeRange: scopeTok.range,
+            nameRange: nameTok.range,
+            range: span(scopeTok.range, nameTok.range),
+          });
+        }
         if (token.name === 'offsetof' && this.#hasOffsetof && this.#is('(', 1)) {
           return yield* this.#offsetof();
         }

@@ -1,4 +1,4 @@
-import { Play, Square } from 'lucide-react';
+import { Bug, Play, Square } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { formatNumber } from '../diagnostics';
 import { m } from '../paraglide/messages';
@@ -13,6 +13,8 @@ export function statusText(status: RunStatus): string {
       return m.status_ready();
     case 'running':
       return status.waitingInput ? m.status_waiting_input() : m.status_running();
+    case 'paused':
+      return m.status_paused();
     case 'exited':
       return m.status_exited({ status: formatNumber(status.status) });
     case 'stopped':
@@ -23,45 +25,56 @@ export function statusText(status: RunStatus): string {
 }
 
 /**
- * The name, the Run button, the run status (unless the page shows it elsewhere) and the settings.
- * During a run the button keeps the look of Run but does nothing until the run is stoppable, then
- * it is Stop; it stays one element, so it keeps focus.
+ * The name, the Run and Debug buttons, the run status (unless the page shows it elsewhere) and the
+ * settings. During a plain run the Run button keeps its look and does nothing until the run is
+ * stoppable, then it is Stop; it stays one element, so it keeps focus. During a debug session Run
+ * and Debug are both disabled.
  */
 export function TopBar({
   status,
   showStatus,
   onRun,
+  onDebug,
   onStop,
   settings,
 }: {
   status: RunStatus;
   showStatus: boolean;
   onRun: () => void;
+  onDebug: () => void;
   onStop: () => void;
   settings: ReactNode;
 }) {
   const running = status.kind === 'running';
-  const stoppable = running && status.stoppable;
+  const debugging = status.kind === 'paused' || (running && Boolean(status.debug));
+  const stoppable = running && !debugging && status.stoppable;
   const waiting = running && status.waitingInput;
   return (
     <header className="flex items-center gap-4 border-b px-4 py-2">
       <h1 className="font-semibold">{m.app_name()}</h1>
-      <Button
-        variant={stoppable ? 'destructive' : 'default'}
-        size="sm"
-        aria-disabled={running && !stoppable ? true : undefined}
-        aria-keyshortcuts={runKeys()}
-        title={runKeysText()}
-        className="aria-disabled:cursor-progress"
-        onClick={stoppable ? onStop : running ? undefined : onRun}
-      >
-        {stoppable ? <Square aria-hidden="true" /> : <Play aria-hidden="true" />}
-        <SameWidth
-          message={stoppable ? m.stop : m.run}
-          others={[m.run, m.stop]}
-          className="justify-items-center"
-        />
-      </Button>
+      <div className="flex items-center gap-2">
+        <Button
+          variant={stoppable ? 'destructive' : 'default'}
+          size="sm"
+          disabled={debugging}
+          aria-disabled={running && !debugging && !stoppable ? true : undefined}
+          aria-keyshortcuts={runKeys()}
+          title={runKeysText()}
+          className="aria-disabled:cursor-progress"
+          onClick={debugging ? undefined : stoppable ? onStop : running ? undefined : onRun}
+        >
+          {stoppable ? <Square aria-hidden="true" /> : <Play aria-hidden="true" />}
+          <SameWidth
+            message={stoppable ? m.stop : m.run}
+            others={[m.run, m.stop]}
+            className="justify-items-center"
+          />
+        </Button>
+        <Button variant="outline" size="sm" disabled={running || debugging} onClick={onDebug}>
+          <Bug aria-hidden="true" />
+          <SameWidth message={m.debug} className="justify-items-center" />
+        </Button>
+      </div>
       {/* Not live: the page's live region announces the run (design/frontend.md#accessibility). */}
       <output
         aria-live="off"

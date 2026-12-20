@@ -1,6 +1,6 @@
 // The code editor: CodeMirror with C highlighting, line numbers, bracket matching and automatic
-// indentation, no autocompletion, read-only during a run, and the diagnostic's marker
-// (design/frontend-screens.md#editor).
+// indentation, no autocompletion, read-only during a run, the diagnostic's marker, and the paused
+// line highlight during a debug session (design/frontend-screens.md#editor, design/debugger.md).
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { cpp } from '@codemirror/lang-cpp';
 import {
@@ -10,8 +10,10 @@ import {
   syntaxHighlighting,
 } from '@codemirror/language';
 import { setDiagnostics } from '@codemirror/lint';
-import { Compartment, EditorState, type Text } from '@codemirror/state';
+import { Compartment, EditorState, StateEffect, StateField, type Text } from '@codemirror/state';
 import {
+  Decoration,
+  type DecorationSet,
   drawSelection,
   EditorView,
   highlightActiveLine,
@@ -68,6 +70,27 @@ function renderMessage(message: string): Node {
   return fragment;
 }
 
+const setPausedLine = StateEffect.define<number | undefined>();
+
+const pausedLineDecoration = Decoration.line({ class: 'cm-pausedLine' });
+
+const pausedLineField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(decorations, transaction) {
+    for (const effect of transaction.effects) {
+      if (effect.is(setPausedLine)) {
+        const line = effect.value;
+        if (line === undefined || line < 1 || line > transaction.state.doc.lines) {
+          return Decoration.none;
+        }
+        return Decoration.set([pausedLineDecoration.range(transaction.state.doc.line(line).from)]);
+      }
+    }
+    return transaction.docChanged ? decorations.map(transaction.changes) : decorations;
+  },
+  provide: (field) => EditorView.decorations.from(field),
+});
+
 /** What the page asks of the editor besides its props. */
 export interface EditorHandle {
   /** Selects a range, scrolls to it and focuses the editor. */
@@ -114,6 +137,7 @@ const theme = EditorView.theme({
   },
   '.cm-lineNumbers .cm-gutterElement': { padding: '0 0.75rem 0 1rem' },
   '.cm-activeLine': { backgroundColor: 'var(--active-line)' },
+  '.cm-pausedLine': { backgroundColor: 'var(--paused-line)' },
   '.cm-activeLineGutter': { backgroundColor: 'transparent', color: 'var(--line-number-active)' },
   '.cm-cursor': { borderLeftColor: 'var(--code-cursor)' },
   '.cm-specialChar': { color: 'var(--special)' },
@@ -138,6 +162,7 @@ export function Editor({
   onChange,
   readOnly,
   marker,
+  pausedLine,
   ref,
 }: {
   /** The code it starts with; later changes come from the user. */
@@ -146,6 +171,8 @@ export function Editor({
   onChange: (code: string) => void;
   readOnly: boolean;
   marker: Marker | undefined;
+  /** 1-based source line highlighted while paused in the debugger. */
+  pausedLine?: number;
   ref?: Ref<EditorHandle>;
 }) {
   const parent = useRef<HTMLDivElement>(null);
@@ -170,6 +197,7 @@ export function Editor({
           indentOnInput(),
           bracketMatching(),
           highlightActiveLine(),
+          pausedLineField,
           syntaxHighlighting(highlight),
           keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
           cpp(),
@@ -221,6 +249,21 @@ export function Editor({
           ];
     current.dispatch(setDiagnostics(current.state, diagnostics));
   }, [marker]);
+
+  useEffect(() => {
+    const current = view.current;
+    if (current === undefined) return;
+    const { doc } = current.state;
+    const valid = pausedLine !== undefined && pausedLine >= 1 && pausedLine <= doc.lines;
+    current.dispatch({
+      effects: valid
+        ? [
+            setPausedLine.of(pausedLine),
+            EditorView.scrollIntoView(doc.line(pausedLine).from, { y: 'center' }),
+          ]
+        : [setPausedLine.of(undefined)],
+    });
+  }, [pausedLine]);
 
   useImperativeHandle(
     ref,

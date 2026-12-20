@@ -40,6 +40,12 @@ export function needsRuntimeSequencing(
       case 'sizeof':
       case 'alignof':
       case 'offsetof':
+      case 'history':
+      case 'scoped':
+        return;
+      case 'slice':
+        walk(node.operand);
+        walk(node.count);
         return;
       case 'member':
         hasIndirect = true;
@@ -163,8 +169,12 @@ export function conflicts(
       case 'sizeof':
       case 'alignof':
       case 'offsetof':
+      case 'history':
+      case 'scoped':
         // `sizeof`, `_Alignof`, and `offsetof` do not evaluate an expression at run time.
         return empty();
+      case 'slice':
+        return combineBinary(node, node.operand, node.count);
       case 'address':
         return visitAddress(node.operand);
       case 'name': {

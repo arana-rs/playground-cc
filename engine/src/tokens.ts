@@ -49,6 +49,8 @@ export type Token = (
   | { kind: 'punctuator'; punctuator: string }
   /** An `#include` of a supported standard header (`stdio.h`): its declarations start here. */
   | { kind: 'include'; header: string }
+  /** A gdb value-history token (`$`, `$1`, `$$`, `$$2`), emitted only in debug lexer mode. */
+  | { kind: 'history'; prev: boolean; index?: number }
   | { kind: 'eof' }
 ) & { range: Range };
 
@@ -106,6 +108,16 @@ export class TokenStream {
         return { kind: 'eof', range };
       case 'header':
         return { kind: 'include', header: token.text.slice(1, -1), range };
+      case 'history': {
+        const prev = token.text.startsWith('$$');
+        const digits = token.text.slice(prev ? 2 : 1);
+        if (digits.length === 0) return { kind: 'history', prev, range };
+        const index = Number.parseInt(digits, 10);
+        if (!Number.isSafeInteger(index)) {
+          throw syntaxError('syntax.constant_too_large', { number: token.text }, range);
+        }
+        return { kind: 'history', prev, index, range };
+      }
     }
   }
 

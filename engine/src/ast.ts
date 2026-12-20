@@ -73,7 +73,18 @@ export type Expression =
   | { kind: 'sizeof'; operand: TypeName | Expression; range: Range }
   | { kind: 'alignof'; type: TypeName; range: Range }
   | { kind: 'offsetof'; type: TypeName; designator: MemberDesignatorPart[]; range: Range }
-  | { kind: 'call'; callee: Expression; args: Expression[]; range: Range };
+  | { kind: 'call'; callee: Expression; args: Expression[]; range: Range }
+  /** Debugger-only nodes (emitted only when `Parser` runs in `debug` mode). */
+  | { kind: 'history'; prev: boolean; index?: number; range: Range }
+  | {
+      kind: 'scoped';
+      scope: string;
+      name: string;
+      scopeRange: Range;
+      nameRange: Range;
+      range: Range;
+    }
+  | { kind: 'slice'; operand: Expression; count: Expression; range: Range };
 
 export type MemberDesignatorPart =
   | { kind: 'field'; name: string; range: Range }

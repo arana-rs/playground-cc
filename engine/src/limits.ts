@@ -23,6 +23,8 @@ export interface Limits {
   frames: number;
   /** Unfreed heap blocks listed in the leak report (a display cap). */
   leakEntries: number;
+  /** Elements, characters, type entries or memory units one debugger command or stop shows (a display cap). */
+  printedElements: number;
 }
 
 export const LIMITS: Readonly<Limits> = {
@@ -36,5 +38,6 @@ export const LIMITS: Readonly<Limits> = {
   heapOverhead: 16, // provisional
   frames: 100, // chosen
   leakEntries: 100, // chosen
+  printedElements: 200, // chosen
   output: 1024 * 1024, // provisional
 };

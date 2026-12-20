@@ -1,3 +1,4 @@
+import type { DebugAnswer, Range } from 'engine';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Runner, STOP_TIMEOUT_MS } from '../src/runner';
 import { WorkerLoop } from '../src/worker/loop';
@@ -244,5 +245,142 @@ describe('Runner', () => {
     expect(fake.getWaits()).toBe(0);
     w.answer({ type: 'waiting_input', runId: 1, received: 2 });
     expect(fake.getWaits()).toBe(1);
+  });
+});
+
+describe('Runner debug sessions', () => {
+  function setupDebug<W extends FakeWorker>(create: () => W) {
+    const workers: W[] = [];
+    const runner = new Runner(() => {
+      const worker = create();
+      workers.push(worker);
+      return worker as unknown as Worker;
+    });
+    const output: string[] = [];
+    const answers: (readonly DebugAnswer[])[] = [];
+    const prompts: (Range | undefined)[] = [];
+    const ended: RunEnded[] = [];
+    let waits = 0;
+    const startDebug = (text = 'int main(void) { return 0; }') =>
+      runner.debug([{ name: 'main.c', text }], {
+        output: (t) => output.push(t),
+        waitingInput: () => waits++,
+        answers: (items) => answers.push(items),
+        prompt: (location) => prompts.push(location),
+        ended: (e) => ended.push(e),
+      });
+    return { runner, workers, output, answers, prompts, ended, getWaits: () => waits, startDebug };
+  }
+
+  it('posts debug and command messages, delivers answers and prompt, and ignores wrong runId', () => {
+    const { runner, workers, answers, prompts, ended, startDebug } = setupDebug(
+      () => new FakeWorker(),
+    );
+    const files = [{ name: 'main.c', text: 'int main(void) { return 0; }' }];
+    startDebug(files[0]?.text);
+    const worker = workers[0] as FakeWorker;
+    expect(worker.sent).toEqual([{ type: 'debug', runId: 1, files }]);
+
+    runner.sendCommand('break main');
+    expect(worker.sent[1]).toEqual({ type: 'command', runId: 1, text: 'break main' });
+
+    const loc: Range = {
+      file: 'main.c',
+      start: { line: 1, column: 18 },
+      end: { line: 1, column: 26 },
+    };
+    // Messages for a wrong runId are ignored.
+    worker.answer({ type: 'answers', runId: 99, items: [{ kind: 'program_starting' }] });
+    worker.answer({ type: 'prompt', runId: 99, location: loc });
+    expect(answers).toEqual([]);
+    expect(prompts).toEqual([]);
+
+    const items: readonly DebugAnswer[] = [
+      { kind: 'breakpoint_set', id: 1, kindTag: 'breakpoint', range: loc },
+    ];
+    worker.answer({ type: 'answers', runId: 1, items });
+    worker.answer({ type: 'prompt', runId: 1, location: loc });
+    expect(answers).toEqual([items]);
+    expect(prompts).toEqual([loc]);
+    expect(ended).toEqual([]);
+    expect(runner.running).toBe(true);
+  });
+
+  it('clears stopTimer when prompt arrives during a debug session', () => {
+    const { runner, workers, prompts, ended, startDebug } = setupDebug(() => new FakeWorker());
+    startDebug();
+    const worker = workers[0] as FakeWorker;
+    runner.stop();
+    expect(worker.sent.at(-1)).toEqual({ type: 'stop', runId: 1 });
+
+    worker.answer({ type: 'prompt', runId: 1 });
+    expect(prompts).toEqual([undefined]);
+
+    // Timeout passing must NOT terminate the Worker or end the session.
+    vi.advanceTimersByTime(STOP_TIMEOUT_MS * 2);
+    expect(worker.terminated).toBe(false);
+    expect(ended).toEqual([]);
+    expect(runner.running).toBe(true);
+  });
+
+  it('terminates the worker and ends session as stopped if prompt never arrives after stop()', () => {
+    const { runner, workers, ended, startDebug } = setupDebug(() => new FakeWorker());
+    startDebug();
+    const worker = workers[0] as FakeWorker;
+    runner.stop();
+
+    vi.advanceTimersByTime(STOP_TIMEOUT_MS - 1);
+    expect(worker.terminated).toBe(false);
+    expect(ended).toEqual([]);
+
+    vi.advanceTimersByTime(1);
+    expect(worker.terminated).toBe(true);
+    expect(ended).toEqual([{ reason: 'stopped' }]);
+    expect(runner.running).toBe(false);
+  });
+
+  it('keeps sent monotonic across re-runs inside the same debug session', () => {
+    const { runner, workers, output, prompts, getWaits, startDebug } = setupDebug(
+      () => new LoopWorker(),
+    );
+    startDebug(
+      '#include <stdio.h>\nint main(void) { int n = 0; scanf("%d", &n); printf("v=%d;", n); return 0; }\n',
+    );
+    const worker = workers[0] as LoopWorker;
+    worker.queue.run();
+    expect(prompts).toHaveLength(1);
+
+    // First run
+    runner.sendCommand('run');
+    worker.queue.run();
+    expect(getWaits()).toBe(1);
+    runner.sendInput('10');
+    worker.queue.run();
+    expect(output.join('')).toBe('v=10;');
+    expect(prompts).toHaveLength(2);
+
+    // Second run inside the same session: worker reports received=1, runner has sent=1 -> accepted
+    runner.sendCommand('run');
+    worker.queue.run();
+    expect(getWaits()).toBe(2);
+    runner.sendInput('20');
+    worker.queue.run();
+    expect(output.join('')).toBe('v=10;v=20;');
+    expect(prompts).toHaveLength(3);
+
+    // Stale waiting_input from before input #2 is still ignored on a fake worker.
+    const fake = setupDebug(() => new FakeWorker());
+    fake.startDebug();
+    const w = fake.workers[0] as FakeWorker;
+    fake.runner.sendInput('a');
+    w.answer({ type: 'waiting_input', runId: 1, received: 0 });
+    expect(fake.getWaits()).toBe(0);
+    w.answer({ type: 'waiting_input', runId: 1, received: 1 });
+    expect(fake.getWaits()).toBe(1);
+    fake.runner.sendInput('b');
+    w.answer({ type: 'waiting_input', runId: 1, received: 1 });
+    expect(fake.getWaits()).toBe(1);
+    w.answer({ type: 'waiting_input', runId: 1, received: 2 });
+    expect(fake.getWaits()).toBe(2);
   });
 });

@@ -227,12 +227,25 @@ export function startup(main: FunctionSymbol, hasArgs: boolean): Instruction[] {
   return code;
 }
 
+export interface CompiledFunction {
+  readonly code: Instruction[];
+  readonly stops: ReadonlyMap<number, Range>;
+  readonly lineStarts: readonly { readonly pc: number; readonly range: Range }[];
+}
+
+export function compileWithStops(program: Program, fn: FunctionSymbol): CompiledFunction {
+  const compiler = new Compiler(program, fn);
+  return { code: compiler.code, stops: compiler.stops, lineStarts: compiler.lineStarts };
+}
+
 export function compile(program: Program, fn: FunctionSymbol): Instruction[] {
-  return new Compiler(program, fn).code;
+  return compileWithStops(program, fn).code;
 }
 
 class Compiler {
   readonly code: Instruction[] = [];
+  readonly stops = new Map<number, Range>();
+  readonly lineStarts: { readonly pc: number; readonly range: Range }[] = [];
   readonly #program: Program;
   readonly #jumps: Jumps[] = [];
   /** Automatic local slots declared so far, in the order the checker gave them. */
@@ -260,12 +273,21 @@ class Compiler {
     this.#items(definition.body, fn.type.returns);
     const end = definition.body.range.end;
     const range: Range = { ...definition.body.range, start: { ...end, column: end.column - 1 } };
+    this.#recordStop(range);
     if (fn.name === 'main') {
       // Reaching the end of `main` returns 0.
       this.#emit({ op: 'constant', value: 0n, type: INT_TYPE });
       this.#emit({ op: 'return', value: true, range });
     } else if (!isVoid(fn.type.returns)) this.#emit({ op: 'missing_return', range });
     else this.#emit({ op: 'return', value: false, range });
+  }
+
+  #recordStop(range: Range): void {
+    const pc = this.code.length;
+    if (!this.stops.has(pc)) {
+      this.stops.set(pc, range);
+      this.lineStarts.push({ pc, range });
+    }
   }
 
   #emit<T extends Instruction>(instruction: T): T {
@@ -325,6 +347,7 @@ class Compiler {
       if (symbol.storage === 'static') continue; // Static locals are initialized once before main.
       if (symbol.slot !== this.#slots) throw new Error('slots out of order');
       this.#slots++;
+      this.#recordStop(declarator.range);
       const plan: InitPlan | undefined = this.#program.initializers.get(declarator);
       if (plan === undefined) {
         this.#emit({
@@ -408,12 +431,14 @@ class Compiler {
         return;
       }
       case 'expression':
+        this.#recordStop(statement.range);
         this.#full(statement.expression, false);
         this.#emit({ op: 'pop' });
         return;
       case 'empty':
         return;
       case 'if': {
+        this.#recordStop(statement.test.range);
         this.#full(statement.test, true);
         const branch = this.#emit({ op: 'branch', target: 0, range: statement.test.range });
         this.#statement(statement.consequent, returns);
@@ -430,6 +455,7 @@ class Compiler {
       case 'while': {
         const jumps = this.#loop();
         const top = this.code.length;
+        this.#recordStop(statement.test.range);
         this.#full(statement.test, true);
         const branch = this.#emit({ op: 'branch', target: 0, range: statement.test.range });
         this.#statement(statement.body, returns);
@@ -444,6 +470,7 @@ class Compiler {
         const top = this.code.length;
         this.#statement(statement.body, returns);
         this.#patch(jumps.continues, this.code.length);
+        this.#recordStop(statement.test.range);
         this.#full(statement.test, true);
         const branch = this.#emit({ op: 'branch', target: 0, range: statement.test.range });
         this.#emit({ op: 'jump', target: top });
@@ -455,6 +482,7 @@ class Compiler {
         const from = this.#slots;
         if (statement.init?.kind === 'declaration') this.#declaration(statement.init);
         else if (statement.init !== undefined) {
+          this.#recordStop(statement.init.range);
           this.#full(statement.init, false);
           this.#emit({ op: 'pop' });
         }
@@ -462,16 +490,19 @@ class Compiler {
         const top = this.code.length;
         let branch: Instruction | undefined;
         if (statement.test !== undefined) {
+          this.#recordStop(statement.test.range);
           this.#full(statement.test, true);
           branch = this.#emit({ op: 'branch', target: 0, range: statement.test.range });
         }
         this.#statement(statement.body, returns);
         this.#patch(jumps.continues, this.code.length);
         if (statement.step !== undefined) {
+          this.#recordStop(statement.step.range);
           this.#full(statement.step, false);
           this.#emit({ op: 'pop' });
         }
         // Without a test, each iteration's step is the jump back.
+        if (branch === undefined) this.#recordStop(statement.range);
         this.#emit({
           op: 'jump',
           target: top,
@@ -486,6 +517,7 @@ class Compiler {
         return;
       }
       case 'switch': {
+        this.#recordStop(statement.test.range);
         this.#full(statement.test, true);
         const testType = this.#typeOf(statement.test);
         this.#convert(testType, integerPromote(testType), statement.test.range);
@@ -523,6 +555,7 @@ class Compiler {
       }
       case 'break':
       case 'continue': {
+        this.#recordStop(statement.range);
         const jumps =
           statement.kind === 'break' ? (this.#jumps.at(-1) as Jumps) : this.#innermost('loop');
         this.#leave(jumps.slots);
@@ -531,6 +564,7 @@ class Compiler {
         return;
       }
       case 'return':
+        this.#recordStop(statement.range);
         if (statement.value !== undefined) {
           this.#full(statement.value, true);
           this.#convert(this.#typeOf(statement.value), returns, statement.value.range);
@@ -924,6 +958,10 @@ class Compiler {
         });
         return;
       }
+      case 'history':
+      case 'scoped':
+      case 'slice':
+        throw new Error(`unexpected debugger expression in bytecode: ${expression.kind}`);
       case 'offsetof': {
         const offset = this.#program.offsetofs.get(expression);
         if (offset === undefined) throw new Error('missing offsetof value');

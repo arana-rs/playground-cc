@@ -10,6 +10,7 @@ export type PPTokenKind =
   | 'string'
   | 'punctuator'
   | 'header'
+  | 'history'
   | 'other'
   | 'eof';
 
@@ -179,14 +180,16 @@ const isLetter = (char: string): boolean => /^[A-Za-z_]$/.test(char);
 export class Lexer {
   readonly #logical: LogicalText;
   readonly #steps: Steps;
+  readonly #debug: boolean;
   #index = 0;
   #lineStart = true;
   #spaceBefore = false;
   #formFeedBefore = false;
 
-  constructor(file: SourceFile, steps: Steps) {
+  constructor(file: SourceFile, steps: Steps, options?: { debug?: boolean }) {
     this.#logical = new LogicalText(file);
     this.#steps = steps;
+    this.#debug = options?.debug ?? false;
   }
 
   /** The next preprocessing token; at the end of the file, an `eof` token, again and again. */
@@ -215,6 +218,17 @@ export class Lexer {
       return this.#token('number', start, this.#numberEnd(start));
     }
     if (char === '"' || char === "'") return this.#literal(start, start);
+    if (this.#debug) {
+      if (char === '@') return this.#token('punctuator', start, start + 1);
+      if (char === ':' && text.charAt(start + 1) === ':') {
+        return this.#token('punctuator', start, start + 2);
+      }
+      if (char === '$') {
+        let end = start + (text.charAt(start + 1) === '$' ? 2 : 1);
+        while (isDigit(text.charAt(end))) end++;
+        return this.#token('history', start, end);
+      }
+    }
     for (const [i, spellings] of PUNCTUATORS.entries()) {
       const end = start + 4 - i;
       if (spellings.has(text.slice(start, end))) return this.#token('punctuator', start, end);

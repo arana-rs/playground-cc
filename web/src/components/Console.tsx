@@ -1,13 +1,24 @@
 // The console: the program's output as it wrote it, with control and invisible characters as marks,
-// then the line that says how the run ended (design/frontend-screens.md#console).
-import type { Range } from 'engine';
+// interleaved with stdin echoes, debugger commands and structured debugger answers, then the line
+// that says how the run ended (design/frontend-screens.md#console, design/debugger.md).
+import type { Diagnostic, LeakReport, Range } from 'engine';
 import { Check, Copy, CornerDownLeft } from 'lucide-react';
-import { Fragment, memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import {
+  Fragment,
+  memo,
+  type RefObject,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import { formatNumber, messageOf, rangeText } from '../diagnostics';
 import { m } from '../paraglide/messages';
 import { runKeysText } from '../shortcut';
 import type { ConsoleEntry, RunStatus } from '../useRun';
 import { codePoint, marksOf, pieces } from '../visible';
+import { DebugAnswerView } from './DebugAnswerView';
+import { DebugCommandHighlight } from './DebugHighlight';
 import { Button } from './ui/button';
 
 /** How long the copy button shows that it copied. */
@@ -22,7 +33,7 @@ function titleOf(codes: readonly number[]): string | undefined {
 }
 
 /** Text with its special characters as marks, styled apart so they never pass for program text. */
-const Visible = memo(function Visible({ text }: { text: string }) {
+export const Visible = memo(function Visible({ text }: { text: string }) {
   return pieces(text).map((piece, i) =>
     typeof piece === 'string' ? (
       piece
@@ -39,7 +50,7 @@ const Visible = memo(function Visible({ text }: { text: string }) {
   );
 });
 
-function RangeLink({ range, onReveal }: { range: Range; onReveal: (range: Range) => void }) {
+export function RangeLink({ range, onReveal }: { range: Range; onReveal: (range: Range) => void }) {
   return (
     <button
       type="button"
@@ -51,72 +62,109 @@ function RangeLink({ range, onReveal }: { range: Range; onReveal: (range: Range)
   );
 }
 
+export function LeakReportView({
+  status,
+  leaks,
+  onReveal,
+}: {
+  status: number;
+  leaks?: LeakReport;
+  onReveal: (range: Range) => void;
+}) {
+  if (leaks === undefined) {
+    return <p>{m.console_exited({ status: formatNumber(status) })}</p>;
+  }
+  const more = leaks.totalBlocks - leaks.entries.length;
+  return (
+    <div>
+      <p>{m.console_exited({ status: formatNumber(status) })}</p>
+      <p>
+        {m.console_leaks_summary({
+          blocks: m.console_leak_blocks({ count: leaks.totalBlocks }),
+          bytes: m.console_leak_bytes({ count: leaks.totalBytes }),
+        })}
+      </p>
+      <ol className="ml-4">
+        {leaks.entries.map((entry, i) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: leak entries never reorder once shown.
+          <li key={i}>
+            {m.console_leak_entry({ count: entry.size })}{' '}
+            <RangeLink range={entry.range} onReveal={onReveal} />
+          </li>
+        ))}
+        {more > 0 && <li>{m.console_more_leaks({ count: more })}</li>}
+      </ol>
+    </div>
+  );
+}
+
+export function DiagnosticView({
+  diagnostic,
+  onReveal,
+}: {
+  diagnostic: Diagnostic;
+  onReveal: (range: Range) => void;
+}) {
+  const { range, stack } = diagnostic;
+  const more = stack === undefined ? 0 : stack.total - stack.frames.length;
+  return (
+    <div>
+      <p>
+        <Visible text={messageOf(diagnostic)} />
+        {range !== undefined && (
+          <>
+            {' '}
+            <RangeLink range={range} onReveal={onReveal} />
+          </>
+        )}
+      </p>
+      {stack !== undefined && (
+        <ol className="ml-4">
+          {stack.frames.map((frame, i) => (
+            // biome-ignore lint/suspicious/noArrayIndexKey: a stack never changes once shown.
+            <li key={i}>
+              <Visible text={m.console_frame({ function: frame.function })} />{' '}
+              <RangeLink range={frame.range} onReveal={onReveal} />
+            </li>
+          ))}
+          {more > 0 && <li>{m.console_more_frames({ count: more })}</li>}
+        </ol>
+      )}
+    </div>
+  );
+}
+
+function EolMark() {
+  return (
+    // An icon, not a character: it shows the same in every font, and is never copied.
+    <span
+      className="eol-mark"
+      role="img"
+      aria-label={m.console_no_newline()}
+      title={m.console_no_newline()}
+    >
+      <CornerDownLeft aria-hidden="true" className="size-[0.95em]" strokeWidth={2.5} />
+    </span>
+  );
+}
+
 /** The line after the output: the exit status, Stop, or the diagnostic with its call stack. */
 function End({ status, onReveal }: { status: RunStatus; onReveal: (range: Range) => void }) {
   switch (status.kind) {
-    case 'exited': {
-      const { leaks } = status;
-      if (leaks === undefined) {
-        return (
-          <p className="end-line text-muted-foreground">
-            {m.console_exited({ status: formatNumber(status.status) })}
-          </p>
-        );
-      }
-      const more = leaks.totalBlocks - leaks.entries.length;
+    case 'exited':
       return (
         <div className="end-line text-muted-foreground">
-          <p>{m.console_exited({ status: formatNumber(status.status) })}</p>
-          <p>
-            {m.console_leaks_summary({
-              blocks: m.console_leak_blocks({ count: leaks.totalBlocks }),
-              bytes: m.console_leak_bytes({ count: leaks.totalBytes }),
-            })}
-          </p>
-          <ol className="ml-4">
-            {leaks.entries.map((entry, i) => (
-              // biome-ignore lint/suspicious/noArrayIndexKey: leak entries never reorder once shown.
-              <li key={i}>
-                {m.console_leak_entry({ count: entry.size })}{' '}
-                <RangeLink range={entry.range} onReveal={onReveal} />
-              </li>
-            ))}
-            {more > 0 && <li>{m.console_more_leaks({ count: more })}</li>}
-          </ol>
+          <LeakReportView status={status.status} leaks={status.leaks} onReveal={onReveal} />
         </div>
       );
-    }
     case 'stopped':
       return <p className="end-line text-muted-foreground">{m.console_stopped()}</p>;
-    case 'diagnostic': {
-      const { range, stack } = status.diagnostic;
-      const more = stack === undefined ? 0 : stack.total - stack.frames.length;
+    case 'diagnostic':
       return (
         <div className="end-line text-destructive">
-          <p>
-            <Visible text={messageOf(status.diagnostic)} />
-            {range !== undefined && (
-              <>
-                {' '}
-                <RangeLink range={range} onReveal={onReveal} />
-              </>
-            )}
-          </p>
-          {stack !== undefined && (
-            <ol className="ml-4">
-              {stack.frames.map((frame, i) => (
-                // biome-ignore lint/suspicious/noArrayIndexKey: a stack never changes once shown.
-                <li key={i}>
-                  <Visible text={m.console_frame({ function: frame.function })} />{' '}
-                  <RangeLink range={frame.range} onReveal={onReveal} />
-                </li>
-              ))}
-              {more > 0 && <li>{m.console_more_frames({ count: more })}</li>}
-            </ol>
-          )}
+          <DiagnosticView diagnostic={status.diagnostic} onReveal={onReveal} />
         </div>
       );
-    }
     default:
       return null;
   }
@@ -135,23 +183,74 @@ async function copyText(text: string): Promise<void> {
   area.remove();
 }
 
+type PreEntry = Exclude<ConsoleEntry, { kind: 'answer' }>;
+
+type Segment =
+  | { readonly kind: 'pre'; readonly start: number; readonly items: readonly PreEntry[] }
+  | {
+      readonly kind: 'answer';
+      readonly start: number;
+      readonly entry: Extract<ConsoleEntry, { kind: 'answer' }>;
+    };
+
+function groupSegments(entries: readonly ConsoleEntry[]): readonly Segment[] {
+  const segments: Segment[] = [];
+  let preItems: PreEntry[] = [];
+  let preStart = 0;
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i] as ConsoleEntry;
+    if (entry.kind === 'answer') {
+      if (preItems.length > 0) {
+        segments.push({ kind: 'pre', start: preStart, items: preItems });
+        preItems = [];
+      }
+      segments.push({ kind: 'answer', start: i, entry });
+    } else {
+      if (preItems.length === 0) preStart = i;
+      preItems.push(entry);
+    }
+  }
+  if (preItems.length > 0) {
+    segments.push({ kind: 'pre', start: preStart, items: preItems });
+  }
+  return segments;
+}
+
+function outputNeedsEolMark(items: readonly PreEntry[]): boolean {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i] as PreEntry;
+    if (item.kind === 'input') continue;
+    if (item.kind !== 'output') return false;
+    const lastChunk = item.chunks.at(-1);
+    return lastChunk !== undefined && !lastChunk.endsWith('\n');
+  }
+  return false;
+}
+
 export function Console({
   entries,
   status,
   inputClosed,
   visible = true,
+  commandInFlight,
   onSendInput,
   onEndInput,
+  onSendCommand,
+  onPause,
   onReveal,
 }: {
-  /** What the program wrote, interleaved with submitted input lines. */
+  /** What the program wrote, interleaved with input echoes, commands and debugger answers. */
   entries: readonly ConsoleEntry[];
   status: RunStatus;
   inputClosed: boolean;
   /** True while the console panel is visible (false on phones when the Code tab is active). */
   visible?: boolean;
+  /** Ref tracking whether a debugger command is currently awaiting its prompt reply. */
+  commandInFlight?: RefObject<boolean>;
   onSendInput: (text: string) => void;
   onEndInput: () => void;
+  onSendCommand?: (text: string) => void;
+  onPause?: () => void;
   /** Moves the editor to a range. */
   onReveal: (range: Range) => void;
 }) {
@@ -161,30 +260,39 @@ export function Console({
   const follow = useRef(true);
   const [copied, setCopied] = useState(false);
   const [draft, setDraft] = useState('');
+  const history = useRef<string[]>([]);
+  const historyIndex = useRef(-1);
+  const savedDraft = useRef('');
   const copiedTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const wasRunning = useRef(false);
+  const wasActive = useRef(false);
   const wasPrompting = useRef(false);
   useEffect(() => () => clearTimeout(copiedTimer.current), []);
 
   const started = status.kind !== 'ready';
   const running = status.kind === 'running';
+  const paused = status.kind === 'paused';
+  const debugging = paused || (running && Boolean(status.debug));
+  const active = running || paused;
   const waitingInput = running && status.waitingInput;
-  const inputDisabled = !running || inputClosed;
+  const inputDisabled = !paused && (!running || inputClosed);
   const waitingActive = waitingInput && !inputClosed;
-  const ended = started && !running;
+  const ended = started && !running && !paused;
   const outputChunks = entries.flatMap((entry) => (entry.kind === 'output' ? entry.chunks : []));
   const hasOutput = outputChunks.length > 0;
-  const lastOutput = outputChunks.at(-1);
-  const noNewline = ended && lastOutput !== undefined && !lastOutput.endsWith('\n');
+  const segments = groupSegments(entries);
 
-  // A new run follows its output again and starts with a fresh input box.
-  if (running && entries.length === 0) follow.current = true;
+  // A new run or debug session follows its output again and starts with a fresh input box.
+  if (active && entries.length === 0) follow.current = true;
   useEffect(() => {
-    if (running && !wasRunning.current) setDraft('');
-    wasRunning.current = running;
-  }, [running]);
+    if (active && !wasActive.current) {
+      setDraft('');
+      historyIndex.current = -1;
+      savedDraft.current = '';
+    }
+    wasActive.current = active;
+  }, [active]);
 
-  const shouldPrompt = waitingActive && visible;
+  const shouldPrompt = (waitingActive || paused) && visible;
   useEffect(() => {
     if (shouldPrompt && !wasPrompting.current) {
       inputRef.current?.focus();
@@ -197,6 +305,22 @@ export function Console({
     const element = scroller.current;
     if (element !== null && follow.current) element.scrollTop = element.scrollHeight;
   }, [entries, status]);
+
+  const submitCommand = () => {
+    if (draft !== '') history.current.push(draft);
+    historyIndex.current = -1;
+    savedDraft.current = '';
+    onSendCommand?.(draft);
+    setDraft('');
+  };
+
+  const endOrQuit = () => {
+    if (paused) {
+      onSendCommand?.('quit');
+      return;
+    }
+    onEndInput();
+  };
 
   return (
     <section
@@ -236,35 +360,61 @@ export function Console({
       >
         {started ? (
           <>
-            <pre className="whitespace-pre-wrap break-words font-mono [tab-size:8]">
-              {entries.map((entry, i) =>
-                entry.kind === 'output' ? (
-                  // biome-ignore lint/suspicious/noArrayIndexKey: entries are only appended.
-                  <Fragment key={i}>
-                    {entry.chunks.map((chunk, j) => (
-                      // biome-ignore lint/suspicious/noArrayIndexKey: chunks are only appended.
-                      <Visible key={j} text={chunk} />
-                    ))}
-                  </Fragment>
-                ) : (
-                  // biome-ignore lint/suspicious/noArrayIndexKey: entries are only appended.
-                  <span key={i} className="console-input-echo">
-                    <Visible text={entry.text} />
-                  </span>
-                ),
-              )}
-              {noNewline && (
-                // An icon, not a character: it shows the same in every font, and is never copied.
-                <span
-                  className="eol-mark"
-                  role="img"
-                  aria-label={m.console_no_newline()}
-                  title={m.console_no_newline()}
+            {segments.length === 0 && (
+              <pre className="whitespace-pre-wrap break-words font-mono [tab-size:8]" />
+            )}
+            {segments.map((segment, segIdx) => {
+              if (segment.kind === 'answer') {
+                return (
+                  <div
+                    key={segment.start}
+                    className="whitespace-pre-wrap break-words font-mono [tab-size:8]"
+                  >
+                    <DebugAnswerView item={segment.entry.item} onReveal={onReveal} />
+                  </div>
+                );
+              }
+              const isLast = segIdx === segments.length - 1;
+              const nextIsAnswer = segments[segIdx + 1]?.kind === 'answer';
+              const showEol =
+                (nextIsAnswer || (isLast && (ended || paused))) &&
+                outputNeedsEolMark(segment.items);
+              return (
+                <pre
+                  key={segment.start}
+                  className="whitespace-pre-wrap break-words font-mono [tab-size:8]"
                 >
-                  <CornerDownLeft aria-hidden="true" className="size-[0.95em]" strokeWidth={2.5} />
-                </span>
-              )}
-            </pre>
+                  {segment.items.map((entry, offset) => {
+                    const key = segment.start + offset;
+                    if (entry.kind === 'output') {
+                      return (
+                        <Fragment key={key}>
+                          {entry.chunks.map((chunk, j) => (
+                            // biome-ignore lint/suspicious/noArrayIndexKey: chunks are only appended.
+                            <Visible key={j} text={chunk} />
+                          ))}
+                        </Fragment>
+                      );
+                    }
+                    if (entry.kind === 'command') {
+                      return (
+                        <span key={key} className="console-command-echo">
+                          <span className="dbg-prompt">{'(gdb) '}</span>
+                          <DebugCommandHighlight text={entry.text} />
+                          {'\n'}
+                        </span>
+                      );
+                    }
+                    return (
+                      <span key={key} className="console-input-echo">
+                        <Visible text={entry.text} />
+                      </span>
+                    );
+                  })}
+                  {showEol && <EolMark />}
+                </pre>
+              );
+            })}
             {ended && <End status={status} onReveal={onReveal} />}
           </>
         ) : (
@@ -277,17 +427,32 @@ export function Console({
         onSubmit={(event) => {
           event.preventDefault();
           if (inputDisabled) return;
+          if (paused) {
+            submitCommand();
+            return;
+          }
           onSendInput(draft);
           setDraft('');
         }}
       >
+        {paused && (
+          <span aria-hidden="true" className="dbg-prompt select-none font-mono text-sm">
+            (gdb)
+          </span>
+        )}
         <input
           ref={inputRef}
           type="text"
           value={draft}
           disabled={inputDisabled}
-          aria-label={m.console_input_label()}
-          placeholder={inputClosed ? m.console_end_input() : m.console_input_placeholder()}
+          aria-label={paused ? m.console_command_label() : m.console_input_label()}
+          placeholder={
+            paused
+              ? m.console_command_placeholder()
+              : inputClosed
+                ? m.console_end_input()
+                : m.console_input_placeholder()
+          }
           className={`min-w-0 flex-1 rounded-md border bg-background px-2.5 py-1.5 font-mono text-sm outline-none disabled:opacity-50 focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] ${waitingActive ? 'border-primary ring-1 ring-ring' : 'border-input'}`}
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => {
@@ -299,7 +464,47 @@ export function Console({
               event.key.toLowerCase() === 'd'
             ) {
               event.preventDefault();
-              if (!inputDisabled) onEndInput();
+              if (!inputDisabled) endOrQuit();
+              return;
+            }
+            if (
+              event.ctrlKey &&
+              !event.metaKey &&
+              !event.altKey &&
+              !event.shiftKey &&
+              event.key.toLowerCase() === 'c'
+            ) {
+              const inputEl = event.currentTarget;
+              const hasSelection =
+                inputEl.selectionStart !== inputEl.selectionEnd ||
+                Boolean(window.getSelection()?.toString());
+              if (hasSelection) return;
+              if (debugging && (running || commandInFlight?.current)) {
+                event.preventDefault();
+                onPause?.();
+              }
+              return;
+            }
+            if (paused && event.key === 'ArrowUp' && history.current.length > 0) {
+              event.preventDefault();
+              if (historyIndex.current === -1) {
+                savedDraft.current = draft;
+                historyIndex.current = history.current.length - 1;
+              } else if (historyIndex.current > 0) {
+                historyIndex.current -= 1;
+              }
+              setDraft(history.current[historyIndex.current] ?? '');
+              return;
+            }
+            if (paused && event.key === 'ArrowDown' && historyIndex.current !== -1) {
+              event.preventDefault();
+              if (historyIndex.current < history.current.length - 1) {
+                historyIndex.current += 1;
+                setDraft(history.current[historyIndex.current] ?? '');
+              } else {
+                historyIndex.current = -1;
+                setDraft(savedDraft.current);
+              }
             }
           }}
         />
@@ -310,7 +515,7 @@ export function Console({
           disabled={inputDisabled}
           title={m.keys_eof()}
           aria-keyshortcuts="Control+D"
-          onClick={onEndInput}
+          onClick={endOrQuit}
         >
           {m.console_end_input()}
         </Button>
