@@ -157,8 +157,13 @@ const LIBRARY: Readonly<Record<string, (call: LibraryCall) => Task>> = {
   free,
 };
 
-function fail(code: Diagnostic['code'], range: Range, args: Diagnostic['args'] = {}): never {
-  throw new DiagnosticError({ code, args, range });
+function fail(
+  code: Diagnostic['code'],
+  range: Range,
+  args: Diagnostic['args'] = {},
+  block?: Block,
+): never {
+  throw new DiagnosticError({ code, args, range }, block);
 }
 
 export interface DebugFrameView {
@@ -189,7 +194,11 @@ export type StepOneResult =
     }
   | { readonly kind: 'waiting_input' }
   | { readonly kind: 'ended'; readonly status: number }
-  | { readonly kind: 'diagnostic'; readonly diagnostic: Diagnostic };
+  | {
+      readonly kind: 'diagnostic';
+      readonly diagnostic: Diagnostic;
+      readonly diagnosticBlock?: Block;
+    };
 
 const EMPTY_STOPS: ReadonlyMap<number, Range> = new Map();
 
@@ -240,13 +249,16 @@ export class Interpreter {
     this.#input = input;
     this.#memory = new Memory(limits.heap, limits.heapOverhead);
 
-    this.#stringBlocks = program.stringLiterals.map((bytes) => this.#memory.allocString(bytes));
+    this.#stringBlocks = program.stringLiterals.map((lit) =>
+      this.#memory.allocString(lit.bytes, lit.range),
+    );
     this.#staticBlocks = program.statics.map((entry) =>
       this.#memory.allocStatic(
         sizeOf(entry.type),
         alignOf(entry.type),
         isConstType(entry.type),
         entry.name,
+        entry.range,
       ),
     );
     for (const [slot, entry] of program.statics.entries()) {
@@ -407,6 +419,7 @@ export class Interpreter {
       return {
         kind: 'diagnostic',
         diagnostic: { ...diagnostic, stack: this.#stack(diagnostic.range as Range) },
+        ...(error.block !== undefined && { diagnosticBlock: error.block }),
       };
     }
 
@@ -436,7 +449,10 @@ export class Interpreter {
     } catch (error) {
       if (!(error instanceof DiagnosticError)) throw error;
       const { diagnostic } = error;
-      throw new DiagnosticError({ ...diagnostic, stack: this.#stack(diagnostic.range as Range) });
+      throw new DiagnosticError(
+        { ...diagnostic, stack: this.#stack(diagnostic.range as Range) },
+        error.block,
+      );
     }
     return this.#status;
   }
@@ -1156,9 +1172,14 @@ export class Interpreter {
       const before = (mark: number) =>
         epochs[mark] === epoch && (children[mark] as number) < check.child;
       if (before(write) || (check.writes && before(read))) {
-        fail('ub.unsequenced', range, {
-          name: this.#varName(frame, access.storage, access.slot),
-        });
+        const block =
+          access.storage === 'local' ? frame.blocks[access.slot] : this.#staticBlocks[access.slot];
+        fail(
+          'ub.unsequenced',
+          range,
+          { name: this.#varName(frame, access.storage, access.slot) },
+          block,
+        );
       }
       for (const [mark, done] of [
         [read, check.reads],
@@ -1197,7 +1218,12 @@ export class Interpreter {
           entry.child < check.child &&
           (entry.writes || (check.writes && entry.reads))
         ) {
-          fail('ub.unsequenced', range, block.name !== undefined ? { name: block.name } : {});
+          fail(
+            'ub.unsequenced',
+            range,
+            block.name !== undefined ? { name: block.name } : {},
+            block,
+          );
         }
       }
       list.push({
@@ -1213,7 +1239,12 @@ export class Interpreter {
 
   #unboxScalar(value: RuntimeValue, range: Range): ScalarValue {
     if (isUnwrittenValue(value)) {
-      fail('ub.uninitialized_read', range, value.name !== undefined ? { name: value.name } : {});
+      fail(
+        'ub.uninitialized_read',
+        range,
+        value.name !== undefined ? { name: value.name } : {},
+        value.block,
+      );
     }
     if (isProvenanceByteValue(value)) return value.value;
     if (typeof value !== 'bigint' && typeof value !== 'number') {
@@ -1266,6 +1297,7 @@ export class Interpreter {
       align: alignOf(local.type),
       readOnly: isConstType(local.type),
       name: local.name,
+      ownerFunction: fn.name,
       createdAt: local.range,
     }));
     const { blocks: templates, previousCursor } = this.#memory.allocFrame(specs);

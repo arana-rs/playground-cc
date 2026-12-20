@@ -3,6 +3,7 @@
 // popover, so Escape, clicking outside and the focus return work as the browser does them.
 import { ExternalLink as ExternalIcon, Settings as SettingsIcon } from 'lucide-react';
 import { type ReactNode, useId } from 'react';
+import { DEV_TOOLS } from '../devTemplate';
 import { m } from '../paraglide/messages';
 import { type Locale, locales } from '../paraglide/runtime';
 import { THEMES, type Theme } from '../preferences';
@@ -82,13 +83,19 @@ function ExternalLink({ href, label }: { href: string; label: Message }) {
 export function Settings({
   locale,
   theme,
+  devTemplate,
+  devTemplateDisabled,
   onLocale,
   onTheme,
+  onDevTemplate,
 }: {
   locale: Locale;
   theme: Theme;
+  devTemplate?: boolean;
+  devTemplateDisabled?: boolean;
   onLocale: (locale: Locale) => void;
   onTheme: (theme: Theme) => void;
+  onDevTemplate?: (enabled: boolean) => void;
 }) {
   const id = useId();
   return (
@@ -128,6 +135,23 @@ export function Settings({
             value={theme}
             onChange={onTheme}
           />
+          {DEV_TOOLS && onDevTemplate !== undefined && (
+            <div className="border-t pt-3">
+              <label
+                className="flex cursor-pointer items-center gap-2 py-0.5 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+                aria-disabled={devTemplateDisabled || undefined}
+              >
+                <input
+                  type="checkbox"
+                  className="accent-primary"
+                  checked={Boolean(devTemplate)}
+                  disabled={devTemplateDisabled}
+                  onChange={(event) => onDevTemplate(event.target.checked)}
+                />
+                <SameWidth message={m.settings_dev_template} />
+              </label>
+            </div>
+          )}
           <div className="flex flex-col gap-1 border-t pt-3">
             <ExternalLink href={import.meta.env.VITE_SOURCE_URL} label={m.settings_source} />
             <ExternalLink

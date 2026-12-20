@@ -1,4 +1,4 @@
-import { Bug, Play, Square } from 'lucide-react';
+import { Bug, MemoryStick, Play, Square } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { formatNumber } from '../diagnostics';
 import { m } from '../paraglide/messages';
@@ -25,29 +25,34 @@ export function statusText(status: RunStatus): string {
 }
 
 /**
- * The name, the Run and Debug buttons, the run status (unless the page shows it elsewhere) and the
- * settings. During a plain run the Run button keeps its look and does nothing until the run is
- * stoppable, then it is Stop; it stays one element, so it keeps focus. During a debug session Run
- * and Debug are both disabled.
+ * The name, the Run, Debug, and Memory buttons, the run status (unless the page shows it elsewhere)
+ * and the settings. During a plain run the Run button keeps its look and does nothing until the run
+ * is stoppable, then it is Stop; it stays one element, so it keeps focus. During a debug or memory
+ * view session Run, Debug, and Memory are disabled.
  */
 export function TopBar({
   status,
   showStatus,
+  viewing,
   onRun,
   onDebug,
+  onMemory,
   onStop,
   settings,
 }: {
   status: RunStatus;
   showStatus: boolean;
+  viewing: boolean;
   onRun: () => void;
   onDebug: () => void;
+  onMemory: () => void;
   onStop: () => void;
   settings: ReactNode;
 }) {
   const running = status.kind === 'running';
   const debugging = status.kind === 'paused' || (running && Boolean(status.debug));
-  const stoppable = running && !debugging && status.stoppable;
+  const stoppable = running && !debugging && !viewing && status.stoppable;
+  const blocked = debugging || viewing;
   const waiting = running && status.waitingInput;
   return (
     <header className="flex items-center gap-4 border-b px-4 py-2">
@@ -56,12 +61,12 @@ export function TopBar({
         <Button
           variant={stoppable ? 'destructive' : 'default'}
           size="sm"
-          disabled={debugging}
-          aria-disabled={running && !debugging && !stoppable ? true : undefined}
+          disabled={blocked}
+          aria-disabled={running && !blocked && !stoppable ? true : undefined}
           aria-keyshortcuts={runKeys()}
           title={runKeysText()}
           className="aria-disabled:cursor-progress"
-          onClick={debugging ? undefined : stoppable ? onStop : running ? undefined : onRun}
+          onClick={blocked ? undefined : stoppable ? onStop : running ? undefined : onRun}
         >
           {stoppable ? <Square aria-hidden="true" /> : <Play aria-hidden="true" />}
           <SameWidth
@@ -70,9 +75,13 @@ export function TopBar({
             className="justify-items-center"
           />
         </Button>
-        <Button variant="outline" size="sm" disabled={running || debugging} onClick={onDebug}>
+        <Button variant="outline" size="sm" disabled={running || blocked} onClick={onDebug}>
           <Bug aria-hidden="true" />
           <SameWidth message={m.debug} className="justify-items-center" />
+        </Button>
+        <Button variant="outline" size="sm" disabled={running || blocked} onClick={onMemory}>
+          <MemoryStick aria-hidden="true" />
+          <SameWidth message={m.memory} className="justify-items-center" />
         </Button>
       </div>
       {/* Not live: the page's live region announces the run (design/frontend.md#accessibility). */}

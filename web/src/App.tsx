@@ -13,9 +13,11 @@ import { flushSync } from 'react-dom';
 import { Console } from './components/Console';
 import { Divider, EDITOR_START } from './components/Divider';
 import { Editor, type EditorHandle, type Marker } from './components/Editor';
+import { MemoryViewModal } from './components/MemoryViewModal';
 import { SameWidth } from './components/SameWidth';
 import { Settings } from './components/Settings';
 import { statusText, TopBar } from './components/TopBar';
+import { chooseDevTemplate, DEV_TEMPLATE, DEV_TOOLS, storedDevTemplate } from './devTemplate';
 import { formatNumber, messageOf } from './diagnostics';
 import { m } from './paraglide/messages';
 import { getLocale, type Locale } from './paraglide/runtime';
@@ -23,6 +25,7 @@ import { applyTheme, chooseLocale, chooseTheme, storedTheme, type Theme } from '
 import { isRunShortcut } from './shortcut';
 import { loadSavedCode, SAVE_DELAY_MS, saveCode } from './storage';
 import { useMediaQuery } from './useMediaQuery';
+import { useMemoryView } from './useMemoryView';
 import { type RunControl, type RunStatus, useRun } from './useRun';
 
 /** Below 768 px wide, the editor and the console are two tabs (design/frontend-screens.md#phones). */
@@ -139,7 +142,14 @@ function PhoneTabs({
 
 /** The one page: the top bar, then the editor and the console, side by side or as tabs. */
 export function App({ runner }: { runner: RunControl }) {
-  const [initial] = useState(() => loadSavedCode());
+  const [devTemplate, setDevTemplate] = useState<boolean>(() =>
+    DEV_TOOLS ? storedDevTemplate() : false,
+  );
+  const devTemplateRef = useRef(devTemplate);
+  devTemplateRef.current = devTemplate;
+  const [initial] = useState(() =>
+    DEV_TOOLS && storedDevTemplate() ? { code: DEV_TEMPLATE, persistent: true } : loadSavedCode(),
+  );
   const code = useRef(initial.code);
   const [persistent, setPersistent] = useState(initial.persistent);
   const saveTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -151,6 +161,7 @@ export function App({ runner }: { runner: RunControl }) {
     entries,
     inputClosed,
     debugDiagnostic,
+    diagnosticReplay,
     debugging,
     commandInFlight,
     start,
@@ -160,6 +171,7 @@ export function App({ runner }: { runner: RunControl }) {
     endInput,
     stop,
     pause,
+    showDiagnostic,
   } = useRun(runner);
   /** The diagnostic marked in the editor: until the code changes or the next run starts. */
   const [marked, setMarked] = useState<Diagnostic>();
@@ -169,6 +181,14 @@ export function App({ runner }: { runner: RunControl }) {
   const [split, setSplit] = useState(EDITOR_START);
   const phone = useMediaQuery(PHONE);
   const [tab, setTab] = useState<Tab>('code');
+  const onPreRunDiagnostic = useCallback(
+    (diagnostic: Diagnostic) => {
+      if (phone) setTab('console');
+      showDiagnostic(diagnostic);
+    },
+    [phone, showDiagnostic],
+  );
+  const memoryView = useMemoryView(runner, onPreRunDiagnostic);
   /** The live region's text; the count makes the same text twice a new announcement. */
   const [announcement, setAnnouncement] = useState({ text: '', count: 0 });
   const prevStatus = useRef<RunStatus>(undefined);
@@ -216,9 +236,29 @@ export function App({ runner }: { runner: RunControl }) {
   const flushSave = useCallback(() => {
     clearTimeout(saveTimer.current);
     saveTimer.current = undefined;
-    if (!dirty.current) return;
+    if (devTemplateRef.current || !dirty.current) return;
     dirty.current = false;
     setPersistent(saveCode(code.current));
+  }, []);
+
+  const toggleDevTemplate = useCallback((enabled: boolean) => {
+    chooseDevTemplate(enabled);
+    devTemplateRef.current = enabled;
+    setDevTemplate(enabled);
+    clearTimeout(saveTimer.current);
+    saveTimer.current = undefined;
+    dirty.current = false;
+    setMarked(undefined);
+    if (enabled) {
+      code.current = DEV_TEMPLATE;
+      setPersistent(true);
+      editor.current?.setCode(DEV_TEMPLATE);
+    } else {
+      const restored = loadSavedCode();
+      code.current = restored.code;
+      setPersistent(restored.persistent);
+      editor.current?.setCode(restored.code);
+    }
   }, []);
 
   useEffect(() => {
@@ -247,6 +287,10 @@ export function App({ runner }: { runner: RunControl }) {
     if (phone) setTab('console');
     startDebug(code.current);
   };
+  const openMemory = () => {
+    setMarked(undefined);
+    memoryView.startView(code.current);
+  };
   const reveal = (range: Range) => {
     // On phones the editor shows first, so it can take the focus.
     if (phone) flushSync(() => setTab('code'));
@@ -254,8 +298,8 @@ export function App({ runner }: { runner: RunControl }) {
   };
 
   // Ctrl+Enter anywhere on the page, before CodeMirror's own binding for those keys sees it.
-  const latest = useRef({ status, debugging, run, stop });
-  latest.current = { status, debugging, run, stop };
+  const latest = useRef({ status, debugging, viewing: memoryView.viewing, run, stop });
+  latest.current = { status, debugging, viewing: memoryView.viewing, run, stop };
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (!isRunShortcut(event)) return;
@@ -263,8 +307,8 @@ export function App({ runner }: { runner: RunControl }) {
       event.stopPropagation();
       // A held key repeats; it would turn a Run into a Stop a second later.
       if (event.repeat) return;
-      const { status, debugging, run, stop } = latest.current;
-      if (debugging) return;
+      const { status, debugging, viewing, run, stop } = latest.current;
+      if (debugging || viewing) return;
       if (status.kind !== 'running') run();
       else if (status.stoppable) stop();
     };
@@ -277,13 +321,19 @@ export function App({ runner }: { runner: RunControl }) {
       <TopBar
         status={status}
         showStatus={!phone}
+        viewing={memoryView.viewing}
         onRun={run}
         onDebug={debug}
+        onMemory={openMemory}
         onStop={stop}
         settings={
           <Settings
             locale={locale}
             theme={theme}
+            devTemplate={devTemplate}
+            devTemplateDisabled={
+              status.kind === 'running' || status.kind === 'paused' || memoryView.viewing
+            }
             onLocale={(next) => {
               chooseLocale(next);
               setLocale(next);
@@ -292,6 +342,7 @@ export function App({ runner }: { runner: RunControl }) {
               chooseTheme(next);
               setTheme(next);
             }}
+            onDevTemplate={toggleDevTemplate}
           />
         }
       />
@@ -312,12 +363,13 @@ export function App({ runner }: { runner: RunControl }) {
             ref={editor}
             initial={initial.code}
             label={m.editor_label()}
-            readOnly={status.kind === 'running' || status.kind === 'paused'}
+            readOnly={status.kind === 'running' || status.kind === 'paused' || memoryView.viewing}
             marker={marker}
             pausedLine={status.kind === 'paused' ? status.location?.start.line : undefined}
             onChange={(text) => {
               code.current = text;
               setMarked(undefined);
+              if (devTemplateRef.current) return;
               dirty.current = true;
               clearTimeout(saveTimer.current);
               saveTimer.current = setTimeout(flushSave, SAVE_DELAY_MS);
@@ -341,9 +393,45 @@ export function App({ runner }: { runner: RunControl }) {
             onSendCommand={sendCommand}
             onPause={pause}
             onReveal={reveal}
+            {...(diagnosticReplay !== undefined && {
+              onViewMemory: () => {
+                setMarked(undefined);
+                memoryView.startViewFromDiagnostic(diagnosticReplay);
+              },
+              viewMemoryDisabled: status.kind === 'running' || debugging || memoryView.viewing,
+            })}
           />
         </div>
       </main>
+      {memoryView.open &&
+        memoryView.snapshot !== undefined &&
+        memoryView.pauseState !== undefined && (
+          <MemoryViewModal
+            code={memoryView.code}
+            busy={memoryView.busy}
+            longStep={memoryView.longStep}
+            playing={memoryView.playing}
+            playSpeed={memoryView.playSpeed}
+            io={memoryView.io}
+            waitingInput={memoryView.waitingInput}
+            visibleOutput={memoryView.visibleOutput}
+            canStepBack={memoryView.canStepBack}
+            canStop={memoryView.canStop}
+            {...(memoryView.location !== undefined && { location: memoryView.location })}
+            snapshot={memoryView.snapshot}
+            pauseState={memoryView.pauseState}
+            onPlay={memoryView.play}
+            onPause={memoryView.pause}
+            onStepBack={memoryView.stepBack}
+            onStepForward={memoryView.stepForward}
+            onPlaySpeed={memoryView.setPlaySpeed}
+            onToggleIo={memoryView.toggleIo}
+            onSendInput={memoryView.sendInput}
+            onEndInput={memoryView.endInput}
+            onStop={memoryView.stopProgram}
+            onClose={memoryView.close}
+          />
+        )}
       <div aria-live="polite" className="sr-only" data-announcer>
         <p key={announcement.count}>{announcement.text}</p>
       </div>

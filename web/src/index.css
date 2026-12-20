@@ -46,6 +46,23 @@
   --syntax-comment: var(--tn-day-comment);
   --syntax-preprocessor: var(--tn-day-cyan);
   --syntax-operator: var(--tn-day-blue5);
+  --mem-address: color-mix(in srgb, var(--syntax-preprocessor) 80%, var(--foreground));
+  --mem-value: color-mix(in srgb, var(--syntax-number) 85%, var(--foreground));
+  --mem-label: color-mix(in srgb, var(--syntax-string) 82%, var(--foreground));
+  --mem-label-index: color-mix(
+    in srgb,
+    color-mix(in srgb, var(--syntax-string) 52%, var(--tn-day-blue1)) 80%,
+    var(--foreground)
+  );
+  --mem-label-field: color-mix(
+    in srgb,
+    color-mix(in srgb, var(--syntax-string) 65%, var(--syntax-number)) 78%,
+    var(--foreground)
+  );
+  --mem-scope-active: color-mix(in srgb, var(--syntax-keyword) 75%, var(--foreground));
+  --mem-tape-line: color-mix(in srgb, var(--muted-foreground) 28%, transparent);
+  --mem-tape-hatch: color-mix(in srgb, var(--muted-foreground) 16%, transparent);
+  --mem-tape-bg: color-mix(in srgb, var(--foreground) 2.5%, transparent);
 }
 
 .dark {
@@ -82,6 +99,15 @@
   --syntax-comment: var(--tn-night-comment);
   --syntax-preprocessor: var(--tn-night-cyan);
   --syntax-operator: var(--tn-night-blue5);
+  --mem-address: color-mix(in srgb, var(--syntax-preprocessor) 82%, var(--muted-foreground));
+  --mem-value: var(--syntax-number);
+  --mem-label: var(--syntax-string);
+  --mem-label-index: color-mix(in srgb, var(--syntax-string) 52%, var(--tn-night-blue1));
+  --mem-label-field: color-mix(in srgb, var(--syntax-string) 68%, var(--syntax-number));
+  --mem-scope-active: var(--syntax-keyword);
+  --mem-tape-line: color-mix(in srgb, var(--muted-foreground) 22%, transparent);
+  --mem-tape-hatch: color-mix(in srgb, var(--muted-foreground) 14%, transparent);
+  --mem-tape-bg: color-mix(in srgb, var(--foreground) 2%, transparent);
 }
 
 /* Subtle debugger syntax colors derived from the editor's Tokyo Night tokens. */
@@ -218,6 +244,78 @@
 .dbg-unwritten {
   color: var(--dbg-comment);
   font-style: italic;
+}
+
+.mem-address {
+  color: var(--mem-address);
+}
+
+.mem-value {
+  color: var(--mem-value);
+}
+
+.mem-label {
+  color: var(--mem-label);
+}
+
+.mem-label-index {
+  color: var(--mem-label-index);
+}
+
+.mem-label-field {
+  color: var(--mem-label-field);
+}
+
+.mem-scope-active {
+  color: var(--mem-scope-active);
+}
+
+.mem-scope-dot {
+  background-color: var(--mem-scope-active);
+}
+
+.mem-scope-divider {
+  width: 2px;
+  background: linear-gradient(
+    180deg,
+    var(--mem-scope-active) 0%,
+    color-mix(in srgb, var(--mem-scope-active) 28%, transparent) 100%
+  );
+}
+
+/* Continuous hatched band behind memory boxes showing the underlying memory always present. */
+.mem-tape {
+  height: 1.5rem;
+  border-top: 1px solid var(--mem-tape-line);
+  border-bottom: 1px solid var(--mem-tape-line);
+  background-color: var(--mem-tape-bg);
+  background-image:
+    repeating-linear-gradient(
+      45deg,
+      transparent 0 7px,
+      var(--mem-tape-hatch) 7px 8px,
+      transparent 8px 15px
+    ),
+    repeating-linear-gradient(
+      -45deg,
+      transparent 0 7px,
+      var(--mem-tape-hatch) 7px 8px,
+      transparent 8px 15px
+    );
+}
+
+.mem-box-diagnostic {
+  background-color: color-mix(in srgb, var(--destructive) 14%, var(--background));
+  border-color: var(--destructive);
+}
+
+/* Hide horizontal scrollbars on memory strips while keeping wheel, touch, and keyboard scroll. */
+.mem-strip {
+  scrollbar-width: none;
+}
+
+.mem-strip::-webkit-scrollbar {
+  display: none;
 }
 
 /* The line that says how the run ended, set apart from the output above it. */

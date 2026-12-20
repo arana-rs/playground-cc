@@ -2,13 +2,23 @@
 // console shows.
 import type { DebugAnswer, Diagnostic, LeakReport, Range, SourceInput } from 'engine';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { RunCallbacks } from './runner';
+import type { MemoryViewOptions, RunCallbacks } from './runner';
 import type { RunEnded } from './worker/protocol';
 
 /** What the UI needs of the Runner. */
+export interface DiagnosticRunReplay {
+  readonly files: readonly SourceInput[];
+  readonly input: readonly string[];
+  readonly endInput: boolean;
+  readonly readInput: boolean;
+}
+
 export interface RunControl {
   run(files: SourceInput[], callbacks: RunCallbacks): void;
   debug(files: SourceInput[], callbacks: RunCallbacks): void;
+  view(options: MemoryViewOptions, callbacks: RunCallbacks): void;
+  step(direction: 'forward' | 'back'): void;
+  kill(): void;
   sendCommand(text: string): void;
   sendInput(text: string): void;
   endInput(): void;
@@ -95,6 +105,14 @@ export function useRun(runner: RunControl) {
   const [inputClosed, setInputClosed] = useState(false);
   /** Runtime diagnostic reported during the current debug pause, if any. */
   const [debugDiagnostic, setDebugDiagnostic] = useState<Diagnostic>();
+  /** Replay data captured when a plain Run ends with a runtime diagnostic (with stack). */
+  const [diagnosticReplay, setDiagnosticReplay] = useState<DiagnosticRunReplay>();
+  const activeRunReplayRef = useRef<{
+    files: SourceInput[];
+    input: string[];
+    endInput: boolean;
+    readInput: boolean;
+  }>(undefined);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const commandTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const commandInFlight = useRef(false);
@@ -117,6 +135,9 @@ export function useRun(runner: RunControl) {
       clearCommandTimer();
       commandInFlight.current = false;
       setDebugDiagnostic(undefined);
+      setDiagnosticReplay(undefined);
+      const files: SourceInput[] = [{ name: 'main.c', text: code }];
+      activeRunReplayRef.current = { files, input: [], endInput: false, readInput: false };
       setEntries([]);
       setInputClosed(false);
       setStatus({ kind: 'running', stoppable: false, waitingInput: false });
@@ -128,14 +149,32 @@ export function useRun(runner: RunControl) {
           ),
         STOP_DELAY_MS,
       );
-      runner.run([{ name: 'main.c', text: code }], {
+      runner.run(files, {
         output: (text) => setEntries((before) => appendOutput(before, text)),
-        waitingInput: () =>
-          setStatus((now) => (now.kind === 'running' ? { ...now, waitingInput: true } : now)),
+        waitingInput: () => {
+          if (activeRunReplayRef.current !== undefined) {
+            activeRunReplayRef.current.readInput = true;
+          }
+          setStatus((now) => (now.kind === 'running' ? { ...now, waitingInput: true } : now));
+        },
         ended: (end) => {
           clearTimeout(timer.current);
           clearCommandTimer();
           commandInFlight.current = false;
+          const replay = activeRunReplayRef.current;
+          activeRunReplayRef.current = undefined;
+          if (
+            replay !== undefined &&
+            end.reason === 'diagnostic' &&
+            end.diagnostic.stack !== undefined
+          ) {
+            setDiagnosticReplay({
+              files: replay.files,
+              input: [...replay.input],
+              endInput: replay.endInput,
+              readInput: replay.readInput,
+            });
+          }
           setStatus(ended(end));
         },
       });
@@ -149,6 +188,8 @@ export function useRun(runner: RunControl) {
       clearCommandTimer();
       commandInFlight.current = false;
       setDebugDiagnostic(undefined);
+      activeRunReplayRef.current = undefined;
+      setDiagnosticReplay(undefined);
       setEntries([]);
       setInputClosed(false);
       setStatus({ kind: 'running', stoppable: false, waitingInput: false, debug: true });
@@ -226,6 +267,10 @@ export function useRun(runner: RunControl) {
 
   const sendInput = useCallback(
     (text: string) => {
+      if (activeRunReplayRef.current !== undefined) {
+        activeRunReplayRef.current.input.push(text);
+        activeRunReplayRef.current.readInput = true;
+      }
       setStatus((now) => (now.kind === 'running' ? { ...now, waitingInput: false } : now));
       setEntries((before) => [...before, { kind: 'input', text: `${text}\n` }]);
       runner.sendInput(text);
@@ -238,6 +283,10 @@ export function useRun(runner: RunControl) {
       sendCommand('quit');
       return;
     }
+    if (activeRunReplayRef.current !== undefined) {
+      activeRunReplayRef.current.endInput = true;
+      activeRunReplayRef.current.readInput = true;
+    }
     setInputClosed(true);
     setStatus((now) => (now.kind === 'running' ? { ...now, waitingInput: false } : now));
     runner.endInput();
@@ -245,6 +294,21 @@ export function useRun(runner: RunControl) {
 
   const stop = useCallback(() => runner.stop(), [runner]);
   const pause = useCallback(() => runner.stop(), [runner]);
+
+  const showDiagnostic = useCallback(
+    (diagnostic: Diagnostic) => {
+      clearTimeout(timer.current);
+      clearCommandTimer();
+      commandInFlight.current = false;
+      setDebugDiagnostic(undefined);
+      activeRunReplayRef.current = undefined;
+      setDiagnosticReplay(undefined);
+      setEntries([]);
+      setInputClosed(false);
+      setStatus({ kind: 'diagnostic', diagnostic });
+    },
+    [clearCommandTimer],
+  );
 
   const debugging =
     status.kind === 'paused' || (status.kind === 'running' && Boolean(status.debug));
@@ -255,6 +319,7 @@ export function useRun(runner: RunControl) {
     entries,
     inputClosed,
     debugDiagnostic,
+    diagnosticReplay,
     debugging,
     paused,
     commandInFlight,
@@ -265,5 +330,6 @@ export function useRun(runner: RunControl) {
     endInput,
     stop,
     pause,
+    showDiagnostic,
   };
 }

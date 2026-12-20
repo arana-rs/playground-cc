@@ -1,4 +1,5 @@
 // A diagnostic is data, never text: the UI turns it into a message (design/errors.md#format).
+import type { Block } from './memory';
 
 /** The syntax errors; each one has its row in design/language.md#checks. */
 export type SyntaxCode =
@@ -151,7 +152,10 @@ export interface Diagnostic {
 
 /** Thrown inside the engine to end the run with a diagnostic; any other exception is an engine bug. */
 export class DiagnosticError extends Error {
-  constructor(readonly diagnostic: Diagnostic) {
+  constructor(
+    readonly diagnostic: Diagnostic,
+    readonly block?: Block,
+  ) {
     super(diagnostic.code);
     this.name = 'DiagnosticError';
   }

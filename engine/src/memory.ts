@@ -16,6 +16,8 @@ import {
 
 export type BlockKind = 'local' | 'global' | 'string' | 'heap';
 
+export type HeapAllocator = 'malloc' | 'calloc' | 'realloc';
+
 export interface LeakEntry {
   readonly size: number;
   readonly range: Range;
@@ -49,6 +51,7 @@ export interface ByteTypeTag {
 export interface UnwrittenByteValue {
   readonly kind: 'unwritten';
   readonly name?: string;
+  readonly block?: Block;
 }
 
 /** A pointer byte copied through `unsigned char`, preserving its provenance. */
@@ -75,6 +78,7 @@ export type RuntimeValue =
 export interface RawCell {
   readonly init: boolean;
   readonly byte: number;
+  readonly zeroed?: boolean;
   readonly provenance?: ByteProvenance;
   readonly tag?: ByteTypeTag;
 }
@@ -158,6 +162,7 @@ export function decodeScalar(
   type: Type,
   range: Range,
   blockName?: string,
+  block?: Block,
 ): RuntimeValue {
   if (type.kind === 'scalar' && type.base === 'unsigned char') {
     const cell = cells[0] as RawCell;
@@ -165,6 +170,7 @@ export function decodeScalar(
       return {
         kind: 'unwritten',
         ...(blockName !== undefined && { name: blockName }),
+        ...(block !== undefined && { block }),
       };
     }
     if (cell.provenance !== undefined) {
@@ -179,7 +185,12 @@ export function decodeScalar(
 
   for (const cell of cells) {
     if (!cell.init) {
-      fail('ub.uninitialized_read', range, blockName !== undefined ? { name: blockName } : {});
+      fail(
+        'ub.uninitialized_read',
+        range,
+        blockName !== undefined ? { name: blockName } : {},
+        block,
+      );
     }
   }
 
@@ -201,8 +212,13 @@ interface Page {
   tags?: Map<number, ByteTypeTag>;
 }
 
-function fail(code: Diagnostic['code'], range: Range, args: Diagnostic['args'] = {}): never {
-  throw new DiagnosticError({ code, args, range });
+function fail(
+  code: Diagnostic['code'],
+  range: Range,
+  args: Diagnostic['args'] = {},
+  block?: Block,
+): never {
+  throw new DiagnosticError({ code, args, range }, block);
 }
 
 function alignUp(value: bigint, align: number): bigint {
@@ -223,6 +239,8 @@ export class Block {
   readonly kind: BlockKind;
   readonly readOnly: boolean;
   readonly name?: string;
+  readonly allocator?: HeapAllocator;
+  readonly ownerFunction?: string;
   readonly createdAt?: Range;
   readonly defaultInit: boolean;
   alive = true;
@@ -236,6 +254,8 @@ export class Block {
     readOnly: boolean;
     defaultInit: boolean;
     name?: string;
+    allocator?: HeapAllocator;
+    ownerFunction?: string;
     createdAt?: Range;
   }) {
     this.id = options.id;
@@ -245,6 +265,8 @@ export class Block {
     this.readOnly = options.readOnly;
     this.defaultInit = options.defaultInit;
     if (options.name !== undefined) this.name = options.name;
+    if (options.allocator !== undefined) this.allocator = options.allocator;
+    if (options.ownerFunction !== undefined) this.ownerFunction = options.ownerFunction;
     if (options.createdAt !== undefined) this.createdAt = options.createdAt;
   }
 
@@ -260,7 +282,7 @@ export class Block {
     this.#pages ??= new Map();
     const bytes = new Uint8Array(PAGE_SIZE);
     const init = new Uint8Array(PAGE_SIZE);
-    if (this.defaultInit) init.fill(1);
+    if (this.defaultInit) init.fill(this.kind === 'heap' ? 2 : 1);
     const created: Page = { bytes, init };
     this.#pages.set(pageIndex, created);
     return created;
@@ -271,18 +293,48 @@ export class Block {
     const pageOffset = offset - pageIndex * PAGE_SIZE;
     const page = this.#getPage(pageIndex, false);
     if (page === undefined) {
-      return { init: this.defaultInit, byte: 0 };
+      const zeroed = this.kind === 'heap' && this.defaultInit;
+      return { init: this.defaultInit, byte: 0, ...(zeroed && { zeroed: true }) };
     }
-    const init = page.init[pageOffset] === 1;
+    const state = page.init[pageOffset] as number;
+    const init = state !== 0;
+    const zeroed = state === 2;
     const byte = page.bytes[pageOffset] as number;
     const provenance = page.provenance?.get(pageOffset);
     const tag = page.tags?.get(pageOffset);
     return {
       init,
       byte,
+      ...(zeroed && { zeroed: true }),
       ...(provenance !== undefined && { provenance }),
       ...(tag !== undefined && { tag }),
     };
+  }
+
+  /** Returns the length of a contiguous run of unwritten or untouched calloc-zeroed bytes starting at `offset`. */
+  runLength(offset: number, run: 'unwritten' | 'zeroed'): number {
+    const wantState = run === 'unwritten' ? 0 : 2;
+    const defaultMatches =
+      run === 'unwritten' ? !this.defaultInit : this.kind === 'heap' && this.defaultInit;
+    let pos = offset;
+    while (pos < this.size) {
+      const pageIndex = Math.floor(pos / PAGE_SIZE);
+      const pageStart = pageIndex * PAGE_SIZE;
+      const pageEnd = Math.min(this.size, pageStart + PAGE_SIZE);
+      const page = this.#getPage(pageIndex, false);
+      if (page === undefined) {
+        if (!defaultMatches) break;
+        pos = pageEnd;
+        continue;
+      }
+      const startOff = pos - pageStart;
+      const endOff = pageEnd - pageStart;
+      let i = startOff;
+      while (i < endOff && page.init[i] === wantState) i++;
+      pos = pageStart + i;
+      if (i < endOff) break;
+    }
+    return pos - offset;
   }
 
   writeRaw(offset: number, cell: RawCell): void {
@@ -290,7 +342,7 @@ export class Block {
     const pageOffset = offset - pageIndex * PAGE_SIZE;
     const page = this.#getPage(pageIndex, true) as Page;
     page.bytes[pageOffset] = cell.byte & 0xff;
-    page.init[pageOffset] = cell.init ? 1 : 0;
+    page.init[pageOffset] = !cell.init ? 0 : cell.zeroed ? 2 : 1;
     if (cell.provenance !== undefined) {
       page.provenance ??= new Map();
       page.provenance.set(pageOffset, cell.provenance);
@@ -311,6 +363,7 @@ export interface StackAllocSpec {
   readonly align: number;
   readonly readOnly: boolean;
   readonly name: string;
+  readonly ownerFunction?: string;
   readonly createdAt?: Range;
 }
 
@@ -337,6 +390,7 @@ export class Memory {
     defaultInit: boolean,
     createdAt: Range,
     replacing?: Block,
+    allocator: HeapAllocator = 'malloc',
   ): Block | null {
     if (sizeBig < 0n || sizeBig > BigInt(Number.MAX_SAFE_INTEGER)) return null;
     const needed = sizeBig + BigInt(this.#heapOverhead);
@@ -357,6 +411,7 @@ export class Memory {
       kind: 'heap',
       readOnly: false,
       defaultInit,
+      allocator,
       createdAt,
     });
     this.#liveHeap.set(block.id, block);
@@ -371,8 +426,10 @@ export class Memory {
   checkHeapFree(ptr: PointerValue, range: Range): Block | null {
     if (ptr.invalid) fail('ub.invalid_free', range);
     if (ptr.block === null) return null;
-    if (ptr.block.kind !== 'heap' || ptr.offset !== 0n) fail('ub.invalid_free', range);
-    if (!ptr.block.alive) fail('ub.double_free', range);
+    if (ptr.block.kind !== 'heap' || ptr.offset !== 0n) {
+      fail('ub.invalid_free', range, {}, ptr.block);
+    }
+    if (!ptr.block.alive) fail('ub.double_free', range, {}, ptr.block);
     return ptr.block;
   }
 
@@ -428,7 +485,7 @@ export class Memory {
         name: 'stdin',
       });
     }
-    fail('ub.invalid_pointer', range);
+    fail('ub.invalid_pointer', range, {}, block);
   }
 
   /** Allocates a zero-initialized static or global block with ascending deterministic address. */
@@ -498,6 +555,7 @@ export class Memory {
           readOnly: spec.readOnly,
           defaultInit: false,
           name: spec.name,
+          ...(spec.ownerFunction !== undefined && { ownerFunction: spec.ownerFunction }),
           ...(spec.createdAt !== undefined && { createdAt: spec.createdAt }),
         }),
     );
@@ -518,6 +576,7 @@ export class Memory {
       readOnly: template.readOnly,
       defaultInit: false,
       ...(template.name !== undefined && { name: template.name }),
+      ...(template.ownerFunction !== undefined && { ownerFunction: template.ownerFunction }),
       ...(template.createdAt !== undefined && { createdAt: template.createdAt }),
     });
   }
@@ -548,11 +607,12 @@ export class Memory {
     if (ptr.invalid) fail('ub.invalid_pointer', range);
     if (ptr.block === null) fail('ub.null_dereference', range);
     if (!ptr.block.alive) {
-      if (ptr.block.kind === 'heap') fail('ub.use_after_free', range);
+      if (ptr.block.kind === 'heap') fail('ub.use_after_free', range, {}, ptr.block);
       fail(
         'ub.dangling_pointer',
         range,
         ptr.block.name !== undefined ? { name: ptr.block.name } : {},
+        ptr.block,
       );
     }
     return ptr.block;
@@ -568,11 +628,16 @@ export class Memory {
     const block = this.checkUse(ptr, range);
     const nextOffset = ptr.offset + byteDelta;
     if (nextOffset < 0n || nextOffset > BigInt(block.size)) {
-      fail('ub.out_of_bounds', range, {
-        size: block.size,
-        offset: Number(nextOffset),
-        ...(block.name !== undefined && { name: block.name }),
-      });
+      fail(
+        'ub.out_of_bounds',
+        range,
+        {
+          size: block.size,
+          offset: Number(nextOffset),
+          ...(block.name !== undefined && { name: block.name }),
+        },
+        block,
+      );
     }
     return {
       kind: 'pointer',
@@ -586,15 +651,20 @@ export class Memory {
   checkAccess(ptr: PointerValue, accessSize: number, write: boolean, range: Range): Block {
     const block = this.checkUse(ptr, range);
     if (ptr.offset < 0n || ptr.offset + BigInt(accessSize) > BigInt(block.size)) {
-      fail('ub.out_of_bounds', range, {
-        size: block.size,
-        offset: Number(ptr.offset),
-        ...(block.name !== undefined && { name: block.name }),
-      });
+      fail(
+        'ub.out_of_bounds',
+        range,
+        {
+          size: block.size,
+          offset: Number(ptr.offset),
+          ...(block.name !== undefined && { name: block.name }),
+        },
+        block,
+      );
     }
     if (write && block.readOnly) {
-      if (block.kind === 'string') fail('ub.string_literal_write', range);
-      fail('ub.const_write', range, block.name !== undefined ? { name: block.name } : {});
+      if (block.kind === 'string') fail('ub.string_literal_write', range, {}, block);
+      fail('ub.const_write', range, block.name !== undefined ? { name: block.name } : {}, block);
     }
     return block;
   }
@@ -606,7 +676,7 @@ export class Memory {
     const start = Number(ptr.offset);
     const cells: RawCell[] = new Array(size);
     for (let i = 0; i < size; i++) cells[i] = block.readRaw(start + i);
-    return decodeScalar(cells, type, range, block.name);
+    return decodeScalar(cells, type, range, block.name, block);
   }
 
   /** Reads `size` raw byte cells (preserving unwritten state, provenance, and tags) for struct/union values. */
@@ -750,7 +820,12 @@ export class Memory {
     const block = this.checkAccess(ptr, 1, false, range);
     const cell = block.readRaw(Number(ptr.offset));
     if (!cell.init) {
-      fail('ub.uninitialized_read', range, block.name !== undefined ? { name: block.name } : {});
+      fail(
+        'ub.uninitialized_read',
+        range,
+        block.name !== undefined ? { name: block.name } : {},
+        block,
+      );
     }
     return cell.byte;
   }
@@ -766,6 +841,11 @@ export class Memory {
     const srcBlock = this.checkAccess(src, 1, false, range);
     const dstBlock = this.checkAccess(dst, 1, true, range);
     const cell = srcBlock.readRaw(Number(src.offset));
+    if (cell.zeroed) {
+      const { zeroed: _, ...written } = cell;
+      dstBlock.writeRaw(Number(dst.offset), written);
+      return;
+    }
     dstBlock.writeRaw(Number(dst.offset), cell);
   }
 

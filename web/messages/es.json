@@ -350,5 +350,81 @@
   "debug_error_float_to_int": "El valor en coma flotante no puede convertirse en entero.",
   "debug_error_no_line_info": "No hay información de línea disponible.",
   "debug_error_end_of_block": "Se alcanzó el final del bloque de memoria.",
-  "debug_error_no_debug_info": "No hay información de depuración disponible."
+  "debug_error_no_debug_info": "No hay información de depuración disponible.",
+  "memory": "Memoria",
+  "memory_title": "Vista de memoria",
+  "status_playing": "Reproduciendo",
+  "memory_play": "Reproducir",
+  "memory_pause": "Pausar",
+  "memory_step_back": "Paso atrás",
+  "memory_step_forward": "Paso adelante",
+  "memory_speed": "Velocidad de reproducción",
+  "memory_speed_seconds": "{seconds}s",
+  "memory_io": "E/S",
+  "memory_io_label": "Entrada y salida interactiva",
+  "memory_view_from_diagnostic": "Ver memoria",
+  "memory_close": "Cerrar",
+  "memory_code_label": "Código del programa",
+  "memory_divider_label": "Redimensionar código y memoria",
+  "memory_section_stack": "Pila",
+  "memory_section_static": "Datos estáticos",
+  "memory_section_heap": "Heap",
+  "memory_section_empty": "Vacía",
+  "memory_line": "línea {line}",
+  "memory_invalid_pointer": "inválido",
+  "memory_string_literal": "cadena literal",
+  "memory_freed": "liberado",
+  "memory_out_of_scope": "fuera de ámbito",
+  "memory_ellipsis_label": "Resto del bloque no mostrado",
+  "memory_remaining_elements": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "1 elemento restante",
+        "countPlural=*": "{count: number} elementos restantes"
+      }
+    }
+  ],
+  "memory_remaining_bytes": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "1 byte restante",
+        "countPlural=*": "{count: number} bytes restantes"
+      }
+    }
+  ],
+  "memory_bytes": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "1 byte",
+        "countPlural=*": "{count: number} bytes"
+      }
+    }
+  ],
+  "memory_more_frames": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "1 marco más",
+        "countPlural=*": "{count: number} marcos más"
+      }
+    }
+  ],
+  "memory_more_blocks": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "1 bloque más",
+        "countPlural=*": "{count: number} bloques más"
+      }
+    }
+  ],
+  "settings_dev_template": "Plantilla dev"
 }

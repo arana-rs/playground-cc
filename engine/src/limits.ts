@@ -25,6 +25,10 @@ export interface Limits {
   leakEntries: number;
   /** Elements, characters, type entries or memory units one debugger command or stop shows (a display cap). */
   printedElements: number;
+  /** Maximum boxes drawn per block in the memory view (last box shows remaining count past it). */
+  memoryViewBlock: number;
+  /** Maximum boxes drawn per snapshot in the memory view. */
+  memoryViewSnapshot: number;
 }
 
 export const LIMITS: Readonly<Limits> = {
@@ -39,5 +43,7 @@ export const LIMITS: Readonly<Limits> = {
   frames: 100, // chosen
   leakEntries: 100, // chosen
   printedElements: 200, // chosen
+  memoryViewBlock: 10, // chosen display cap
+  memoryViewSnapshot: 1024, // provisional
   output: 1024 * 1024, // provisional
 };

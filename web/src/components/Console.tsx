@@ -101,9 +101,13 @@ export function LeakReportView({
 export function DiagnosticView({
   diagnostic,
   onReveal,
+  onViewMemory,
+  viewMemoryDisabled,
 }: {
   diagnostic: Diagnostic;
   onReveal: (range: Range) => void;
+  onViewMemory?: () => void;
+  viewMemoryDisabled?: boolean;
 }) {
   const { range, stack } = diagnostic;
   const more = stack === undefined ? 0 : stack.total - stack.frames.length;
@@ -130,6 +134,18 @@ export function DiagnosticView({
           {more > 0 && <li>{m.console_more_frames({ count: more })}</li>}
         </ol>
       )}
+      {stack !== undefined && onViewMemory !== undefined && (
+        <p className="mt-1">
+          <button
+            type="button"
+            disabled={viewMemoryDisabled}
+            className="cursor-pointer rounded-sm underline underline-offset-2 outline-none hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-ring"
+            onClick={onViewMemory}
+          >
+            {m.memory_view_from_diagnostic()}
+          </button>
+        </p>
+      )}
     </div>
   );
 }
@@ -149,7 +165,17 @@ function EolMark() {
 }
 
 /** The line after the output: the exit status, Stop, or the diagnostic with its call stack. */
-function End({ status, onReveal }: { status: RunStatus; onReveal: (range: Range) => void }) {
+function End({
+  status,
+  onReveal,
+  onViewMemory,
+  viewMemoryDisabled,
+}: {
+  status: RunStatus;
+  onReveal: (range: Range) => void;
+  onViewMemory?: () => void;
+  viewMemoryDisabled?: boolean;
+}) {
   switch (status.kind) {
     case 'exited':
       return (
@@ -162,7 +188,12 @@ function End({ status, onReveal }: { status: RunStatus; onReveal: (range: Range)
     case 'diagnostic':
       return (
         <div className="end-line text-destructive">
-          <DiagnosticView diagnostic={status.diagnostic} onReveal={onReveal} />
+          <DiagnosticView
+            diagnostic={status.diagnostic}
+            onReveal={onReveal}
+            {...(onViewMemory !== undefined && { onViewMemory })}
+            {...(viewMemoryDisabled !== undefined && { viewMemoryDisabled })}
+          />
         </div>
       );
     default:
@@ -238,6 +269,8 @@ export function Console({
   onSendCommand,
   onPause,
   onReveal,
+  onViewMemory,
+  viewMemoryDisabled,
 }: {
   /** What the program wrote, interleaved with input echoes, commands and debugger answers. */
   entries: readonly ConsoleEntry[];
@@ -253,6 +286,9 @@ export function Console({
   onPause?: () => void;
   /** Moves the editor to a range. */
   onReveal: (range: Range) => void;
+  /** Opens the memory view at a plain Run's runtime diagnostic. */
+  onViewMemory?: () => void;
+  viewMemoryDisabled?: boolean;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -415,7 +451,14 @@ export function Console({
                 </pre>
               );
             })}
-            {ended && <End status={status} onReveal={onReveal} />}
+            {ended && (
+              <End
+                status={status}
+                onReveal={onReveal}
+                {...(onViewMemory !== undefined && { onViewMemory })}
+                {...(viewMemoryDisabled !== undefined && { viewMemoryDisabled })}
+              />
+            )}
           </>
         ) : (
           <p className="text-muted-foreground">{m.console_hint({ keys: runKeysText() })}</p>

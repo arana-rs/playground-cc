@@ -95,6 +95,8 @@ const pausedLineField = StateField.define<DecorationSet>({
 export interface EditorHandle {
   /** Selects a range, scrolls to it and focuses the editor. */
   reveal(range: Range): void;
+  /** Replaces the entire document text programmatically. */
+  setCode(code: string): void;
 }
 
 /** A diagnostic's lint marker: its range and its message. */
@@ -278,6 +280,13 @@ export function Editor({
           effects: EditorView.scrollIntoView(from, { y: 'center' }),
         });
         current.focus();
+      },
+      setCode(next) {
+        const current = view.current;
+        if (current === undefined) return;
+        current.dispatch({
+          changes: { from: 0, to: current.state.doc.length, insert: next },
+        });
       },
     }),
     [],

@@ -1,11 +1,27 @@
 // The Worker loop: runs the engine in slices of steps, yielding between them so a `stop` is handled
 // before the next slice, and sends the output of each slice as text (design/architecture.md,
-// design/debugger.md#messages).
-import { type DebugAnswer, DebugSession, LIMITS, type Range, Run } from 'engine';
+// design/debugger.md#messages, design/memory-view.md#messages).
+import {
+  type DebugAnswer,
+  DebugSession,
+  LIMITS,
+  type MemoryPauseState,
+  type MemorySnapshot,
+  MemoryViewSession,
+  type Range,
+  Run,
+  type SourceInput,
+} from 'engine';
 import { ENGINE_INTERNAL, type FromWorker, type RunEnded, type ToWorker } from './protocol';
 
 /** Steps per slice: about 10 ms on the reference (provisional, design/limits.md#worker-tuning). */
 export const SLICE_STEPS = 50_000;
+
+const EMPTY_SNAPSHOT: MemorySnapshot = {
+  stack: { frames: [], deadLocals: [], moreFrames: 0, moreBlocks: 0 },
+  heap: { blocks: [], moreBlocks: 0 },
+  staticData: { blocks: [], moreBlocks: 0 },
+};
 
 interface ActiveRun {
   kind: 'run';
@@ -37,7 +53,36 @@ interface ActiveDebug {
   sliceToken: number;
 }
 
-type Active = ActiveRun | ActiveDebug;
+interface ActiveView {
+  kind: 'view';
+  runId: number;
+  files: SourceInput[];
+  session: MemoryViewSession;
+  mode: 'running' | 'paused';
+  io: boolean;
+  inputLines: string[];
+  inputEnded: boolean;
+  decoder: TextDecoder;
+  /** UTF-16 code units decoded in the current session run (reset on Step back replay). */
+  currentOutputLength: number;
+  /** UTF-16 code units already emitted to the UI (monotonic so output is sent once per session). */
+  sentOutputLength: number;
+  received: number;
+  waiting: boolean;
+  sliceToken: number;
+  /** Completed pause index (never a list of snapshots). */
+  pauseIndex: number;
+  /** Last completed pause, kept in O(1) so `kill` mid-step keeps its drawing immediately. */
+  lastPause?: {
+    location?: Range;
+    memory: MemorySnapshot;
+    outputLength: number;
+    canStepBack: boolean;
+    state: MemoryPauseState;
+  };
+}
+
+type Active = ActiveRun | ActiveDebug | ActiveView;
 
 export interface WorkerLoopOptions {
   /** Sends a message to the UI. */
@@ -65,6 +110,30 @@ export class WorkerLoop {
       case 'debug':
         this.#startDebug(message.runId, message.files);
         return;
+      case 'view':
+        this.#startView(message);
+        return;
+      case 'step': {
+        const active = this.#active;
+        if (active?.kind !== 'view' || active.runId !== message.runId) return;
+        if (active.mode !== 'paused' || active.waiting) return;
+        if (message.direction === 'forward') {
+          if (active.session.stepForward()) {
+            active.mode = 'running';
+            this.#scheduleSlice(active);
+          }
+          return;
+        }
+        if (active.pauseIndex <= 0) return;
+        this.#stepBackView(active, active.pauseIndex - 1);
+        return;
+      }
+      case 'kill': {
+        const active = this.#active;
+        if (active?.kind !== 'view' || active.runId !== message.runId) return;
+        this.#killView(active);
+        return;
+      }
       case 'command': {
         const active = this.#active;
         if (active?.kind !== 'debug' || active.runId !== message.runId) return;
@@ -75,6 +144,14 @@ export class WorkerLoop {
       case 'input': {
         const active = this.#active;
         if (active?.runId !== message.runId) return;
+        if (active.kind === 'view') {
+          active.received++;
+          if (!active.io || active.mode !== 'running' || active.inputEnded) return;
+          active.inputLines.push(message.text);
+          active.session.sendInput(`${message.text}\n`);
+          this.#resumeIfWaiting(active);
+          return;
+        }
         if (active.kind === 'debug') {
           if (active.mode !== 'running') return;
           active.received++;
@@ -89,6 +166,14 @@ export class WorkerLoop {
       case 'end_input': {
         const active = this.#active;
         if (active?.runId !== message.runId) return;
+        if (active.kind === 'view') {
+          active.received++;
+          if (!active.io || active.mode !== 'running' || active.inputEnded) return;
+          active.inputEnded = true;
+          active.session.endInput();
+          this.#resumeIfWaiting(active);
+          return;
+        }
         if (active.kind === 'debug') {
           if (active.mode !== 'running') return;
           active.received++;
@@ -106,6 +191,9 @@ export class WorkerLoop {
         if (active?.runId !== message.runId) return;
         if (active.kind === 'debug') {
           this.#stopDebug(active);
+        } else if (active.kind === 'view') {
+          active.sliceToken++;
+          this.#end(active, { reason: 'stopped' });
         } else {
           this.#end(active, { reason: 'stopped' });
         }
@@ -121,7 +209,7 @@ export class WorkerLoop {
   }
 
   #scheduleSlice(active: Active): void {
-    if (active.kind === 'debug') {
+    if (active.kind === 'debug' || active.kind === 'view') {
       const token = ++active.sliceToken;
       this.#options.schedule(() => {
         if (active.sliceToken === token) this.#slice(active);
@@ -181,6 +269,110 @@ export class WorkerLoop {
     };
     this.#active = active;
     this.#scheduleSlice(active);
+  }
+
+  #startView(message: Extract<ToWorker, { type: 'view' }>): void {
+    this.#active = undefined;
+    const decoder = new TextDecoder();
+    let session: MemoryViewSession;
+    try {
+      session = new MemoryViewSession({
+        files: message.files,
+        limits: LIMITS,
+        io: message.io,
+        input: message.input,
+        endInput: message.endInput,
+        toDiagnostic: message.toDiagnostic,
+      });
+    } catch (error) {
+      this.#options.report?.(error);
+      this.#options.post({
+        type: 'ended',
+        runId: message.runId,
+        reason: 'diagnostic',
+        diagnostic: ENGINE_INTERNAL,
+      });
+      return;
+    }
+    const active: ActiveView = {
+      kind: 'view',
+      runId: message.runId,
+      files: message.files,
+      session,
+      mode: 'running',
+      io: message.io,
+      inputLines: [...message.input],
+      inputEnded: message.endInput,
+      decoder,
+      currentOutputLength: 0,
+      sentOutputLength: 0,
+      received: 0,
+      waiting: false,
+      sliceToken: 0,
+      pauseIndex: 0,
+    };
+    this.#active = active;
+    this.#scheduleSlice(active);
+  }
+
+  #stepBackView(active: ActiveView, targetPause: number): void {
+    let session: MemoryViewSession;
+    try {
+      session = new MemoryViewSession({
+        files: active.files,
+        limits: LIMITS,
+        io: active.io,
+        input: active.inputLines,
+        endInput: active.inputEnded,
+        targetPause,
+      });
+    } catch (error) {
+      this.#options.report?.(error);
+      this.#end(active, { reason: 'diagnostic', diagnostic: ENGINE_INTERNAL });
+      return;
+    }
+    active.session = session;
+    active.decoder = new TextDecoder();
+    active.currentOutputLength = 0;
+    active.waiting = false;
+    active.mode = 'running';
+    this.#scheduleSlice(active);
+  }
+
+  #killView(active: ActiveView): void {
+    if (
+      active.mode === 'paused' &&
+      active.lastPause !== undefined &&
+      active.lastPause.state.kind !== 'running'
+    ) {
+      this.#options.post({
+        type: 'paused',
+        runId: active.runId,
+        ...(active.lastPause.location !== undefined && { location: active.lastPause.location }),
+        memory: active.lastPause.memory,
+        outputLength: active.lastPause.outputLength,
+        canStepBack: active.lastPause.canStepBack,
+        state: active.lastPause.state,
+      });
+      return;
+    }
+    active.sliceToken++;
+    active.waiting = false;
+    active.mode = 'paused';
+    active.session.kill();
+    const stoppedPause = {
+      ...(active.lastPause?.location !== undefined && { location: active.lastPause.location }),
+      memory: active.lastPause?.memory ?? EMPTY_SNAPSHOT,
+      outputLength: active.lastPause?.outputLength ?? 0,
+      canStepBack: active.pauseIndex > 0,
+      state: { kind: 'stopped' } as const,
+    };
+    active.lastPause = stoppedPause;
+    this.#options.post({
+      type: 'paused',
+      runId: active.runId,
+      ...stoppedPause,
+    });
   }
 
   #command(active: ActiveDebug, text: string): void {
@@ -253,6 +445,11 @@ export class WorkerLoop {
       this.#sliceDebug(active);
       return;
     }
+    if (active.kind === 'view') {
+      if (active.mode === 'paused') return;
+      this.#sliceView(active);
+      return;
+    }
     let ended: RunEnded | undefined;
     let waiting = false;
     try {
@@ -323,10 +520,89 @@ export class WorkerLoop {
     }
   }
 
+  #emitViewOutput(active: ActiveView, bytes: Uint8Array, flush: boolean): void {
+    if (!active.io) return;
+    if (bytes.length === 0 && !flush) return;
+    const decoded = active.decoder.decode(bytes, { stream: !flush });
+    if (decoded.length === 0) return;
+    const prevLength = active.currentOutputLength;
+    active.currentOutputLength = prevLength + decoded.length;
+    if (active.currentOutputLength > active.sentOutputLength) {
+      const skip = Math.max(0, active.sentOutputLength - prevLength);
+      const fresh = skip === 0 ? decoded : decoded.slice(skip);
+      active.sentOutputLength = active.currentOutputLength;
+      this.#output(active, fresh);
+    }
+  }
+
+  #sliceView(active: ActiveView): void {
+    let ended: RunEnded | undefined;
+    let waiting = false;
+    let paused:
+      | {
+          location?: Range;
+          memory: Extract<FromWorker, { type: 'paused' }>['memory'];
+          state: Extract<FromWorker, { type: 'paused' }>['state'];
+        }
+      | undefined;
+    try {
+      const result = active.session.advance(this.#options.slice ?? SLICE_STEPS);
+      const chunk = active.session.takeOutput();
+      const flush =
+        result.state === 'paused' &&
+        (result.pauseState.kind === 'exit' || result.pauseState.kind === 'diagnostic');
+      this.#emitViewOutput(active, chunk, flush);
+      if (result.state === 'ended') {
+        ended = { reason: 'diagnostic', diagnostic: result.diagnostic };
+      } else if (result.state === 'waiting_input') {
+        waiting = true;
+      } else if (result.state === 'paused') {
+        paused = {
+          ...(result.location !== undefined && { location: result.location }),
+          memory: result.memory,
+          state: result.pauseState,
+        };
+      }
+    } catch (error) {
+      this.#options.report?.(error);
+      ended = { reason: 'diagnostic', diagnostic: ENGINE_INTERNAL };
+      try {
+        this.#emitViewOutput(active, active.session.takeOutput(), false);
+      } catch {}
+    }
+    if (ended !== undefined) {
+      this.#end(active, ended);
+    } else if (paused !== undefined) {
+      active.waiting = false;
+      active.mode = 'paused';
+      active.pauseIndex = active.session.pauseIndex;
+      const pausePayload = {
+        ...(paused.location !== undefined && { location: paused.location }),
+        memory: paused.memory,
+        outputLength: active.currentOutputLength,
+        canStepBack: active.pauseIndex > 0,
+        state: paused.state,
+      };
+      active.lastPause = pausePayload;
+      this.#options.post({
+        type: 'paused',
+        runId: active.runId,
+        ...pausePayload,
+      });
+    } else if (waiting) {
+      active.waiting = true;
+      this.#options.post({ type: 'waiting_input', runId: active.runId, received: active.received });
+    } else {
+      this.#scheduleSlice(active);
+    }
+  }
+
   /** The last output, with the bytes of an incomplete character as U+FFFD, then `ended`. */
   #end(active: Active, ended: RunEnded): void {
     this.#active = undefined;
-    this.#output(active, active.decoder.decode());
+    if (active.kind !== 'view') {
+      this.#output(active, active.decoder.decode());
+    }
     this.#options.post({ type: 'ended', runId: active.runId, ...ended });
   }
 

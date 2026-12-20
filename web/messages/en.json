@@ -350,5 +350,81 @@
   "debug_error_float_to_int": "Floating-point value cannot be converted to integer.",
   "debug_error_no_line_info": "No line information available.",
   "debug_error_end_of_block": "End of memory block reached.",
-  "debug_error_no_debug_info": "No debug information available."
+  "debug_error_no_debug_info": "No debug information available.",
+  "memory": "Memory",
+  "memory_title": "Memory view",
+  "status_playing": "Playing",
+  "memory_play": "Play",
+  "memory_pause": "Pause",
+  "memory_step_back": "Step back",
+  "memory_step_forward": "Step forward",
+  "memory_speed": "Play speed",
+  "memory_speed_seconds": "{seconds}s",
+  "memory_io": "I/O",
+  "memory_io_label": "Interactive I/O",
+  "memory_view_from_diagnostic": "View memory",
+  "memory_close": "Close",
+  "memory_code_label": "Program code",
+  "memory_divider_label": "Resize code and memory",
+  "memory_section_stack": "Stack",
+  "memory_section_static": "Static data",
+  "memory_section_heap": "Heap",
+  "memory_section_empty": "Empty",
+  "memory_line": "line {line}",
+  "memory_invalid_pointer": "invalid",
+  "memory_string_literal": "string literal",
+  "memory_freed": "freed",
+  "memory_out_of_scope": "out of scope",
+  "memory_ellipsis_label": "Rest of block not shown",
+  "memory_remaining_elements": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "1 element remaining",
+        "countPlural=*": "{count: number} elements remaining"
+      }
+    }
+  ],
+  "memory_remaining_bytes": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "1 byte remaining",
+        "countPlural=*": "{count: number} bytes remaining"
+      }
+    }
+  ],
+  "memory_bytes": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "1 byte",
+        "countPlural=*": "{count: number} bytes"
+      }
+    }
+  ],
+  "memory_more_frames": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "1 more frame",
+        "countPlural=*": "{count: number} more frames"
+      }
+    }
+  ],
+  "memory_more_blocks": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "1 more block",
+        "countPlural=*": "{count: number} more blocks"
+      }
+    }
+  ],
+  "settings_dev_template": "Dev template"
 }

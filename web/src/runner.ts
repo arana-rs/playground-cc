@@ -1,17 +1,34 @@
-// The UI's side of the Worker protocol (design/worker-protocol.md, design/debugger.md#messages):
-// one Worker per tab, one run or debug session at a time, run ids, the Stop timeout, and a Worker
-// that fails to load or crashes.
-import type { DebugAnswer, Range, SourceInput } from 'engine';
+// The UI's side of the Worker protocol (design/worker-protocol.md, design/debugger.md#messages,
+// design/memory-view.md#messages): one Worker per tab, one run or session at a time, run ids, the
+// Stop timeout, and a Worker that fails to load or crashes.
+import type { DebugAnswer, MemoryPauseState, MemorySnapshot, Range, SourceInput } from 'engine';
 import { ENGINE_INTERNAL, type FromWorker, type RunEnded, type ToWorker } from './worker/protocol';
 
 /** How long a Stop may take before the Worker is terminated (provisional, design/limits.md). */
 export const STOP_TIMEOUT_MS = 2000;
+
+export interface MemoryViewOptions {
+  files: SourceInput[];
+  io: boolean;
+  input: string[];
+  endInput: boolean;
+  toDiagnostic: boolean;
+}
+
+export interface MemoryViewPause {
+  location?: Range;
+  memory: MemorySnapshot;
+  outputLength: number;
+  canStepBack: boolean;
+  state: MemoryPauseState;
+}
 
 export interface RunCallbacks {
   output: (text: string) => void;
   waitingInput?: () => void;
   answers?: (items: readonly DebugAnswer[]) => void;
   prompt?: (location?: Range) => void;
+  paused?: (pause: MemoryViewPause) => void;
   /** The run's or session's end; called once, last. */
   ended: (ended: RunEnded) => void;
 }
@@ -22,6 +39,7 @@ interface Active {
   /** Input / end-of-input messages sent by the UI during this run or session (monotonic). */
   sent: number;
   stopTimer?: ReturnType<typeof setTimeout>;
+  killTimer?: ReturnType<typeof setTimeout>;
 }
 
 export class Runner {
@@ -48,6 +66,35 @@ export class Runner {
   /** Starts a debug session; the previous run or session must have ended. */
   debug(files: SourceInput[], callbacks: RunCallbacks): void {
     this.#start({ type: 'debug', files }, callbacks);
+  }
+
+  /** Starts a memory view session; the previous run or session must have ended. */
+  view(options: MemoryViewOptions, callbacks: RunCallbacks): void {
+    if (this.#active !== undefined) throw new Error('a run is active');
+    this.#worker ??= this.#spawn();
+    const runId = ++this.#lastRunId;
+    this.#active = { runId, callbacks, sent: 0 };
+    this.#post({ type: 'view', runId, ...options });
+  }
+
+  /** Steps forward or backward in the active memory view session. */
+  step(direction: 'forward' | 'back'): void {
+    const active = this.#active;
+    if (active === undefined) return;
+    this.#post({ type: 'step', runId: active.runId, direction });
+  }
+
+  /** Kills the running program inside the active memory view session while keeping the session. */
+  kill(): void {
+    const active = this.#active;
+    if (active === undefined || active.killTimer !== undefined || active.stopTimer !== undefined) {
+      return;
+    }
+    this.#post({ type: 'kill', runId: active.runId });
+    active.killTimer = setTimeout(() => {
+      this.#discard();
+      this.#finish({ reason: 'stopped' });
+    }, STOP_TIMEOUT_MS);
   }
 
   /** Sends one command line typed at the `(gdb)` prompt to the active debug session. */
@@ -80,6 +127,8 @@ export class Runner {
   stop(): void {
     const active = this.#active;
     if (active === undefined || active.stopTimer !== undefined) return;
+    clearTimeout(active.killTimer);
+    active.killTimer = undefined;
     this.#post({ type: 'stop', runId: active.runId });
     active.stopTimer = setTimeout(() => {
       this.#discard();
@@ -132,6 +181,18 @@ export class Runner {
         active.stopTimer = undefined;
         active.callbacks.prompt?.(message.location);
         return;
+      case 'paused':
+        // In a memory view session, `paused` answers `kill`, never `stop` (Close).
+        clearTimeout(active.killTimer);
+        active.killTimer = undefined;
+        active.callbacks.paused?.({
+          ...(message.location !== undefined && { location: message.location }),
+          memory: message.memory,
+          outputLength: message.outputLength,
+          canStepBack: message.canStepBack,
+          state: message.state,
+        });
+        return;
       case 'ended': {
         const { type: _type, runId: _runId, ...ended } = message;
         this.#finish(ended);
@@ -153,6 +214,7 @@ export class Runner {
     const active = this.#active;
     if (active === undefined) return;
     clearTimeout(active.stopTimer);
+    clearTimeout(active.killTimer);
     this.#active = undefined;
     active.callbacks.ended(ended);
   }

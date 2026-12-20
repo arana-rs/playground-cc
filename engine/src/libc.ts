@@ -4,7 +4,13 @@
 import { type Diagnostic, DiagnosticError, type Range } from './diagnostic';
 import { type FormatSegment, formatFloat, parseFloatNumber } from './float';
 import type { InputStream } from './input';
-import { type Memory, NULL_POINTER, type PointerValue, type RuntimeValue } from './memory';
+import {
+  type Block,
+  type Memory,
+  NULL_POINTER,
+  type PointerValue,
+  type RuntimeValue,
+} from './memory';
 import type { Steps } from './steps';
 import {
   type EnumType,
@@ -66,8 +72,13 @@ const LENGTHS: ReadonlyMap<string, string> = new Map([
 
 const CONVERSION_RE = /^%([-+ #0]*)(\*|[1-9][0-9]*)?(\.(?:\*|[0-9]*))?(hh|h|ll|l|j|z|t|L)?(.)$/su;
 
-function fail(code: Diagnostic['code'], range: Range, args: Diagnostic['args'] = {}): never {
-  throw new DiagnosticError({ code, args, range });
+function fail(
+  code: Diagnostic['code'],
+  range: Range,
+  args: Diagnostic['args'] = {},
+  block?: Block,
+): never {
+  throw new DiagnosticError({ code, args, range }, block);
 }
 
 /** Pauses, then charges the step of the work that follows. */
@@ -106,17 +117,17 @@ function ptrAt(memory: Memory, base: PointerValue, offset: bigint, range: Range)
 
 function checkSameBlockOverlap(
   aPtr: PointerValue,
-  aBlockId: number,
+  aBlock: Block,
   aLen: bigint,
   bPtr: PointerValue,
-  bBlockId: number,
+  bBlock: Block,
   bLen: bigint,
   fnName: string,
   range: Range,
 ): void {
-  if (aBlockId !== bBlockId || aLen === 0n || bLen === 0n) return;
+  if (aBlock.id !== bBlock.id || aLen === 0n || bLen === 0n) return;
   if (aPtr.offset < bPtr.offset + bLen && bPtr.offset < aPtr.offset + aLen) {
-    fail('ub.overlapping_copy', range, { function: fnName });
+    fail('ub.overlapping_copy', range, { function: fnName }, aBlock);
   }
 }
 
@@ -124,7 +135,7 @@ function checkSameBlockOverlap(
 export function* malloc(call: LibraryCall): Task {
   const size = BigInt.asUintN(64, call.args[0]?.value as bigint);
   yield* step(call);
-  const block = call.memory.allocHeap(size, false, call.range);
+  const block = call.memory.allocHeap(size, false, call.range, undefined, 'malloc');
   return block === null ? NULL_POINTER : call.memory.pointerTo(block);
 }
 
@@ -135,7 +146,7 @@ export function* calloc(call: LibraryCall): Task {
   yield* step(call);
   const total = count * size;
   if (total > maxOf('unsigned long')) return NULL_POINTER;
-  const block = call.memory.allocHeap(total, true, call.range);
+  const block = call.memory.allocHeap(total, true, call.range, undefined, 'calloc');
   if (block === null) return NULL_POINTER;
   for (let i = 1; i < block.size; i++) yield* step(call);
   return call.memory.pointerTo(block);
@@ -152,14 +163,14 @@ export function* realloc(call: LibraryCall): Task {
   yield* step(call);
   const old = call.memory.checkHeapFree(ptr, rPtr);
   if (old === null) {
-    const block = call.memory.allocHeap(newSize, false, call.range);
+    const block = call.memory.allocHeap(newSize, false, call.range, undefined, 'realloc');
     return block === null ? NULL_POINTER : call.memory.pointerTo(block);
   }
   if (newSize === 0n) {
     call.memory.freeBlock(old);
     return NULL_POINTER;
   }
-  const next = call.memory.allocHeap(newSize, false, call.range, old);
+  const next = call.memory.allocHeap(newSize, false, call.range, old, 'realloc');
   if (next === null) return NULL_POINTER;
   const copyLen = Math.min(old.size, next.size);
   for (let i = 0; i < copyLen; i++) {
@@ -309,7 +320,7 @@ function* copyStringTail(
       call.memory.checkAccess(ptrAt(call.memory, dst, initialCheckDstOffset, rDst), 1, true, rDst);
     }
     const b = call.memory.readByte(ptrAt(call.memory, src, i, rSrc), rSrc);
-    if (i >= dist) fail('ub.overlapping_copy', call.range, { function: fnName });
+    if (i >= dist) fail('ub.overlapping_copy', call.range, { function: fnName }, dstBlock);
     buf.push(b);
     i++;
     if (b === 0) break;
@@ -350,10 +361,10 @@ export function* strncpy(call: LibraryCall): Task {
     if (i === 0n) call.memory.checkAccess(dst, 1, true, rDst);
     const b = call.memory.readByte(ptrAt(call.memory, src, i, rSrc), rSrc);
     if (dst.offset <= src.offset && src.offset < dst.offset + n) {
-      fail('ub.overlapping_copy', call.range, { function: 'strncpy' });
+      fail('ub.overlapping_copy', call.range, { function: 'strncpy' }, dstBlock);
     }
     if (src.offset < dst.offset && i >= dst.offset - src.offset) {
-      fail('ub.overlapping_copy', call.range, { function: 'strncpy' });
+      fail('ub.overlapping_copy', call.range, { function: 'strncpy' }, dstBlock);
     }
     buf.push(b);
     if (b === 0) break;
@@ -431,13 +442,15 @@ export function* strncat(call: LibraryCall): Task {
     if (i === 0n) call.memory.checkAccess(appendDst, 1, true, rDst);
     const b = call.memory.readByte(ptrAt(call.memory, src, i, rSrc), rSrc);
     if (src.offset < appendOff && i >= appendOff - src.offset) {
-      fail('ub.overlapping_copy', call.range, { function: 'strncat' });
+      fail('ub.overlapping_copy', call.range, { function: 'strncat' }, dstBlock);
     }
-    if (src.offset === appendOff) fail('ub.overlapping_copy', call.range, { function: 'strncat' });
+    if (src.offset === appendOff) {
+      fail('ub.overlapping_copy', call.range, { function: 'strncat' }, dstBlock);
+    }
     if (src.offset > appendOff) {
       const writesSoFar = BigInt(buf.length) + 1n;
       if (writesSoFar > src.offset - appendOff) {
-        fail('ub.overlapping_copy', call.range, { function: 'strncat' });
+        fail('ub.overlapping_copy', call.range, { function: 'strncat' }, dstBlock);
       }
     }
     if (b === 0) {
@@ -447,7 +460,7 @@ export function* strncat(call: LibraryCall): Task {
     buf.push(b);
   }
   if (!sawNul && src.offset > appendOff && BigInt(buf.length) + 1n > src.offset - appendOff) {
-    fail('ub.overlapping_copy', call.range, { function: 'strncat' });
+    fail('ub.overlapping_copy', call.range, { function: 'strncat' }, dstBlock);
   }
   for (let j = 0; j < buf.length; j++) {
     call.memory.writeByte(ptrAt(call.memory, appendDst, BigInt(j), rDst), buf[j] as number, rDst);
@@ -585,7 +598,7 @@ export function* memcpy(call: LibraryCall): Task {
 
   const srcBlock = call.memory.checkUse(src, rSrc);
   const dstBlock = call.memory.checkUse(dst, rDst);
-  checkSameBlockOverlap(dst, dstBlock.id, n, src, srcBlock.id, n, 'memcpy', call.range);
+  checkSameBlockOverlap(dst, dstBlock, n, src, srcBlock, n, 'memcpy', call.range);
 
   for (let i = 0n; i < n; i++) {
     yield* step(call);

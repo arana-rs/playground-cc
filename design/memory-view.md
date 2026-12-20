@@ -25,7 +25,7 @@ The memory view (0.8, 1.0) is a window over the page that steps through the prog
 - **Play** steps forward once every interval of the play speed (0.25, 0.5, 1 or 2 seconds; 0.5 by default). It pauses at a diagnostic, at the end of the program, when the program waits for input, or with Pause. Pressing a step button while playing pauses first.
 - **Stop** ends the program, also while it waits for input or in the middle of a long step (an infinite loop on one line). The drawing stays at the last pause, Step forward and Play are disabled, and Step back works when there is an earlier pause.
 - **Limits**: the session's run and each replay start from step 0 with the same run limits as a run, the steps before the run included ([limits](limits.md), [engine](engine.md#before-the-run)), so a replay reaches `limit.steps` at the same point.
-- **A diagnostic** pauses where it happened, shows it under the toolbar and marks the block it is about. Step forward and Play are disabled; Step back works.
+- **A diagnostic** pauses where it happened, shows it at the bottom of the code pane and marks the block it is about. Step forward and Play are disabled; Step back works.
 - **When the program ends**, the status shows its exit status, and the drawing shows what is left: static data and the heap blocks not freed (the leaks, [memory](memory.md#leak-report)).
 
 ## I/O
@@ -43,11 +43,11 @@ The program's live state, and what it still points to:
 
 ## Drawing
 
-- **One box per scalar** (an integer, a character, a floating-point value, a pointer or an enum): its address above, its value inside, its label below. Every box has the same size whatever its type's size; the addresses show the sizes.
+- **One box per scalar** (an integer, a character, a floating-point value, a pointer or an enum): its address above, its value inside, its label below. Every box has the same size whatever its type's size; the addresses show the sizes. Boxes sit on a continuous hatched strip representing the underlying memory that is always there, with each box claiming and naming a slice of it.
 - **Detail level**: Minimal (the default) draws the boxes as above. Detailed also writes each box's type (with its `typedef` names, [errors](errors.md#format)) and size under its label, and draws the padding between struct members and after them as `?` boxes with their size.
 - **Arrays and structs** become a row of boxes, one per scalar element or member, labeled with their path: `a[0]`, `a[1]`, `s.x`, `s.pts[1].y`. A union draws each member's boxes, all starting at the union's address.
 - **Values**: integers in decimal, `_Bool` as `true` or `false`, floating-point values as the debugger prints them, an enum by its name, a `char` as a C character literal (`'A'`, `'\0'`, `'\n'`, `'\xc3'` for bytes outside printable ASCII). A pointer shows its address, or `NULL`; a function pointer (0.10) shows the function's name. A scalar with any unwritten byte shows `?` ([memory](memory.md#blocks)), and a pointer with no block shows its address, marked invalid.
-- **Stack**: one row per frame, innermost first as `backtrace` lists them, captioned with the function and its current location. In each frame, boxes follow their addresses, which follow declaration order ([memory](memory.md#pointers)). A dead local shows in a dimmed row at the end of the section, captioned with its function.
+- **Stack**: one horizontal strip of frames growing to the right (`main` on the left, each called function added to the right after a vertical divider), each captioned with the function and its current location. In each frame, boxes grow to the right following their addresses, which follow declaration order ([memory](memory.md#pointers)). A dead local shows in a dimmed row below the live stack, captioned with its function.
 - **Static data**: globals in address order, labeled with their names; a function's `static` variable as `f::count`, as gdb names it, and from 0.9 a file-scope `static` as `file.c::name`. A string literal is a row of character boxes captioned "string literal" and its location.
 - **Heap**: blocks in address order, each captioned with the call that allocated it (`malloc`, `calloc` or `realloc`), its size and its location. A block has no type, so its boxes follow what was stored in it ([memory](memory.md#blocks)): each scalar whose bytes are all there, in order, is a box of the type it was stored as, labeled with its offset (`+0`, `+8`); a run of unwritten bytes is one `?` box, and a run of bytes `calloc` zeroed and nothing has written since is one `0` box, each labeled with its offset and size; any other bytes are one box per byte, in hex. A `malloc(0)` block shows only its caption.
 - **Locations** are the line, or `file:line` from 0.9.
@@ -55,14 +55,14 @@ The program's live state, and what it still points to:
 - **No arrows**: hovering, focusing or tapping a pointer's box highlights the box that holds the address it points to, in any section, as matching its address by eye would; a dead block's dimmed box, or a collapsed section's header when the target is inside it. A pointer one past the end of its block, `NULL`, an invalid pointer or a function pointer highlights nothing.
 - **Details on hover or focus**: a box's type, its size in bytes and its full label, up to the text length limit.
 - **Changes**: a box whose value changed since the previous pause is marked.
-- **Limits** ([limits](limits.md#run-limits)): building a snapshot never goes past these caps. Past the boxes per block, the rest of a block is one `…` box, without counting what it holds; past the boxes per snapshot, the rest of each section is one line: "N more frames" in the Stack, "N more blocks" in the others. Each frame and each block counts as one box besides its own boxes, so frames without locals and `malloc(0)` blocks count too. The snapshot fills the Stack first (innermost frame first), then the Heap, then Static data. Labels, types and captions longer than the text length limit are cut with `…`.
+- **Limits** ([limits](limits.md#run-limits)): building a snapshot never goes past these caps. When a block has more boxes than the per-block cap, the last box shows the remaining elements (or remaining bytes for an untyped heap block) instead of drawing the rest; past the boxes per snapshot, the rest of each section is one line: "N more frames" in the Stack (at the left when outer frames are omitted), "N more blocks" in the others. Each frame and each block counts as one box besides its own boxes, so frames without locals and `malloc(0)` blocks count too. The snapshot fills the Stack first (innermost frame first), then the Heap, then Static data. Labels, types and captions longer than the text length limit are cut with `…`.
 
 ## Accessibility
 
 - The window traps the focus while open, and Escape closes it. Every button is reachable from the keyboard.
-- The boxes are one grid with a single tab stop, moved through with the arrow keys. Each box reads as its label, address and value, plus its state when it has one (unwritten, invalid, dead, changed, the diagnostic's block) and, for a pointer, the label of the box it points to. A `…` box reads as the rest of its block, not shown.
+- The boxes are one grid with a single tab stop, moved through with the arrow keys. Each box reads as its label, address and value, plus its state when it has one (unwritten, invalid, dead, changed, the diagnostic's block) and, for a pointer, the label of the box it points to. A truncation box reads as the remaining elements or bytes of its block, not shown.
 - The live region announces the status and, when stepping by hand, the new line; not each line while playing.
-- On phones the window fills the screen and the rows wrap.
+- On phones the window fills the screen, rows wrap and wide strips scroll horizontally.
 
 ## Where it lives
 
@@ -80,7 +80,7 @@ Added to the [worker protocol](worker-protocol.md). A session is one run for its
 | UI to Worker | `step` | `runId`, `direction` | `forward` or `back` |
 | UI to Worker | `kill` | `runId` | Stop: end the program and keep the session |
 | UI to Worker | `stop` | `runId` | Close: end the session |
-| Worker to UI | `paused` | `runId`, `location`, `memory`, `outputLength`, `state` | A pause: the statement about to run, the snapshot, how much of the session's output exists at this pause (in UTF-16 code units of the decoded text), and the program's state (`running`, or `exit` with its status, `diagnostic` with it, or `stopped`) |
+| Worker to UI | `paused` | `runId`, `location`, `memory`, `outputLength`, `canStepBack`, `state` | A pause: the statement about to run, the snapshot, how much of the session's output exists at this pause (in UTF-16 code units of the decoded text), whether an earlier pause exists (`canStepBack`), and the program's state (`running`, or `exit` with its status, `diagnostic` with it, or `stopped`) |
 
 - The Worker sends each piece of output once per session, as `output`: replays, and steps up to output already sent, send nothing new.
 - The Worker takes `step` only while paused, not during a step or while the program waits for input.

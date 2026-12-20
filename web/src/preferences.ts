@@ -4,9 +4,15 @@ import { defineCustomClientStrategy, isLocale, type Locale, setLocale } from './
 
 export const LOCALE_KEY = 'playground-cc.locale';
 export const THEME_KEY = 'playground-cc.theme';
+export const PLAY_SPEED_KEY = 'playground-cc.memory.speed';
+export const MEMORY_IO_KEY = 'playground-cc.memory.io';
 
 export const THEMES = ['system', 'light', 'dark'] as const;
 export type Theme = (typeof THEMES)[number];
+
+export const PLAY_SPEEDS = [0.25, 0.5, 1, 2] as const;
+export type PlaySpeed = (typeof PLAY_SPEEDS)[number];
+export const DEFAULT_PLAY_SPEED: PlaySpeed = 0.5;
 
 /** A stored value, or undefined when there is none or `localStorage` is unavailable. */
 function read(key: string): string | undefined {
@@ -27,7 +33,7 @@ function write(key: string, value: string): void {
 }
 
 /** The choices made on this page, which outlive a `localStorage` that cannot store them. */
-const chosen: { locale?: Locale; theme?: Theme } = {};
+const chosen: { locale?: Locale; theme?: Theme; playSpeed?: PlaySpeed; memoryIo?: boolean } = {};
 
 /**
  * The language strategy before the browser's (project.inlang/paraglide.config.ts): the language
@@ -58,6 +64,29 @@ export function chooseTheme(theme: Theme): void {
   write(THEME_KEY, theme);
 }
 
+/** The memory view play speed chosen, or `0.5`; a stored value outside the allowed ones is ignored. */
+export function storedPlaySpeed(): PlaySpeed {
+  if (chosen.playSpeed !== undefined) return chosen.playSpeed;
+  const stored = read(PLAY_SPEED_KEY);
+  return PLAY_SPEEDS.find((speed) => String(speed) === stored) ?? DEFAULT_PLAY_SPEED;
+}
+
+export function choosePlaySpeed(speed: PlaySpeed): void {
+  chosen.playSpeed = speed;
+  write(PLAY_SPEED_KEY, String(speed));
+}
+
+/** Whether memory view interactive I/O is enabled; `false` by default and for invalid values. */
+export function storedMemoryIo(): boolean {
+  if (chosen.memoryIo !== undefined) return chosen.memoryIo;
+  return read(MEMORY_IO_KEY) === 'true';
+}
+
+export function chooseMemoryIo(enabled: boolean): void {
+  chosen.memoryIo = enabled;
+  write(MEMORY_IO_KEY, String(enabled));
+}
+
 const DARK = '(prefers-color-scheme: dark)';
 
 /**
@@ -81,4 +110,6 @@ export function applyTheme(theme: Theme): () => void {
 export function forgetChoices(): void {
   delete chosen.locale;
   delete chosen.theme;
+  delete chosen.playSpeed;
+  delete chosen.memoryIo;
 }

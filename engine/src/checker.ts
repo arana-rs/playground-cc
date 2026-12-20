@@ -233,6 +233,11 @@ interface SwitchContext {
   hasDefault: boolean;
 }
 
+export interface StringLiteral {
+  readonly bytes: Uint8Array;
+  readonly range: Range;
+}
+
 /** A checked program: names, expression types, static storage, members, and `case`/`offsetof` values. */
 export interface Program {
   unit: TranslationUnit;
@@ -244,7 +249,7 @@ export interface Program {
   resolvedTypes: Map<TypeName, Type>;
   initializers: Map<Declarator, InitPlan>;
   strings: Map<Expression, number>;
-  stringLiterals: Uint8Array[];
+  stringLiterals: StringLiteral[];
   statics: StaticVariable[];
   cases: Map<Statement, bigint>;
   members: Map<Expression, MemberInfo>;
@@ -305,7 +310,7 @@ export class Checker {
   readonly #resolvedTypes = new Map<TypeName, Type>();
   readonly #initializers = new Map<Declarator, InitPlan>();
   readonly #strings = new Map<Expression, number>();
-  readonly #stringLiterals: Uint8Array[] = [];
+  readonly #stringLiterals: StringLiteral[] = [];
   readonly #cases = new Map<Statement, bigint>();
   readonly #members = new Map<Expression, MemberInfo>();
   readonly #offsetofs = new Map<Expression, bigint>();
@@ -358,7 +363,7 @@ export class Checker {
     if (main?.definition === undefined) throw error('name.missing_main', undefined);
     let totalStatic = 0n;
     for (const entry of this.#statics) totalStatic += sizeOfBig(entry.type);
-    for (const bytes of this.#stringLiterals) totalStatic += BigInt(bytes.length + 1);
+    for (const entry of this.#stringLiterals) totalStatic += BigInt(entry.bytes.length + 1);
     if (totalStatic > BigInt(this.#limits.staticData)) {
       throw error('limit.static_data', undefined, { limit: this.#limits.staticData });
     }
@@ -1907,7 +1912,7 @@ export class Checker {
       case 'string': {
         yield* this.#visit(expression.range);
         const id = this.#stringLiterals.length;
-        this.#stringLiterals.push(expression.bytes);
+        this.#stringLiterals.push({ bytes: expression.bytes, range: expression.range });
         this.#strings.set(expression, id);
         const raw = arrayType(CHAR_TYPE, BigInt(expression.bytes.length + 1));
         this.#rawTypes.set(expression, raw);
