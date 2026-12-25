@@ -289,13 +289,22 @@
   );
 }
 
-/* Continuous hatched band behind memory boxes showing the underlying memory always present. */
-.mem-tape {
-  height: 1.5rem;
-  border-top: 1px solid var(--mem-tape-line);
-  border-bottom: 1px solid var(--mem-tape-line);
-  background-color: var(--mem-tape-bg);
+/* Continuous edge-to-edge hatched bands centered on every wrapped row of memory boxes. */
+.mem-tape-rows {
+  --mem-tape-center: 3rem;
+  --mem-tape-height: 2.25rem;
+  --mem-tape-top: calc(var(--mem-tape-center) - var(--mem-tape-height) / 2);
+  --mem-tape-bottom: calc(var(--mem-tape-center) + var(--mem-tape-height) / 2);
+  --mem-row-pitch: 7rem;
   background-image:
+    linear-gradient(
+      to bottom,
+      transparent 0 var(--mem-tape-top),
+      var(--mem-tape-line) var(--mem-tape-top) calc(var(--mem-tape-top) + 1px),
+      var(--mem-tape-bg) calc(var(--mem-tape-top) + 1px) calc(var(--mem-tape-bottom) - 1px),
+      var(--mem-tape-line) calc(var(--mem-tape-bottom) - 1px) var(--mem-tape-bottom),
+      transparent var(--mem-tape-bottom) var(--mem-row-pitch)
+    ),
     repeating-linear-gradient(
       45deg,
       transparent 0 7px,
@@ -308,6 +317,32 @@
       var(--mem-tape-hatch) 7px 8px,
       transparent 8px 15px
     );
+  background-size:
+    100% var(--mem-row-pitch),
+    auto,
+    auto;
+  background-repeat: repeat-y, repeat, repeat;
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0 var(--mem-tape-top),
+    #000 var(--mem-tape-top) var(--mem-tape-bottom),
+    transparent var(--mem-tape-bottom) var(--mem-row-pitch)
+  );
+  mask-size: 100% var(--mem-row-pitch);
+  mask-repeat: repeat-y;
+}
+
+.mem-tape-rows-detailed {
+  --mem-row-pitch: 8.25rem;
+}
+
+.mem-tape-rows-captioned {
+  --mem-tape-center: 4.5rem;
+  --mem-row-pitch: 8.5rem;
+}
+
+.mem-tape-rows-captioned.mem-tape-rows-detailed {
+  --mem-row-pitch: 9.75rem;
 }
 
 .mem-box-diagnostic {

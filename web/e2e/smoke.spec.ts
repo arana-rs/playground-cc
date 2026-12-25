@@ -309,15 +309,16 @@ test.describe('the page', () => {
 
     await expect(stepBack).toBeDisabled();
     await expect(stepForward).toBeEnabled();
-    await expect(dialog.locator('header')).toContainText('main.c:23:');
+    await expect(dialog.locator('header')).toContainText('Paused');
+    await expect(dialog.locator('footer')).toContainText('main.c:23:');
 
     await stepForward.click();
-    await expect(dialog.locator('header')).toContainText('main.c:24:');
+    await expect(dialog.locator('footer')).toContainText('main.c:24:');
     await expect(stepBack).toBeEnabled();
     await expect(dialog.getByRole('gridcell', { name: /^names\[0\]/ })).toBeVisible();
 
     await stepBack.click();
-    await expect(dialog.locator('header')).toContainText('main.c:23:');
+    await expect(dialog.locator('footer')).toContainText('main.c:23:');
     await expect(stepBack).toBeDisabled();
 
     await closeButton.click();

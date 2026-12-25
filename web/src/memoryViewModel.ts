@@ -259,34 +259,37 @@ export function buildGridRows(
   const rows: string[][] = [];
 
   if (openSections.static) {
-    const staticRow: string[] = [];
+    const globalRow: string[] = [];
     for (const block of snapshot.staticData.blocks) {
       if (block.kind !== 'global') continue;
       for (const box of visibleBoxesOf(block, detailed)) {
-        staticRow.push(boxCellId(block.id, box));
+        globalRow.push(boxCellId(block.id, box));
       }
     }
+    if (globalRow.length > 0) rows.push(globalRow);
+
+    const stringRow: string[] = [];
     for (const block of snapshot.staticData.blocks) {
       if (block.kind !== 'string') continue;
       for (const box of visibleBoxesOf(block, detailed)) {
-        staticRow.push(boxCellId(block.id, box));
+        stringRow.push(boxCellId(block.id, box));
       }
     }
-    if (staticRow.length > 0) rows.push(staticRow);
+    if (stringRow.length > 0) rows.push(stringRow);
   }
 
   if (openSections.stack) {
-    const stackRow: string[] = [];
     for (let i = snapshot.stack.frames.length - 1; i >= 0; i--) {
       const frame = snapshot.stack.frames[i];
       if (frame === undefined) continue;
+      const frameRow: string[] = [];
       for (const block of frame.blocks) {
         for (const box of visibleBoxesOf(block, detailed)) {
-          stackRow.push(boxCellId(block.id, box));
+          frameRow.push(boxCellId(block.id, box));
         }
       }
+      if (frameRow.length > 0) rows.push(frameRow);
     }
-    if (stackRow.length > 0) rows.push(stackRow);
 
     const deadRow = snapshot.stack.deadLocals.map((block) => deadBlockCellId(block.id));
     if (deadRow.length > 0) rows.push(deadRow);

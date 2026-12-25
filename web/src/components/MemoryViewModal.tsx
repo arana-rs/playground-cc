@@ -55,8 +55,8 @@ import { Divider } from './Divider';
 import { Editor } from './Editor';
 import { Button } from './ui/button';
 
-const CODE_SPLIT_START = 38;
-const CODE_SPLIT_MIN = 15;
+const CODE_SPLIT_START = 40;
+const CODE_SPLIT_MIN = 20;
 const CODE_SPLIT_MAX = 75;
 
 const TABBABLE_SELECTOR = [
@@ -112,6 +112,16 @@ function ellipsisAriaText(box: MemoryBox): string {
 
 function paddingLabelText(box: MemoryBox): string {
   return box.label !== '' ? `${m.memory_padding()} (${box.label})` : m.memory_padding();
+}
+
+function stripConst(type: string): string {
+  return type
+    .replace(/\bconst\b/g, '')
+    .replace(/\s+/g, ' ')
+    .replace(/\(\s+/g, '(')
+    .replace(/\s+\)/g, ')')
+    .replace(/\*\s+\*/g, '**')
+    .trim();
 }
 
 function MemoryStrip({
@@ -170,6 +180,79 @@ function GridRow({
     // biome-ignore lint/a11y/useSemanticElements: memory strips and wrapping cards cannot use HTML <tr> layout.
     <div role="row" aria-label={label} className={className}>
       {children}
+    </div>
+  );
+}
+
+function TapeRowsBackdrop({
+  captioned = false,
+  detailed = false,
+  dimmed = false,
+}: {
+  captioned?: boolean;
+  detailed?: boolean;
+  dimmed?: boolean;
+}) {
+  return (
+    <div
+      aria-hidden="true"
+      className={`mem-tape-rows pointer-events-none absolute inset-0 z-0 ${captioned ? 'mem-tape-rows-captioned' : ''} ${detailed ? 'mem-tape-rows-detailed' : ''} ${dimmed ? 'opacity-60' : ''}`}
+    />
+  );
+}
+
+function MemoryTapeCard({
+  captioned = false,
+  detailed = false,
+  dimmed = false,
+  dashed = false,
+  active = false,
+  header,
+  children,
+}: {
+  captioned?: boolean;
+  detailed?: boolean;
+  dimmed?: boolean;
+  dashed?: boolean;
+  active?: boolean;
+  header?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <div
+      className={`rounded border ${dashed ? 'border-dashed bg-background/40' : 'bg-background/60'} ${header !== undefined ? 'py-2.5' : 'py-3'} ${active ? 'border-l-2 border-l-[var(--mem-scope-active)]' : ''}`}
+    >
+      {header}
+      <div className={`relative ${header !== undefined ? 'mt-2' : ''}`}>
+        <TapeRowsBackdrop captioned={captioned} detailed={detailed} dimmed={dimmed} />
+        {children}
+      </div>
+    </div>
+  );
+}
+
+function MemoryCaption({
+  title,
+  titleClassName = 'text-foreground',
+  dotClassName,
+  meta,
+  className = '',
+}: {
+  title?: string;
+  titleClassName?: string;
+  dotClassName?: string;
+  meta?: ReactNode;
+  className?: string;
+}) {
+  return (
+    <div className={`flex h-4 w-fit items-center gap-2 whitespace-nowrap text-xs ${className}`}>
+      {dotClassName !== undefined && (
+        <span aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${dotClassName}`} />
+      )}
+      {title !== undefined && (
+        <span className={`font-mono font-semibold ${titleClassName}`}>{title}</span>
+      )}
+      {meta}
     </div>
   );
 }
@@ -289,11 +372,92 @@ interface CellInteractionProps {
   onCellKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>, id: string) => void;
 }
 
-function DetailedSpacer({ detailed }: { detailed: boolean }) {
-  if (!detailed) return null;
+function MemoryCellFrame({
+  address,
+  valueBox,
+  label,
+  labelTitle,
+  labelClassName = 'mem-label font-semibold',
+  detailed = false,
+  detail,
+  detailTitle,
+  detailClassName = 'text-muted-foreground',
+  autoWidth = false,
+  className = '',
+  changed = false,
+  diagnostic = false,
+  pointerTarget = false,
+  interaction,
+}: {
+  address?: string;
+  valueBox: ReactNode | null;
+  label?: ReactNode;
+  labelTitle?: string;
+  labelClassName?: string;
+  detailed?: boolean;
+  detail?: ReactNode;
+  detailTitle?: string;
+  detailClassName?: string;
+  autoWidth?: boolean;
+  className?: string;
+  changed?: boolean;
+  diagnostic?: boolean;
+  pointerTarget?: boolean;
+  interaction?: CellInteractionProps;
+}) {
+  const widthClass = autoWidth ? '' : 'w-28';
+  const inner = (
+    <>
+      <div
+        aria-hidden={address === undefined ? true : undefined}
+        className="mem-address h-5 truncate px-0.5 text-center font-mono text-[11px] font-medium leading-5"
+        title={address}
+      >
+        {address ?? '\u00a0'}
+      </div>
+      {valueBox === null ? <div aria-hidden="true" className="h-12" /> : valueBox}
+      <div
+        aria-hidden={label === undefined ? true : undefined}
+        className={`h-5 truncate px-0.5 text-center font-mono text-xs leading-5 ${labelClassName}`}
+        title={labelTitle}
+      >
+        {label ?? '\u00a0'}
+      </div>
+      {detailed && (
+        <div
+          aria-hidden={detail === undefined ? true : undefined}
+          className={`h-4 truncate px-0.5 text-center font-mono text-[10px] leading-4 ${detailClassName}`}
+          title={detailTitle}
+        >
+          {detail ?? '\u00a0'}
+        </div>
+      )}
+    </>
+  );
+
+  if (interaction === undefined) {
+    return <div className={`flex ${widthClass} shrink-0 flex-col gap-1 ${className}`}>{inner}</div>;
+  }
+
   return (
-    <div aria-hidden="true" className="h-4 px-1.5 font-mono text-[11px] leading-4">
-      {'\u00a0'}
+    // biome-ignore lint/a11y/useSemanticElements: memory boxes live in flexible strips, not an HTML <td> table.
+    <div
+      role="gridcell"
+      tabIndex={interaction.tabIndex}
+      aria-label={interaction.ariaLabel}
+      ref={(el) => interaction.registerRef(interaction.cellId, el)}
+      onMouseEnter={() => interaction.onHover(interaction.cellId)}
+      onMouseLeave={() => interaction.onHover(null)}
+      onFocus={() => interaction.onCellFocus(interaction.cellId)}
+      onBlur={() => interaction.onCellBlur(interaction.cellId)}
+      onClick={() => interaction.onCellClick(interaction.cellId)}
+      onKeyDown={(event) => interaction.onCellKeyDown(event, interaction.cellId)}
+      data-changed={changed ? 'true' : undefined}
+      data-diagnostic-block={diagnostic ? 'true' : undefined}
+      data-pointer-target={pointerTarget ? 'true' : undefined}
+      className={`flex ${widthClass} shrink-0 cursor-default flex-col gap-1 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring ${className}`}
+    >
+      {inner}
     </div>
   );
 }
@@ -320,20 +484,7 @@ function MemoryCell({
   const cornerClass = joinCornerClass(join);
   const overlapClass = join === 'middle' || join === 'last' ? '-ml-px' : '';
   const sourceClass = pointerSource ? 'mem-box-source relative z-20' : '';
-
-  const cellHandlers = {
-    role: 'gridcell' as const,
-    tabIndex: interaction.tabIndex,
-    'aria-label': interaction.ariaLabel,
-    ref: (el: HTMLDivElement | null) => interaction.registerRef(interaction.cellId, el),
-    onMouseEnter: () => interaction.onHover(interaction.cellId),
-    onMouseLeave: () => interaction.onHover(null),
-    onFocus: () => interaction.onCellFocus(interaction.cellId),
-    onBlur: () => interaction.onCellBlur(interaction.cellId),
-    onClick: () => interaction.onCellClick(interaction.cellId),
-    onKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>) =>
-      interaction.onCellKeyDown(event, interaction.cellId),
-  };
+  const showAddress = detailed || join === 'single' || join === 'first';
 
   if (box.kind === 'ellipsis') {
     const remainingText = ellipsisText(box);
@@ -343,25 +494,20 @@ function MemoryCell({
         ? 'mem-box-target relative z-10 border-dashed text-foreground'
         : 'border-dashed border-border bg-background text-muted-foreground';
     return (
-      <div
-        {...cellHandlers}
-        data-pointer-target={pointerTarget ? 'true' : undefined}
-        className={`flex w-40 shrink-0 cursor-default flex-col gap-1 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring ${overlapClass}`}
-      >
-        <div aria-hidden="true" className="h-5 px-1.5 font-mono text-[13px] leading-5">
-          {'\u00a0'}
-        </div>
-        <div
-          className={`flex h-12 w-full items-center justify-center ${cornerClass} border px-2 text-center text-xs leading-tight ${tone} ${sourceClass}`}
-          title={remainingText}
-        >
-          <span>{remainingText}</span>
-        </div>
-        <div aria-hidden="true" className="h-5 px-1.5 font-mono text-sm leading-5">
-          {'\u00a0'}
-        </div>
-        <DetailedSpacer detailed={detailed} />
-      </div>
+      <MemoryCellFrame
+        detailed={detailed}
+        pointerTarget={pointerTarget}
+        className={overlapClass}
+        interaction={interaction}
+        valueBox={
+          <div
+            className={`flex h-12 w-full items-center justify-center ${cornerClass} border px-1.5 text-center text-xs leading-tight ${tone} ${sourceClass}`}
+            title={remainingText}
+          >
+            <span>{remainingText}</span>
+          </div>
+        }
+      />
     );
   }
 
@@ -373,35 +519,25 @@ function MemoryCell({
         : 'mem-box-padding border-dashed italic text-muted-foreground';
     const sizeText = m.memory_bytes({ count: box.size });
     return (
-      <div
-        {...cellHandlers}
-        data-pointer-target={pointerTarget ? 'true' : undefined}
-        className={`flex w-40 shrink-0 cursor-default flex-col gap-1 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring ${overlapClass}`}
-      >
-        <div
-          className="mem-address h-5 truncate px-1.5 text-center font-mono text-[13px] font-medium leading-5"
-          title={box.address}
-        >
-          {box.address ?? '\u00a0'}
-        </div>
-        <div
-          className={`relative flex h-12 w-full items-center justify-center ${cornerClass} border px-2 font-mono text-base font-medium ${tone} ${sourceClass}`}
-          title={`${paddingLabelText(box)} · ${sizeText}`}
-        >
-          <span className="truncate">{box.value}</span>
-        </div>
-        <div
-          className="h-5 truncate px-1.5 text-center font-mono text-sm italic leading-5 text-muted-foreground"
-          title={paddingLabelText(box)}
-        >
-          {m.memory_padding()}
-        </div>
-        {detailed && (
-          <div className="h-4 truncate px-1.5 text-center font-mono text-[11px] leading-4 text-muted-foreground">
-            {sizeText}
+      <MemoryCellFrame
+        {...(showAddress && box.address !== undefined && { address: box.address })}
+        label={m.memory_padding()}
+        labelTitle={paddingLabelText(box)}
+        labelClassName="italic text-muted-foreground"
+        detailed={detailed}
+        detail={sizeText}
+        pointerTarget={pointerTarget}
+        className={overlapClass}
+        interaction={interaction}
+        valueBox={
+          <div
+            className={`relative flex h-12 w-full items-center justify-center ${cornerClass} border px-1 font-mono text-sm font-medium ${tone} ${sourceClass}`}
+            title={`${paddingLabelText(box)} · ${sizeText}`}
+          >
+            <span className="truncate">{box.value}</span>
           </div>
-        )}
-      </div>
+        }
+      />
     );
   }
 
@@ -434,70 +570,55 @@ function MemoryCell({
             ? 'bg-background text-muted-foreground italic'
             : 'bg-background mem-value';
 
-  const metaText =
+  const sizeText = m.memory_bytes({ count: box.size });
+  const detailText =
     box.type !== undefined
-      ? m.memory_detail_meta({ type: box.type, size: m.memory_bytes({ count: box.size }) })
-      : m.memory_bytes({ count: box.size });
+      ? m.memory_detail_meta({ type: stripConst(box.type), size: sizeText })
+      : sizeText;
+  const detailTitle =
+    box.type !== undefined ? m.memory_detail_meta({ type: box.type, size: sizeText }) : sizeText;
 
   return (
-    <div
-      {...cellHandlers}
-      data-changed={changed ? 'true' : undefined}
-      data-pointer-target={pointerTarget ? 'true' : undefined}
-      className={`flex w-40 shrink-0 cursor-default flex-col gap-1 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring ${overlapClass}`}
-    >
-      <div
-        className="mem-address h-5 truncate px-1.5 text-center font-mono text-[13px] font-medium leading-5"
-        title={box.address}
-      >
-        {box.address ?? '\u00a0'}
-      </div>
-      <div
-        className={`relative flex h-12 w-full items-center justify-center ${cornerClass} border px-2 font-mono text-base font-medium ${boxTone} ${sourceClass}`}
-        title={valueTitle}
-      >
-        <span className="truncate">{box.value}</span>
-        {changed && (
-          <span
-            aria-hidden="true"
-            className="mem-changed-dot absolute top-1.5 right-1.5 size-1.5 rounded-full"
-          />
-        )}
-      </div>
-      <div
-        className="mem-label h-5 truncate px-1.5 text-center font-mono text-sm font-semibold leading-5"
-        title={box.label}
-      >
-        <MemoryLabel label={box.label} />
-      </div>
-      {detailed && (
+    <MemoryCellFrame
+      {...(showAddress && box.address !== undefined && { address: box.address })}
+      label={<MemoryLabel label={box.label} />}
+      labelTitle={box.label}
+      detailed={detailed}
+      detail={detailText}
+      detailTitle={detailTitle}
+      detailClassName={box.type !== undefined ? 'mem-type' : 'text-muted-foreground'}
+      changed={changed}
+      pointerTarget={pointerTarget}
+      className={overlapClass}
+      interaction={interaction}
+      valueBox={
         <div
-          className="h-4 truncate px-1.5 text-center font-mono text-[11px] leading-4"
-          title={metaText}
+          className={`relative flex h-12 w-full items-center justify-center ${cornerClass} border px-1 font-mono ${box.value.length > 10 ? 'text-xs' : 'text-sm'} font-medium ${boxTone} ${sourceClass}`}
+          title={valueTitle}
         >
-          <span className={box.type !== undefined ? 'mem-type' : 'text-muted-foreground'}>
-            {metaText}
-          </span>
+          <span className="truncate">{box.value}</span>
+          {changed && (
+            <span
+              aria-hidden="true"
+              className="mem-changed-dot absolute top-1.5 right-1.5 size-1.5 rounded-full"
+            />
+          )}
         </div>
-      )}
-    </div>
+      }
+    />
   );
 }
 
 function EmptySlot({ detailed = false }: { detailed?: boolean }) {
   return (
-    <div className="flex w-40 shrink-0 flex-col gap-1">
-      <div aria-hidden="true" className="h-5 font-mono text-[13px] leading-5">
-        {'\u00a0'}
-      </div>
-      <div className="flex h-12 w-full items-center justify-center rounded border border-dashed border-border bg-background/80 px-2 text-xs italic text-muted-foreground">
-        {m.memory_section_empty()}
-      </div>
-      <div aria-hidden="true" className="h-5 font-mono text-sm leading-5">
-        {'\u00a0'}
-      </div>
-      <DetailedSpacer detailed={detailed} />
-    </div>
+    <MemoryCellFrame
+      detailed={detailed}
+      valueBox={
+        <div className="flex h-12 w-full items-center justify-center rounded border border-dashed border-border bg-background px-1.5 text-xs italic text-muted-foreground">
+          {m.memory_section_empty()}
+        </div>
+      }
+    />
   );
 }
 
@@ -520,49 +641,27 @@ function DeadBox({
     ? `mem-box-diagnostic border-solid font-medium text-destructive ${pointerTarget ? 'mem-box-target-ring relative z-10' : ''}`
     : pointerTarget
       ? 'mem-box-target relative z-10 border-solid font-medium text-foreground'
-      : 'border-dashed border-border bg-background/80 text-muted-foreground';
+      : 'border-dashed border-border bg-background text-muted-foreground';
 
   return (
-    // biome-ignore lint/a11y/useSemanticElements: memory boxes live in flexible strips, not an HTML <td> table.
-    <div
-      role="gridcell"
-      tabIndex={interaction.tabIndex}
-      aria-label={interaction.ariaLabel}
-      ref={(el) => interaction.registerRef(interaction.cellId, el)}
-      onMouseEnter={() => interaction.onHover(interaction.cellId)}
-      onMouseLeave={() => interaction.onHover(null)}
-      onFocus={() => interaction.onCellFocus(interaction.cellId)}
-      onBlur={() => interaction.onCellBlur(interaction.cellId)}
-      onClick={() => interaction.onCellClick(interaction.cellId)}
-      onKeyDown={(event) => interaction.onCellKeyDown(event, interaction.cellId)}
-      data-diagnostic-block={diagnostic ? 'true' : undefined}
-      data-pointer-target={pointerTarget ? 'true' : undefined}
-      className={`flex w-40 shrink-0 cursor-default flex-col gap-1 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring ${diagnostic || pointerTarget ? '' : 'opacity-65'}`}
-    >
-      <div
-        className="mem-address h-5 truncate px-1.5 text-center font-mono text-[13px] font-medium leading-5"
-        title={block.address}
-      >
-        {block.address}
-      </div>
-      <div
-        className={`flex h-12 w-full items-center justify-center rounded border px-2 text-xs italic ${tone}`}
-        title={stateLabel}
-      >
-        <span className="truncate">{stateLabel}</span>
-      </div>
-      <div
-        className="mem-label h-5 truncate px-1.5 text-center font-mono text-sm font-semibold leading-5"
-        title={block.name}
-      >
-        {block.name ?? '\u00a0'}
-      </div>
-      {detailed && (
-        <div className="h-4 truncate px-1.5 text-center font-mono text-[11px] leading-4 text-muted-foreground">
-          {m.memory_bytes({ count: block.size })}
+    <MemoryCellFrame
+      address={block.address}
+      {...(block.name !== undefined && { label: block.name, labelTitle: block.name })}
+      detailed={detailed}
+      detail={m.memory_bytes({ count: block.size })}
+      diagnostic={diagnostic}
+      pointerTarget={pointerTarget}
+      className={diagnostic || pointerTarget ? '' : 'opacity-65'}
+      interaction={interaction}
+      valueBox={
+        <div
+          className={`flex h-12 w-full items-center justify-center rounded border px-1.5 text-xs italic ${tone}`}
+          title={stateLabel}
+        >
+          <span className="truncate">{stateLabel}</span>
         </div>
-      )}
-    </div>
+      }
+    />
   );
 }
 
@@ -580,52 +679,16 @@ function ZeroHeapSlot({
   interaction: CellInteractionProps;
 }) {
   return (
-    // biome-ignore lint/a11y/useSemanticElements: memory boxes live in flexible strips, not an HTML <td> table.
-    <div
-      role="gridcell"
-      tabIndex={interaction.tabIndex}
-      aria-label={interaction.ariaLabel}
-      ref={(el) => interaction.registerRef(interaction.cellId, el)}
-      onMouseEnter={() => interaction.onHover(interaction.cellId)}
-      onMouseLeave={() => interaction.onHover(null)}
-      onFocus={() => interaction.onCellFocus(interaction.cellId)}
-      onBlur={() => interaction.onCellBlur(interaction.cellId)}
-      onClick={() => interaction.onCellClick(interaction.cellId)}
-      onKeyDown={(event) => interaction.onCellKeyDown(event, interaction.cellId)}
-      data-pointer-target={pointerTarget ? 'true' : undefined}
-      className={`flex w-40 shrink-0 cursor-default flex-col gap-1 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring ${pointerTarget ? 'mem-box-target-ring relative z-10' : ''} ${diagnostic ? 'text-destructive' : ''}`}
-    >
-      <div
-        className="mem-address h-5 truncate px-1.5 text-center font-mono text-[13px] font-medium leading-5"
-        title={block.address}
-      >
-        {block.address}
-      </div>
-      <div aria-hidden="true" className="h-12" />
-      <div aria-hidden="true" className="h-5" />
-      {detailed && (
-        <div className="h-4 truncate px-1.5 text-center font-mono text-[11px] leading-4 text-muted-foreground">
-          {m.memory_bytes({ count: block.size })}
-        </div>
-      )}
-    </div>
+    <MemoryCellFrame
+      address={block.address}
+      valueBox={null}
+      detailed={detailed}
+      detail={m.memory_bytes({ count: block.size })}
+      pointerTarget={pointerTarget}
+      className={`${pointerTarget ? 'mem-box-target-ring relative z-10' : ''} ${diagnostic ? 'text-destructive' : ''}`}
+      interaction={interaction}
+    />
   );
-}
-
-function groupDeadLocals(blocks: readonly MemoryBlock[]) {
-  const groups: {
-    ownerFunction: string | undefined;
-    blocks: MemoryBlock[];
-  }[] = [];
-  for (const block of blocks) {
-    const prev = groups[groups.length - 1];
-    if (prev !== undefined && prev.ownerFunction === block.ownerFunction) {
-      prev.blocks.push(block);
-    } else {
-      groups.push({ ownerFunction: block.ownerFunction, blocks: [block] });
-    }
-  }
-  return groups;
 }
 
 export function MemoryViewModal({
@@ -693,10 +756,6 @@ export function MemoryViewModal({
   const dialogRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const splitArea = useRef<HTMLDivElement>(null);
-  const stackStripRef = useRef<HTMLDivElement>(null);
-  const prevStackGrowth = useRef({ frames: 0, activeBoxes: 0 });
-  const heapStripRef = useRef<HTMLDivElement>(null);
-  const prevHeapCount = useRef(0);
   const consoleInputRef = useRef<HTMLInputElement>(null);
   const consoleOutputRef = useRef<HTMLPreElement>(null);
   const cellRefs = useRef<Map<string, HTMLDivElement>>(new Map());
@@ -904,35 +963,6 @@ export function MemoryViewModal({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onClose]);
 
-  const frameCount = snapshot.stack.frames.length;
-  const activeBoxCount = (snapshot.stack.frames[0]?.blocks ?? []).reduce(
-    (sum, b) => sum + b.boxes.length,
-    0,
-  );
-
-  useEffect(() => {
-    const prev = prevStackGrowth.current;
-    if (
-      !phone &&
-      (frameCount > prev.frames ||
-        (frameCount === prev.frames && activeBoxCount > prev.activeBoxes))
-    ) {
-      if (stackStripRef.current) {
-        stackStripRef.current.scrollLeft = stackStripRef.current.scrollWidth;
-      }
-    }
-    prevStackGrowth.current = { frames: frameCount, activeBoxes: activeBoxCount };
-  }, [frameCount, activeBoxCount, phone]);
-
-  const heapBlockCount = snapshot.heap.blocks.length;
-
-  useEffect(() => {
-    if (!phone && heapBlockCount > prevHeapCount.current && heapStripRef.current) {
-      heapStripRef.current.scrollLeft = heapStripRef.current.scrollWidth;
-    }
-    prevHeapCount.current = heapBlockCount;
-  }, [heapBlockCount, phone]);
-
   const diagnosticBlockId = snapshot.diagnosticBlockId;
   const staticHasDiagnostic =
     diagnosticBlockId !== undefined &&
@@ -1006,11 +1036,9 @@ export function MemoryViewModal({
       active: i === 0,
     }))
     .reverse();
-  const deadLocalGroups = groupDeadLocals(snapshot.stack.deadLocals);
 
   const globalBlocks = snapshot.staticData.blocks.filter((block) => block.kind === 'global');
   const stringBlocks = snapshot.staticData.blocks.filter((block) => block.kind === 'string');
-  const hasStaticCaptions = stringBlocks.length > 0;
 
   const stackEmpty =
     orderedFrames.length === 0 &&
@@ -1143,130 +1171,142 @@ export function MemoryViewModal({
     );
   };
 
-  const renderStaticBlock = (block: MemoryBlock, withCaptionSpace: boolean) => {
+  const renderGlobalBlock = (block: MemoryBlock) => {
     const isDiagnostic = block.id === diagnosticBlockId;
     const boxes = visibleBoxesOf(block, detailed);
-    if (block.kind === 'string') {
-      return (
+    return (
+      <MemoryStrip key={block.id} className="max-w-full">
         <div
-          key={block.id}
           data-diagnostic-block={isDiagnostic ? 'true' : undefined}
-          className="relative z-10 flex shrink-0 flex-col gap-2"
+          className="flex w-max items-start"
         >
-          <div className="flex h-4 w-fit items-center gap-2 whitespace-nowrap text-xs">
-            <span
-              className={`font-medium ${isDiagnostic ? 'text-destructive' : 'text-foreground'}`}
-            >
-              {m.memory_string_literal()}
-            </span>
+          {boxes.map((box, boxIndex) =>
+            renderBoxCell(block, box, boxIndex, boxes.length, isDiagnostic),
+          )}
+        </div>
+      </MemoryStrip>
+    );
+  };
+
+  const renderStringCard = (block: MemoryBlock) => {
+    const isDiagnostic = block.id === diagnosticBlockId;
+    const boxes = visibleBoxesOf(block, detailed);
+    return (
+      <div
+        key={block.id}
+        data-diagnostic-block={isDiagnostic ? 'true' : undefined}
+        className="flex max-w-full flex-col gap-2"
+      >
+        <MemoryCaption
+          title={m.memory_string_literal()}
+          titleClassName={isDiagnostic ? 'text-destructive' : 'text-foreground'}
+          meta={
+            block.location !== undefined && (
+              <span className="text-muted-foreground">
+                {m.memory_line({ line: formatNumber(block.location.start.line) })}
+              </span>
+            )
+          }
+        />
+        <MemoryStrip className="max-w-full">
+          <div className="flex w-max items-start">
+            {boxes.map((box, boxIndex) =>
+              renderBoxCell(block, box, boxIndex, boxes.length, isDiagnostic),
+            )}
+          </div>
+        </MemoryStrip>
+      </div>
+    );
+  };
+
+  const renderFrameCard = (frame: (typeof orderedFrames)[number]['frame'], active: boolean) => (
+    <MemoryTapeCard
+      detailed={detailed}
+      active={active}
+      header={
+        <MemoryCaption
+          className="px-3"
+          dotClassName={active ? 'mem-scope-dot' : 'bg-muted-foreground/45'}
+          title={frame.function}
+          titleClassName={active ? 'mem-scope-active' : 'text-foreground'}
+          meta={
+            frame.location !== undefined && (
+              <span className="text-muted-foreground">
+                {m.memory_line({ line: formatNumber(frame.location.start.line) })}
+              </span>
+            )
+          }
+        />
+      }
+    >
+      {frame.blocks.length === 0 && !frame.omittedBlocks ? (
+        <div className="relative z-10 px-3">
+          <EmptySlot detailed={detailed} />
+        </div>
+      ) : (
+        <GridRow
+          label={frame.function}
+          className="relative z-10 flex flex-wrap items-start gap-x-4 gap-y-4 px-3"
+        >
+          {frame.blocks.map((block) => {
+            const isDiagnostic = block.id === diagnosticBlockId;
+            const boxes = visibleBoxesOf(block, detailed);
+            return (
+              <MemoryStrip key={block.id} className="max-w-full">
+                <div
+                  data-diagnostic-block={isDiagnostic ? 'true' : undefined}
+                  className="flex w-max items-start"
+                >
+                  {boxes.map((box, boxIndex) =>
+                    renderBoxCell(block, box, boxIndex, boxes.length, isDiagnostic),
+                  )}
+                </div>
+              </MemoryStrip>
+            );
+          })}
+          {frame.omittedBlocks !== undefined && frame.omittedBlocks > 0 && (
+            <MemoryCellFrame
+              detailed={detailed}
+              autoWidth
+              valueBox={
+                <div className="flex h-12 items-center rounded border border-dashed bg-background px-3 text-xs text-muted-foreground">
+                  {m.memory_more_blocks({ count: frame.omittedBlocks })}
+                </div>
+              }
+            />
+          )}
+        </GridRow>
+      )}
+    </MemoryTapeCard>
+  );
+
+  const renderHeapCard = (block: MemoryBlock) => {
+    const allocator = block.allocator ?? 'malloc';
+    const isDiagnostic = block.id === diagnosticBlockId;
+    const caption = (
+      <MemoryCaption
+        title={allocator}
+        titleClassName={
+          isDiagnostic
+            ? 'text-destructive'
+            : !block.alive
+              ? 'text-muted-foreground'
+              : 'text-foreground'
+        }
+        meta={
+          <>
+            <span className="text-muted-foreground">{m.memory_bytes({ count: block.size })}</span>
             {block.location !== undefined && (
               <span className="text-muted-foreground">
                 {m.memory_line({ line: formatNumber(block.location.start.line) })}
               </span>
             )}
-          </div>
-          <div className="flex items-start">
-            {boxes.map((box, boxIndex) =>
-              renderBoxCell(block, box, boxIndex, boxes.length, isDiagnostic),
+            {!block.alive && (
+              <span className="italic text-muted-foreground">{m.memory_freed()}</span>
             )}
-          </div>
-        </div>
-      );
-    }
-    return (
-      <div
-        key={block.id}
-        data-diagnostic-block={isDiagnostic ? 'true' : undefined}
-        className="relative z-10 flex shrink-0 flex-col gap-2"
-      >
-        {withCaptionSpace && (
-          <div aria-hidden="true" className="h-4">
-            {'\u00a0'}
-          </div>
-        )}
-        <div className="flex items-start">
-          {boxes.map((box, boxIndex) =>
-            renderBoxCell(block, box, boxIndex, boxes.length, isDiagnostic),
-          )}
-        </div>
-      </div>
-    );
-  };
-
-  const renderFrameContent = (frame: (typeof orderedFrames)[number]['frame'], active: boolean) => (
-    <div className="relative z-10 flex shrink-0 flex-col gap-2">
-      <div className="flex h-4 w-fit items-center gap-1.5 text-xs">
-        <span
-          aria-hidden="true"
-          className={`size-1.5 shrink-0 rounded-full ${active ? 'mem-scope-dot' : 'bg-muted-foreground/45'}`}
-        />
-        <span
-          className={`font-mono font-semibold ${active ? 'mem-scope-active' : 'text-foreground'}`}
-        >
-          {frame.function}
-        </span>
-        {frame.location !== undefined && (
-          <span className="text-muted-foreground">
-            {m.memory_line({ line: formatNumber(frame.location.start.line) })}
-          </span>
-        )}
-      </div>
-      {frame.blocks.length === 0 && !frame.omittedBlocks ? (
-        <EmptySlot detailed={detailed} />
-      ) : (
-        <div className="flex items-start gap-5">
-          {frame.blocks.map((block) => {
-            const isDiagnostic = block.id === diagnosticBlockId;
-            const boxes = visibleBoxesOf(block, detailed);
-            return (
-              <div
-                key={block.id}
-                data-diagnostic-block={isDiagnostic ? 'true' : undefined}
-                className="flex items-start"
-              >
-                {boxes.map((box, boxIndex) =>
-                  renderBoxCell(block, box, boxIndex, boxes.length, isDiagnostic),
-                )}
-              </div>
-            );
-          })}
-          {frame.omittedBlocks !== undefined && frame.omittedBlocks > 0 && (
-            <div className="flex shrink-0 flex-col gap-1">
-              <div aria-hidden="true" className="h-5">
-                {'\u00a0'}
-              </div>
-              <div className="flex h-12 items-center rounded border border-dashed bg-background/80 px-3 text-xs text-muted-foreground">
-                {m.memory_more_blocks({ count: frame.omittedBlocks })}
-              </div>
-              <div aria-hidden="true" className="h-5">
-                {'\u00a0'}
-              </div>
-              <DetailedSpacer detailed={detailed} />
-            </div>
-          )}
-        </div>
-      )}
-    </div>
-  );
-
-  const renderHeapBlockContent = (block: MemoryBlock) => {
-    const allocator = block.allocator ?? 'malloc';
-    const isDiagnostic = block.id === diagnosticBlockId;
-    const caption = (
-      <div className="flex h-4 w-fit items-center gap-2 whitespace-nowrap text-xs">
-        <span
-          className={`font-mono font-semibold ${isDiagnostic ? 'text-destructive' : !block.alive ? 'text-muted-foreground' : 'text-foreground'}`}
-        >
-          {allocator}
-        </span>
-        <span className="text-muted-foreground">{m.memory_bytes({ count: block.size })}</span>
-        {block.location !== undefined && (
-          <span className="text-muted-foreground">
-            {m.memory_line({ line: formatNumber(block.location.start.line) })}
-          </span>
-        )}
-        {!block.alive && <span className="italic text-muted-foreground">{m.memory_freed()}</span>}
-      </div>
+          </>
+        }
+      />
     );
 
     if (!block.alive) {
@@ -1274,10 +1314,14 @@ export function MemoryViewModal({
         <div
           key={block.id}
           data-diagnostic-block={isDiagnostic ? 'true' : undefined}
-          className="relative z-10 flex shrink-0 flex-col gap-2"
+          className="flex max-w-full flex-col gap-2"
         >
           {caption}
-          {renderDeadBox(block, m.memory_freed(), isDiagnostic)}
+          <MemoryStrip className="max-w-full">
+            <div className="flex w-max items-start">
+              {renderDeadBox(block, m.memory_freed(), isDiagnostic)}
+            </div>
+          </MemoryStrip>
         </div>
       );
     }
@@ -1287,10 +1331,12 @@ export function MemoryViewModal({
         <div
           key={block.id}
           data-diagnostic-block={isDiagnostic ? 'true' : undefined}
-          className={`relative z-10 flex shrink-0 flex-col gap-2 ${isDiagnostic ? 'rounded outline-2 outline-offset-2 outline-destructive' : ''}`}
+          className={`flex max-w-full flex-col gap-2 ${isDiagnostic ? 'rounded outline-2 outline-offset-2 outline-destructive' : ''}`}
         >
           {caption}
-          {renderZeroHeapSlot(block, isDiagnostic)}
+          <MemoryStrip className="max-w-full">
+            <div className="flex w-max items-start">{renderZeroHeapSlot(block, isDiagnostic)}</div>
+          </MemoryStrip>
         </div>
       );
     }
@@ -1300,14 +1346,16 @@ export function MemoryViewModal({
       <div
         key={block.id}
         data-diagnostic-block={isDiagnostic ? 'true' : undefined}
-        className="relative z-10 flex shrink-0 flex-col gap-2"
+        className="flex max-w-full flex-col gap-2"
       >
         {caption}
-        <div className="flex items-start">
-          {boxes.map((box, boxIndex) =>
-            renderBoxCell(block, box, boxIndex, boxes.length, isDiagnostic),
-          )}
-        </div>
+        <MemoryStrip className="max-w-full">
+          <div className="flex w-max items-start">
+            {boxes.map((box, boxIndex) =>
+              renderBoxCell(block, box, boxIndex, boxes.length, isDiagnostic),
+            )}
+          </div>
+        </MemoryStrip>
       </div>
     );
   };
@@ -1408,48 +1456,6 @@ export function MemoryViewModal({
           >
             <StepForward aria-hidden="true" />
           </Button>
-          <select
-            aria-label={m.memory_speed()}
-            title={m.memory_speed()}
-            value={String(playSpeed)}
-            onChange={(event) => {
-              const matched = PLAY_SPEEDS.find((speed) => String(speed) === event.target.value);
-              if (matched !== undefined) onPlaySpeed(matched);
-            }}
-            className="h-8 rounded-md border border-input bg-background px-2 font-mono text-xs text-foreground outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
-          >
-            {PLAY_SPEEDS.map((speed) => (
-              <option key={speed} value={String(speed)}>
-                {m.memory_speed_seconds({ seconds: formatNumber(speed) })}
-              </option>
-            ))}
-          </select>
-          <Button
-            variant={io ? 'secondary' : 'outline'}
-            size="sm"
-            role="switch"
-            aria-checked={io}
-            aria-label={m.memory_io_label()}
-            title={m.memory_io_label()}
-            className="h-8 gap-1.5 px-2.5 text-xs"
-            onClick={() => onToggleIo(!io)}
-          >
-            <Terminal aria-hidden="true" className="size-3.5" />
-            <span>{m.memory_io()}</span>
-          </Button>
-          <select
-            aria-label={m.memory_detail_label()}
-            title={m.memory_detail_label()}
-            value={detailLevel}
-            onChange={(event) => {
-              const matched = MEMORY_DETAIL_LEVELS.find((level) => level === event.target.value);
-              if (matched !== undefined) onDetailLevel(matched);
-            }}
-            className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
-          >
-            <option value="minimal">{m.memory_detail_minimal()}</option>
-            <option value="detailed">{m.memory_detail_detailed()}</option>
-          </select>
           <Button
             variant={canStop && busy && !waitingInput ? 'destructive' : 'outline'}
             size="icon"
@@ -1471,11 +1477,6 @@ export function MemoryViewModal({
           >
             {statusLabel(waitingInput, longStep, playing, pauseState)}
           </span>
-          {location !== undefined && (
-            <span className="font-mono text-xs text-muted-foreground">
-              {`${location.file}:${location.start.line}:${location.start.column}`}
-            </span>
-          )}
           <Button
             variant="ghost"
             size="icon"
@@ -1488,8 +1489,14 @@ export function MemoryViewModal({
           </Button>
         </header>
 
-        <div ref={splitArea} className="flex min-h-0 flex-1 flex-col">
-          <div className="flex min-h-0 shrink-0 flex-col" style={{ height: `${codeSplit}%` }}>
+        <div
+          ref={splitArea}
+          className={phone ? 'flex min-h-0 flex-1 flex-col' : 'flex min-h-0 flex-1 flex-row'}
+        >
+          <div
+            className="flex min-h-0 min-w-0 shrink-0 flex-col"
+            style={phone ? { height: `${codeSplit}%` } : { width: `${codeSplit}%` }}
+          >
             <div className="min-h-0 flex-1">
               <Editor
                 initial={code}
@@ -1514,7 +1521,7 @@ export function MemoryViewModal({
           </div>
 
           <Divider
-            orientation="horizontal"
+            orientation={phone ? 'horizontal' : 'vertical'}
             percent={codeSplit}
             onChange={setCodeSplit}
             area={splitArea}
@@ -1526,7 +1533,7 @@ export function MemoryViewModal({
           {/* biome-ignore lint/a11y/useKeyWithClickEvents: clears tap-pinned highlight on empty space click */}
           {/* biome-ignore lint/a11y/noStaticElementInteractions: clears tap-pinned highlight on empty space click */}
           <div
-            className="min-h-0 flex-1 space-y-3 overflow-auto bg-console p-3"
+            className="min-h-0 min-w-0 flex-1 space-y-3 overflow-auto bg-console p-3"
             onClick={(event) => {
               if (
                 event.target instanceof Element &&
@@ -1547,77 +1554,34 @@ export function MemoryViewModal({
               >
                 {staticEmpty ? (
                   <p className="text-xs text-muted-foreground">{m.memory_section_empty()}</p>
-                ) : phone ? (
-                  <GridRow label={m.memory_section_static()} className="flex flex-wrap gap-3">
-                    {globalBlocks.map((block) => (
-                      <MemoryStrip
-                        key={block.id}
-                        className="max-w-full rounded border bg-background/60"
-                      >
-                        <div className="relative inline-flex min-w-full items-stretch px-3 py-3">
-                          <div
-                            aria-hidden="true"
-                            className="mem-tape pointer-events-none absolute inset-x-0 top-[48px] z-0"
-                          />
-                          {renderStaticBlock(block, false)}
-                        </div>
-                      </MemoryStrip>
-                    ))}
-                    {stringBlocks.map((block) => (
-                      <MemoryStrip
-                        key={block.id}
-                        className="max-w-full rounded border bg-background/60"
-                      >
-                        <div className="relative inline-flex min-w-full items-stretch px-3 py-3">
-                          <div
-                            aria-hidden="true"
-                            className="mem-tape pointer-events-none absolute inset-x-0 top-[72px] z-0"
-                          />
-                          {renderStaticBlock(block, true)}
-                        </div>
-                      </MemoryStrip>
-                    ))}
+                ) : (
+                  <div className="space-y-2.5">
+                    {globalBlocks.length > 0 && (
+                      <MemoryTapeCard detailed={detailed}>
+                        <GridRow
+                          label={m.memory_section_static()}
+                          className="relative z-10 flex flex-wrap items-start gap-x-4 gap-y-4 px-3"
+                        >
+                          {globalBlocks.map((block) => renderGlobalBlock(block))}
+                        </GridRow>
+                      </MemoryTapeCard>
+                    )}
+                    {stringBlocks.length > 0 && (
+                      <MemoryTapeCard captioned detailed={detailed}>
+                        <GridRow
+                          label={m.memory_string_literal()}
+                          className="relative z-10 flex flex-wrap items-start gap-x-6 gap-y-4 px-3"
+                        >
+                          {stringBlocks.map((block) => renderStringCard(block))}
+                        </GridRow>
+                      </MemoryTapeCard>
+                    )}
                     {snapshot.staticData.moreBlocks > 0 && (
-                      <div className="flex h-12 items-center rounded border border-dashed border-border bg-background/80 px-3 text-xs text-muted-foreground">
+                      <div className="w-fit rounded border border-dashed border-border bg-background/80 px-3 py-1.5 text-xs text-muted-foreground">
                         {m.memory_more_blocks({ count: snapshot.staticData.moreBlocks })}
                       </div>
                     )}
-                  </GridRow>
-                ) : (
-                  <MemoryStrip className="rounded border bg-background/60">
-                    <GridRow
-                      label={m.memory_section_static()}
-                      className="relative inline-flex min-w-full items-stretch gap-6 px-6 py-3"
-                    >
-                      <div
-                        aria-hidden="true"
-                        className={`mem-tape pointer-events-none absolute inset-x-0 ${hasStaticCaptions ? 'top-[72px]' : 'top-[48px]'} z-0`}
-                      />
-                      {globalBlocks.map((block) => renderStaticBlock(block, hasStaticCaptions))}
-                      {stringBlocks.map((block) => renderStaticBlock(block, true))}
-                      {snapshot.staticData.moreBlocks > 0 && (
-                        <div className="relative z-10 flex shrink-0 flex-col gap-2">
-                          {hasStaticCaptions && (
-                            <div aria-hidden="true" className="h-4">
-                              {'\u00a0'}
-                            </div>
-                          )}
-                          <div className="flex shrink-0 flex-col gap-1">
-                            <div aria-hidden="true" className="h-5">
-                              {'\u00a0'}
-                            </div>
-                            <div className="flex h-12 items-center rounded border border-dashed border-border bg-background/80 px-3 text-xs text-muted-foreground">
-                              {m.memory_more_blocks({ count: snapshot.staticData.moreBlocks })}
-                            </div>
-                            <div aria-hidden="true" className="h-5">
-                              {'\u00a0'}
-                            </div>
-                            <DetailedSpacer detailed={detailed} />
-                          </div>
-                        </div>
-                      )}
-                    </GridRow>
-                  </MemoryStrip>
+                  </div>
                 )}
               </MemorySection>
 
@@ -1631,175 +1595,56 @@ export function MemoryViewModal({
                 {stackEmpty ? (
                   <p className="text-xs text-muted-foreground">{m.memory_section_empty()}</p>
                 ) : (
-                  <>
-                    {(orderedFrames.length > 0 || snapshot.stack.moreFrames > 0) &&
-                      (phone ? (
-                        <GridRow label={m.memory_section_stack()} className="flex flex-col gap-3">
-                          {snapshot.stack.moreFrames > 0 && (
-                            <div className="flex h-12 w-fit items-center rounded border border-dashed border-border bg-background/80 px-3 text-xs text-muted-foreground">
-                              {m.memory_more_frames({ count: snapshot.stack.moreFrames })}
-                            </div>
-                          )}
-                          {orderedFrames.map(({ frame, depth, active }) => (
-                            <MemoryStrip
-                              key={`${depth}-${frame.function}`}
-                              className="max-w-full rounded border bg-background/60"
-                            >
-                              <div className="relative inline-flex min-w-full items-stretch px-3 py-3">
-                                <div
-                                  aria-hidden="true"
-                                  className="mem-tape pointer-events-none absolute inset-x-0 top-[72px] z-0"
-                                />
-                                {renderFrameContent(frame, active)}
-                              </div>
-                            </MemoryStrip>
-                          ))}
-                        </GridRow>
-                      ) : (
-                        <MemoryStrip
-                          stripRef={stackStripRef}
-                          className="rounded border bg-background/60"
-                        >
-                          <GridRow
-                            label={m.memory_section_stack()}
-                            className="relative inline-flex min-w-full items-stretch gap-4 px-6 py-3"
-                          >
-                            <div
-                              aria-hidden="true"
-                              className="mem-tape pointer-events-none absolute inset-x-0 top-[72px] z-0"
-                            />
-                            {snapshot.stack.moreFrames > 0 && (
-                              <Fragment>
-                                <div className="relative z-10 flex shrink-0 flex-col gap-2">
-                                  <div aria-hidden="true" className="h-4">
-                                    {'\u00a0'}
-                                  </div>
-                                  <div className="flex shrink-0 flex-col gap-1">
-                                    <div aria-hidden="true" className="h-5">
-                                      {'\u00a0'}
-                                    </div>
-                                    <div className="flex h-12 items-center rounded border border-dashed border-border bg-background/80 px-3 text-xs text-muted-foreground">
-                                      {m.memory_more_frames({ count: snapshot.stack.moreFrames })}
-                                    </div>
-                                    <div aria-hidden="true" className="h-5">
-                                      {'\u00a0'}
-                                    </div>
-                                    <DetailedSpacer detailed={detailed} />
-                                  </div>
-                                </div>
-                                {orderedFrames.length > 0 && (
-                                  <div
-                                    aria-hidden="true"
-                                    className="relative z-10 my-0.5 shrink-0 self-stretch border-l-2 border-dashed border-border"
-                                  />
-                                )}
-                              </Fragment>
-                            )}
-                            {orderedFrames.map(({ frame, depth, active }, pos) => (
-                              <Fragment key={`${depth}-${frame.function}`}>
-                                {pos > 0 && (
-                                  <div
-                                    aria-hidden="true"
-                                    className="mem-scope-divider relative z-10 my-0.5 shrink-0 self-stretch rounded-full"
-                                  />
-                                )}
-                                {renderFrameContent(frame, active)}
-                              </Fragment>
-                            ))}
-                          </GridRow>
-                        </MemoryStrip>
-                      ))}
-
-                    {deadLocalGroups.length > 0 &&
-                      (phone ? (
+                  <div className="space-y-2.5">
+                    {snapshot.stack.moreFrames > 0 && (
+                      <div className="w-fit rounded border border-dashed border-border bg-background/80 px-3 py-1.5 text-xs text-muted-foreground">
+                        {m.memory_more_frames({ count: snapshot.stack.moreFrames })}
+                      </div>
+                    )}
+                    {orderedFrames.length > 0 && (
+                      <div className="flex flex-col gap-2.5">
+                        {orderedFrames.map(({ frame, depth, active }) => (
+                          <Fragment key={`${depth}-${frame.function}`}>
+                            {renderFrameCard(frame, active)}
+                          </Fragment>
+                        ))}
+                      </div>
+                    )}
+                    {snapshot.stack.deadLocals.length > 0 && (
+                      <MemoryTapeCard captioned detailed={detailed} dimmed dashed>
                         <GridRow
                           label={m.memory_row_dead_locals()}
-                          className="flex flex-wrap gap-3"
+                          className="relative z-10 flex flex-wrap items-start gap-x-6 gap-y-4 px-3"
                         >
-                          {deadLocalGroups.map((group) => (
-                            <MemoryStrip
-                              key={`${group.ownerFunction ?? 'local'}-${group.blocks[0]?.id ?? 0}`}
-                              className="max-w-full rounded border border-dashed bg-background/40"
-                            >
-                              <div className="relative inline-flex min-w-full items-stretch px-3 py-3">
-                                <div
-                                  aria-hidden="true"
-                                  className="mem-tape pointer-events-none absolute inset-x-0 top-[72px] z-0 opacity-60"
-                                />
-                                <div className="relative z-10 flex shrink-0 flex-col gap-2">
-                                  <div className="flex h-4 w-fit items-center gap-2 text-xs text-muted-foreground">
-                                    {group.ownerFunction !== undefined && (
-                                      <span className="font-mono font-semibold">
-                                        {group.ownerFunction}
-                                      </span>
-                                    )}
-                                    <span className="italic">{m.memory_out_of_scope()}</span>
-                                  </div>
-                                  <div className="flex items-start gap-4">
-                                    {group.blocks.map((block) =>
-                                      renderDeadBox(
-                                        block,
-                                        m.memory_out_of_scope(),
-                                        block.id === diagnosticBlockId,
-                                      ),
-                                    )}
-                                  </div>
-                                </div>
-                              </div>
-                            </MemoryStrip>
+                          {snapshot.stack.deadLocals.map((block) => (
+                            <div key={block.id} className="flex max-w-full flex-col gap-2">
+                              <MemoryCaption
+                                {...(block.ownerFunction !== undefined && {
+                                  title: block.ownerFunction,
+                                })}
+                                titleClassName="text-muted-foreground"
+                                meta={
+                                  <span className="italic text-muted-foreground">
+                                    {m.memory_out_of_scope()}
+                                  </span>
+                                }
+                              />
+                              {renderDeadBox(
+                                block,
+                                m.memory_out_of_scope(),
+                                block.id === diagnosticBlockId,
+                              )}
+                            </div>
                           ))}
                         </GridRow>
-                      ) : (
-                        <MemoryStrip className="rounded border border-dashed bg-background/40">
-                          <GridRow
-                            label={m.memory_row_dead_locals()}
-                            className="relative inline-flex min-w-full items-stretch gap-4 px-6 py-3"
-                          >
-                            <div
-                              aria-hidden="true"
-                              className="mem-tape pointer-events-none absolute inset-x-0 top-[72px] z-0 opacity-60"
-                            />
-                            {deadLocalGroups.map((group, pos) => (
-                              <Fragment
-                                key={`${group.ownerFunction ?? 'local'}-${group.blocks[0]?.id ?? 0}`}
-                              >
-                                {pos > 0 && (
-                                  <div
-                                    aria-hidden="true"
-                                    className="relative z-10 my-0.5 shrink-0 self-stretch border-l-2 border-dashed border-border"
-                                  />
-                                )}
-                                <div className="relative z-10 flex shrink-0 flex-col gap-2">
-                                  <div className="flex h-4 w-fit items-center gap-2 text-xs text-muted-foreground">
-                                    {group.ownerFunction !== undefined && (
-                                      <span className="font-mono font-semibold">
-                                        {group.ownerFunction}
-                                      </span>
-                                    )}
-                                    <span className="italic">{m.memory_out_of_scope()}</span>
-                                  </div>
-                                  <div className="flex items-start gap-4">
-                                    {group.blocks.map((block) =>
-                                      renderDeadBox(
-                                        block,
-                                        m.memory_out_of_scope(),
-                                        block.id === diagnosticBlockId,
-                                      ),
-                                    )}
-                                  </div>
-                                </div>
-                              </Fragment>
-                            ))}
-                          </GridRow>
-                        </MemoryStrip>
-                      ))}
-
+                      </MemoryTapeCard>
+                    )}
                     {snapshot.stack.moreBlocks > 0 && (
                       <p className="text-xs text-muted-foreground">
                         {m.memory_more_blocks({ count: snapshot.stack.moreBlocks })}
                       </p>
                     )}
-                  </>
+                  </div>
                 )}
               </MemorySection>
 
@@ -1812,60 +1657,22 @@ export function MemoryViewModal({
               >
                 {heapEmpty ? (
                   <p className="text-xs text-muted-foreground">{m.memory_section_empty()}</p>
-                ) : phone ? (
-                  <GridRow label={m.memory_section_heap()} className="flex flex-wrap gap-3">
-                    {snapshot.heap.blocks.map((block) => (
-                      <MemoryStrip
-                        key={block.id}
-                        className="max-w-full rounded border bg-background/60"
+                ) : (
+                  <div className="space-y-2.5">
+                    <MemoryTapeCard captioned detailed={detailed}>
+                      <GridRow
+                        label={m.memory_section_heap()}
+                        className="relative z-10 flex flex-wrap items-start gap-x-6 gap-y-4 px-3"
                       >
-                        <div className="relative inline-flex min-w-full items-stretch px-3 py-3">
-                          <div
-                            aria-hidden="true"
-                            className="mem-tape pointer-events-none absolute inset-x-0 top-[72px] z-0"
-                          />
-                          {renderHeapBlockContent(block)}
-                        </div>
-                      </MemoryStrip>
-                    ))}
+                        {snapshot.heap.blocks.map((block) => renderHeapCard(block))}
+                      </GridRow>
+                    </MemoryTapeCard>
                     {snapshot.heap.moreBlocks > 0 && (
-                      <div className="flex h-12 items-center rounded border border-dashed border-border bg-background/80 px-3 text-xs text-muted-foreground">
+                      <div className="w-fit rounded border border-dashed border-border bg-background/80 px-3 py-1.5 text-xs text-muted-foreground">
                         {m.memory_more_blocks({ count: snapshot.heap.moreBlocks })}
                       </div>
                     )}
-                  </GridRow>
-                ) : (
-                  <MemoryStrip stripRef={heapStripRef} className="rounded border bg-background/60">
-                    <GridRow
-                      label={m.memory_section_heap()}
-                      className="relative inline-flex min-w-full items-stretch gap-6 px-6 py-3"
-                    >
-                      <div
-                        aria-hidden="true"
-                        className="mem-tape pointer-events-none absolute inset-x-0 top-[72px] z-0"
-                      />
-                      {snapshot.heap.blocks.map((block) => renderHeapBlockContent(block))}
-                      {snapshot.heap.moreBlocks > 0 && (
-                        <div className="relative z-10 flex shrink-0 flex-col gap-2">
-                          <div aria-hidden="true" className="h-4">
-                            {'\u00a0'}
-                          </div>
-                          <div className="flex shrink-0 flex-col gap-1">
-                            <div aria-hidden="true" className="h-5">
-                              {'\u00a0'}
-                            </div>
-                            <div className="flex h-12 items-center rounded border border-dashed border-border bg-background/80 px-3 text-xs text-muted-foreground">
-                              {m.memory_more_blocks({ count: snapshot.heap.moreBlocks })}
-                            </div>
-                            <div aria-hidden="true" className="h-5">
-                              {'\u00a0'}
-                            </div>
-                            <DetailedSpacer detailed={detailed} />
-                          </div>
-                        </div>
-                      )}
-                    </GridRow>
-                  </MemoryStrip>
+                  </div>
                 )}
               </MemorySection>
             </div>
@@ -1940,9 +1747,60 @@ export function MemoryViewModal({
 
         <footer
           data-memory-inspector
-          className="flex min-h-8 shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-t bg-background px-3 py-1.5 text-xs md:flex-nowrap md:truncate"
+          className="flex min-h-10 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-t bg-background px-3 py-1.5 text-xs"
         >
-          {renderInspectorContent()}
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 md:flex-nowrap md:overflow-hidden">
+            {renderInspectorContent()}
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+            {location !== undefined && (
+              <span className="mr-1 font-mono text-xs text-muted-foreground">
+                {`${location.file}:${location.start.line}:${location.start.column}`}
+              </span>
+            )}
+            <select
+              aria-label={m.memory_speed()}
+              title={m.memory_speed()}
+              value={String(playSpeed)}
+              onChange={(event) => {
+                const matched = PLAY_SPEEDS.find((speed) => String(speed) === event.target.value);
+                if (matched !== undefined) onPlaySpeed(matched);
+              }}
+              className="h-7 rounded-md border border-input bg-background px-1.5 font-mono text-xs text-foreground outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
+            >
+              {PLAY_SPEEDS.map((speed) => (
+                <option key={speed} value={String(speed)}>
+                  {m.memory_speed_seconds({ seconds: formatNumber(speed) })}
+                </option>
+              ))}
+            </select>
+            <Button
+              variant={io ? 'secondary' : 'outline'}
+              size="sm"
+              role="switch"
+              aria-checked={io}
+              aria-label={m.memory_io_label()}
+              title={m.memory_io_label()}
+              className="h-7 gap-1 px-2 text-xs"
+              onClick={() => onToggleIo(!io)}
+            >
+              <Terminal aria-hidden="true" className="size-3.5" />
+              <span>{m.memory_io()}</span>
+            </Button>
+            <select
+              aria-label={m.memory_detail_label()}
+              title={m.memory_detail_label()}
+              value={detailLevel}
+              onChange={(event) => {
+                const matched = MEMORY_DETAIL_LEVELS.find((level) => level === event.target.value);
+                if (matched !== undefined) onDetailLevel(matched);
+              }}
+              className="h-7 rounded-md border border-input bg-background px-1.5 text-xs text-foreground outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
+            >
+              <option value="minimal">{m.memory_detail_minimal()}</option>
+              <option value="detailed">{m.memory_detail_detailed()}</option>
+            </select>
+          </div>
         </footer>
 
         <div aria-live="polite" className="sr-only" data-memory-announcer>
