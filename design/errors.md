@@ -43,6 +43,13 @@ Every diagnostic, with its code. The engine produces them all, except `engine.in
 | `syntax.define_whitespace` | Before the run: missing whitespace after a macro name in `#define` | [language](language.md#checks) |
 | `syntax.macro_redefined` | Before the run: a macro redefined with a different replacement list; carries `name` | [language](language.md#checks) |
 | `syntax.invalid_paste` | Before the run: invalid use of `##` in `#define` | [language](language.md#checks) |
+| `syntax.missing_header` | Before the run: a quoted `#include` naming no file in the program or C11 standard header (0.9, 1.0); carries `header` | [language](language.md#checks) |
+| `syntax.unterminated_conditional` | Before the run: an `#if`, `#ifdef` or `#ifndef` with no matching `#endif` before the end of its file (0.9, 1.0) | [language](language.md#checks) |
+| `syntax.unexpected_directive` | Before the run: an `#elif`, `#else` or `#endif` without a matching `#if`, or after `#else` (0.9, 1.0); carries `directive` | [language](language.md#checks) |
+| `syntax.duplicate_macro_param` | Before the run: a parameter name repeated in a function-like `#define` (0.9, 1.0); carries `name` | [language](language.md#checks) |
+| `syntax.invalid_stringify` | Before the run: `#` not followed by a parameter name in a function-like `#define` (0.9, 1.0) | [language](language.md#checks) |
+| `syntax.macro_arg_count` | Before the run: wrong number of arguments in a function-like macro invocation (0.9, 1.0); carries `name` | [language](language.md#checks) |
+| `syntax.unterminated_macro_args` | Before the run: unclosed `(` in a function-like macro invocation before the end of the file (0.9, 1.0); carries `name` | [language](language.md#checks) |
 | `syntax.expected_token` | Before the run: a punctuator or keyword missing; carries `token` | [language](language.md#checks) |
 | `syntax.expected_expression` | Before the run: an expression missing | [language](language.md#checks) |
 | `syntax.expected_identifier` | Before the run: a declarator or `#define` without its name | [language](language.md#checks) |
@@ -51,7 +58,7 @@ Every diagnostic, with its code. The engine produces them all, except `engine.in
 | `syntax.expected_declaration` | Before the run: something other than a declaration at file scope | [language](language.md#checks) |
 | `syntax.expected_statement` | Before the run: a declaration where only a statement may go | [language](language.md#checks) |
 | `syntax.invalid_type_specifiers` | Before the run: an invalid combination of type specifiers | [language](language.md#checks) |
-| `syntax.invalid_storage_class` | Before the run: an invalid `static` or `typedef` storage class | [language](language.md#checks) |
+| `syntax.invalid_storage_class` | Before the run: an invalid `static`, `extern` or `typedef` storage class | [language](language.md#checks) |
 | `syntax.empty_declaration` | Before the run: a declaration that declares nothing | [language](language.md#checks) |
 | `syntax.empty_struct` | Before the run: a `struct` or `union` definition with no members | [language](language.md#checks) |
 | `syntax.empty_enum` | Before the run: an `enum` definition with no enumerators | [language](language.md#checks) |
@@ -61,9 +68,10 @@ Every diagnostic, with its code. The engine produces them all, except `engine.in
 | `syntax.duplicate_default` | Before the run: a second `default` in one `switch` | [language](language.md#checks) |
 | `syntax.for_declaration` | Before the run: a function declared in a `for` | [language](language.md#checks) |
 | `name.undeclared` | Before the run: a name with no declaration in scope; carries `name` | [language](language.md#checks) |
-| `name.redefined` | Before the run: a name, member, enumerator or tag defined twice in one scope, or a function defined twice; carries `name` | [language](language.md#checks) |
+| `name.redefined` | Before the run: a name, member, enumerator or tag defined twice in one scope, or a function or external variable defined twice; carries `name` | [language](language.md#checks) |
 | `name.unnamed_parameter` | Before the run: a parameter without a name in a function definition | [language](language.md#checks) |
 | `name.undefined_function` | Before the run: a function called but defined nowhere; carries `name` | [language](language.md#checks) |
+| `name.undefined_variable` | Before the run: an `extern` variable used but defined nowhere (0.9, 1.0); carries `name` | [language](language.md#checks) |
 | `name.missing_main` | Before the run: no `main` function | [language](language.md#checks) |
 | `type.void_object` | Before the run: a variable of type `void`; carries `name` | [language](language.md#checks) |
 | `type.void_value` | Before the run: the value of a `void` expression used | [language](language.md#checks) |

@@ -67,7 +67,7 @@ export function createCompilation(
     const file = files[0];
     if (file === undefined) throw new Error('a run needs a file');
     const lexer = new Lexer(file, steps);
-    const preprocessor = new Preprocessor(lexer, steps);
+    const preprocessor = new Preprocessor(lexer, steps, { nesting: limits.nesting });
     const tokens = new TokenStream(preprocessor, steps);
     parser = new Parser(tokens, steps, limits.nesting);
     parser.pauseAt = currentPauseAt;

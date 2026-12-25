@@ -1,0 +1,10 @@
+val=20 eof=-2 guard=1
+elif-ok
+outer-else
+ident-char-ok
+signed-ok
+unsigned-ok
+big-unsigned-ok
+ternary-unsigned-ok
+short-circuit-ok
+bitwise-ok

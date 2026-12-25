@@ -15,7 +15,7 @@ The kinds of tests, the oracle tests against GCC, and CI. All of this is MVP: th
 | End-to-end | Playwright, in Chromium | `web/e2e/` | A minimal smoke suite through the real page and Worker ([end-to-end tests](#end-to-end-tests)) |
 
 - **Cases arrive with their phase**: a case is added in the phase that implements what it uses, so every case in the repo passes.
-- **A case is one file or one folder**: `name.c`, or from 0.9 (1.0) a folder `name/` with its `.c` and `.h` files ([language](language.md#supported-by-phase)).
+- **A case is one file or one folder**: `name.c`, or from 0.9 (1.0) a folder `name/` holding only its `.c` and `.h` files (passed in alphabetical order by file name; GCC compiles all `*.c` in `name/`), with its sibling `name.in`, `name.out`, `name.status` (oracle) or `name.json` (engine) next to the folder ([language](language.md#supported-by-phase)).
 
 ## Oracle tests
 

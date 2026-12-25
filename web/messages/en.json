@@ -48,6 +48,8 @@
   "diagnostic_syntax_define_whitespace": "‘#define’ needs whitespace between the macro name and its replacement.",
   "diagnostic_syntax_macro_redefined": "The macro ‘{name}’ is redefined with a different value.",
   "diagnostic_syntax_invalid_paste": "Invalid use of ‘##’ in ‘#define’.",
+  "diagnostic_syntax_unterminated_conditional": "This conditional directive never ends: ‘#endif’ is missing.",
+  "diagnostic_syntax_unexpected_directive": "‘#{directive}’ cannot go here.",
   "diagnostic_syntax_expected_token": "Expected ‘{token}’.",
   "diagnostic_syntax_expected_expression": "Expected an expression.",
   "diagnostic_syntax_expected_identifier": "Expected a name.",

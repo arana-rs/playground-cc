@@ -323,7 +323,7 @@ function createDebugParser(
   const file = new SourceFile('<debugger>', text);
   const steps = new Steps(Number.POSITIVE_INFINITY);
   const lexer = new Lexer(file, steps, { debug: true });
-  const pp = new Preprocessor(lexer, steps, macros);
+  const pp = new Preprocessor(lexer, steps, { initialMacros: macros, nesting });
   const tokens = new TokenStream(pp, steps);
   return new Parser(tokens, steps, nesting, { debug: true });
 }

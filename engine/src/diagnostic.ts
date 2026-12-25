@@ -21,6 +21,8 @@ export type SyntaxCode =
   | 'syntax.define_whitespace'
   | 'syntax.macro_redefined'
   | 'syntax.invalid_paste'
+  | 'syntax.unterminated_conditional'
+  | 'syntax.unexpected_directive'
   | 'syntax.expected_token'
   | 'syntax.expected_expression'
   | 'syntax.expected_identifier'

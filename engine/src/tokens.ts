@@ -175,7 +175,7 @@ function unsupported(construct: string, range: Range): DiagnosticError {
 }
 
 /** An `other` token: an unterminated literal, or a character no token can start with. */
-function strayError(token: PPToken): DiagnosticError {
+export function strayError(token: PPToken): DiagnosticError {
   const quote = /^(?:L|u8|u|U)?(["'])/.exec(token.text)?.[1];
   if (quote === '"') return syntaxError('syntax.unterminated_string', {}, rangeOf(token));
   if (quote === "'") return syntaxError('syntax.unterminated_char', {}, rangeOf(token));
@@ -204,7 +204,7 @@ function universalCharacter(token: PPToken, index: number): { code: number; leng
 }
 
 /** An identifier's name, universal character names replaced by their characters (6.4.2.1). */
-function identifierName(token: PPToken): string {
+export function identifierName(token: PPToken): string {
   const text = token.text;
   if (/^[A-Za-z0-9_]*$/.test(text)) return text;
   let name = '';
@@ -239,6 +239,59 @@ const DECIMAL_FLOAT =
 const HEX_FLOAT = /^0[xX](?:[0-9a-fA-F]*\.[0-9a-fA-F]+|[0-9a-fA-F]+\.?)[pP][+-]?[0-9]+([flFL]?)$/;
 const INTEGER = /^(?:0[xX]([0-9a-fA-F]+)|0([0-7]*)|([1-9][0-9]*))([uUlL]*)$/;
 const SUFFIX = /^(?:[uU](?:ll|LL|[lL])?|(?:ll|LL|[lL])[uU]?)?$/;
+
+const INTMAX_MAX = (1n << 63n) - 1n;
+const UINTMAX_MAX = (1n << 64n) - 1n;
+
+/**
+ * Converts a preprocessing number in an `#if`/`#elif` expression to `intmax_t` or `uintmax_t`
+ * (C11 6.10.1p4).
+ */
+export function preprocessorInteger(token: PPToken): { value: bigint; unsigned: boolean } {
+  const text = token.text;
+  const range = rangeOf(token);
+  const hex = /^0[xX]/.test(text);
+  if (/\./.test(text) || (hex ? /[pP]/ : /[eE]/).test(text)) {
+    const floatMatch = (hex ? HEX_FLOAT : DECIMAL_FLOAT).exec(text);
+    if (floatMatch === null) throw syntaxError('syntax.invalid_number', { number: text }, range);
+    const suffix = floatMatch[1] ?? '';
+    if (suffix === 'l' || suffix === 'L') throw unsupported('long_double', range);
+    const isFloat = suffix === 'f' || suffix === 'F';
+    throw new DiagnosticError({
+      code: 'type.expected_integer',
+      args: { type: isFloat ? 'float' : 'double' },
+      range,
+    });
+  }
+  const match = INTEGER.exec(text);
+  const suffix = match?.[4] ?? '';
+  if (match === null || !SUFFIX.test(suffix)) {
+    throw syntaxError('syntax.invalid_number', { number: text }, range);
+  }
+  const [, hexDigits, octalDigits, decimalDigits] = match;
+  const value =
+    hexDigits !== undefined
+      ? digitsValue(hexDigits, 16)
+      : octalDigits !== undefined
+        ? digitsValue(octalDigits, 8)
+        : digitsValue(decimalDigits as string, 10);
+  if (value === undefined) throw syntaxError('syntax.constant_too_large', { number: text }, range);
+  if (suffix.toLowerCase().includes('u')) {
+    if (value > UINTMAX_MAX) {
+      throw syntaxError('syntax.constant_too_large', { number: text }, range);
+    }
+    return { value, unsigned: true };
+  }
+  if (decimalDigits !== undefined) {
+    if (value > INTMAX_MAX) {
+      throw syntaxError('syntax.constant_too_large', { number: text }, range);
+    }
+    return { value, unsigned: false };
+  }
+  if (value <= INTMAX_MAX) return { value, unsigned: false };
+  if (value <= UINTMAX_MAX) return { value, unsigned: true };
+  throw syntaxError('syntax.constant_too_large', { number: text }, range);
+}
 
 /** Turns a preprocessing number into a typed integer or floating constant token. */
 function numberToken(token: PPToken): Token {
@@ -397,7 +450,7 @@ function hexValue(digits: string): number {
  * A character constant's value: an `int`, as GCC computes it on x86-64. One byte is a signed
  * `char`; several make a multi-character constant, each byte shifted in, the last four kept.
  */
-function characterValue(token: PPToken): number {
+export function characterValue(token: PPToken): number {
   const prefix = prefixOf(token);
   if (prefix !== '') throw unsupported('wide_char', rangeOf(token));
   const bytes = literalBytes(token, 1);

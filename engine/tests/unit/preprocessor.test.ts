@@ -5,14 +5,21 @@ import { Preprocessor } from '../../src/preprocessor';
 import { SourceFile } from '../../src/source';
 import { Steps } from '../../src/steps';
 
-function preprocessor(text: string, budget = 1000): { pp: Preprocessor; steps: Steps } {
+function preprocessor(
+  text: string,
+  budget = 1000,
+  nesting?: number,
+): { pp: Preprocessor; steps: Steps } {
   const steps = new Steps(budget);
   const lexer = new Lexer(new SourceFile('main.c', text), steps);
-  return { pp: new Preprocessor(lexer, steps), steps };
+  return {
+    pp: new Preprocessor(lexer, steps, nesting !== undefined ? { nesting } : undefined),
+    steps,
+  };
 }
 
-function all(text: string): PPToken[] {
-  const { pp } = preprocessor(text);
+function all(text: string, budget = 1000, nesting?: number): PPToken[] {
+  const { pp } = preprocessor(text, budget, nesting);
   const tokens: PPToken[] = [];
   for (let token = pp.next(); token.kind !== 'eof'; token = pp.next()) tokens.push(token);
   return tokens;
@@ -23,9 +30,9 @@ function spell(text: string): string[] {
   return all(text).map((token) => `${token.kind}:${token.text}`);
 }
 
-function ppError(text: string): Diagnostic | undefined {
+function ppError(text: string, budget = 1000, nesting?: number): Diagnostic | undefined {
   try {
-    all(text);
+    all(text, budget, nesting);
   } catch (error) {
     if (error instanceof DiagnosticError) return error.diagnostic;
     throw error;
@@ -214,12 +221,182 @@ describe('Preprocessor', () => {
     expect(ppError('#define A 1 ## + ## 2\nA')?.code).toBe('syntax.invalid_paste');
     expect(ppError('#define BAD 1 ## +\nBAD')?.code).toBe('syntax.invalid_paste');
     expect(construct('#define F(x) x')).toBe('function_macro');
-    expect(construct('#undef N')).toBe('undef');
-    for (const name of ['if 1', 'ifdef N', 'ifndef N', 'elif 1', 'else', 'endif']) {
-      expect(construct(`#${name}`)).toBe('conditional_directive');
-    }
     expect(construct('#line 10')).toBe('line_directive');
     expect(construct('#pragma once')).toBe('pragma');
+  });
+
+  it('supports #undef for user and header macros and rejects malformed #undef', () => {
+    expect(spell('#define N 1\nN\n#undef N\nN\n#define N 2\nN')).toEqual([
+      'number:1',
+      'identifier:N',
+      'number:2',
+    ]);
+    // Undefining an undefined macro is a no-op.
+    expect(spell('#undef NEVER_DEFINED\nint x;')).toEqual([
+      'identifier:int',
+      'identifier:x',
+      'punctuator:;',
+    ]);
+    // Standard header macro can be undefined and redefined.
+    expect(spell('#include <stdio.h>\n#undef EOF\n#define EOF 99\nEOF')).toEqual([
+      'header:<stdio.h>',
+      'number:99',
+    ]);
+    expect(ppError('#undef')?.code).toBe('syntax.expected_identifier');
+    expect(ppError('#undef 123')?.code).toBe('syntax.expected_identifier');
+    expect(ppError('#undef defined')?.code).toBe('syntax.expected_identifier');
+    expect(ppError('#undef N extra')?.code).toBe('syntax.extra_tokens');
+    expect(ppError('#define defined 1')?.code).toBe('syntax.expected_identifier');
+  });
+
+  it('evaluates #if, #ifdef, #ifndef, #elif, #else, #endif, and defined', () => {
+    expect(
+      spell(
+        [
+          '#define A 1',
+          '#ifdef A',
+          'a_yes',
+          '#else',
+          'a_no',
+          '#endif',
+          '#ifndef B',
+          'b_missing',
+          '#endif',
+          '#if 0',
+          '#error must_not_run',
+          '#pragma ignored',
+          '#define F(x) x',
+          'bad @ "unterminated',
+          '#elif defined(B)',
+          'b_yes',
+          '#elif defined A && A == 1',
+          'a_eq_1',
+          '#elif 1 / 0',
+          'dead_elif',
+          '#else',
+          'fallback',
+          '#endif',
+        ].join('\n'),
+      ),
+    ).toEqual(['identifier:a_yes', 'identifier:b_missing', 'identifier:a_eq_1']);
+
+    // Nested conditionals inside inactive branches are tracked without evaluating them.
+    expect(
+      spell(
+        [
+          '#if 0',
+          '#if 1 / 0',
+          'inner1',
+          '#elif foo bar',
+          'inner2',
+          '#else',
+          'inner3',
+          '#endif',
+          '#else',
+          'outer_else',
+          '#endif',
+        ].join('\n'),
+      ),
+    ).toEqual(['identifier:outer_else']);
+
+    // Unknown identifiers evaluate to 0; hide-sets prevent self-recursion in #if.
+    expect(spell('#if UNKNOWN == 0\nok1\n#endif\n#define R R + 1\n#if R\nok2\n#endif')).toEqual([
+      'identifier:ok1',
+      'identifier:ok2',
+    ]);
+    // Header-guard style and character constants.
+    expect(spell("#if 'A' == 65\nchar_ok\n#endif")).toEqual(['identifier:char_ok']);
+    // 64-bit signed/unsigned rules and ternary usual arithmetic conversions.
+    expect(
+      spell(
+        [
+          '#if -0x80000000 < 0',
+          's',
+          '#endif',
+          '#if -0x80000000U > 0',
+          'u',
+          '#endif',
+          '#if -0x8000000000000000 > 0',
+          'big',
+          '#endif',
+          '#if (1 ? -1 : 1U) > 0',
+          'tern',
+          '#endif',
+        ].join('\n'),
+      ),
+    ).toEqual(['identifier:s', 'identifier:u', 'identifier:big', 'identifier:tern']);
+    // Short-circuiting skips division by zero and overflow in unevaluated operands.
+    expect(
+      spell(
+        [
+          '#if 0 && (1 / 0)',
+          'no',
+          '#else',
+          'sc1',
+          '#endif',
+          '#if 1 || (9223372036854775807 + 1)',
+          'sc2',
+          '#endif',
+          '#if 1 ? 1 : (1 / 0)',
+          'sc3',
+          '#endif',
+        ].join('\n'),
+      ),
+    ).toEqual(['identifier:sc1', 'identifier:sc2', 'identifier:sc3']);
+  });
+
+  it('reports conditional directive and #if expression diagnostics and limits', () => {
+    expect(ppError('#if 1\nint x;')).toEqual({
+      code: 'syntax.unterminated_conditional',
+      args: {},
+      range: { file: 'main.c', start: { line: 1, column: 1 }, end: { line: 1, column: 4 } },
+    });
+    expect(ppError('#endif')).toEqual({
+      code: 'syntax.unexpected_directive',
+      args: { directive: 'endif' },
+      range: { file: 'main.c', start: { line: 1, column: 1 }, end: { line: 1, column: 7 } },
+    });
+    expect(ppError('#else')?.code).toBe('syntax.unexpected_directive');
+    expect(ppError('#elif 1')?.code).toBe('syntax.unexpected_directive');
+    expect(ppError('#if 1\n#else\n#else\n#endif')?.code).toBe('syntax.unexpected_directive');
+    expect(ppError('#if 1\n#else\n#elif 1\n#endif')?.code).toBe('syntax.unexpected_directive');
+    expect(ppError('#if 1\n#else extra\n#endif')?.code).toBe('syntax.extra_tokens');
+    expect(ppError('#if 1\n#endif extra')?.code).toBe('syntax.extra_tokens');
+    expect(ppError('#ifdef')?.code).toBe('syntax.expected_identifier');
+    expect(ppError('#ifdef 123')?.code).toBe('syntax.expected_identifier');
+    expect(ppError('#ifdef A B')?.code).toBe('syntax.extra_tokens');
+    expect(ppError('#if\n#endif')?.code).toBe('syntax.expected_expression');
+    expect(ppError('#define EMPTY\n#if EMPTY\n#endif')?.code).toBe('syntax.expected_expression');
+    expect(ppError('#if defined\n#endif')?.code).toBe('syntax.expected_identifier');
+    expect(ppError('#if defined(1)\n#endif')?.code).toBe('syntax.expected_identifier');
+    expect(ppError('#if defined(A\n#endif')?.code).toBe('syntax.expected_token');
+    expect(ppError('#if 1, 2\n#endif')?.code).toBe('type.not_constant');
+    expect(ppError('#if (1, 2)\n#endif')?.code).toBe('type.not_constant');
+    expect(ppError('#if 1 / 0\n#endif')?.code).toBe('type.not_constant');
+    expect(ppError('#if 1 % 0\n#endif')?.code).toBe('type.not_constant');
+    expect(ppError('#if 9223372036854775807 + 1\n#endif')?.code).toBe('type.constant_overflow');
+    expect(ppError('#if (-9223372036854775807 - 1) / -1\n#endif')?.code).toBe(
+      'type.constant_overflow',
+    );
+    expect(ppError('#if -(-9223372036854775807 - 1)\n#endif')?.code).toBe('type.constant_overflow');
+    expect(ppError('#if 1 << 64\n#endif')?.code).toBe('type.constant_overflow');
+    expect(ppError('#if (-1) << 1\n#endif')?.code).toBe('type.constant_overflow');
+    expect(ppError('#if 1.5\n#endif')?.code).toBe('type.expected_integer');
+    expect(ppError('#if "hi"\n#endif')?.code).toBe('type.expected_integer');
+    expect(ppError('#if 1 2\n#endif')?.code).toBe('syntax.extra_tokens');
+    expect(ppError('#if (1\n#endif')?.code).toBe('syntax.expected_token');
+    expect(ppError('#if 1 ? 2\n#endif')?.code).toBe('syntax.expected_token');
+    // Nesting limit applies to both conditional directives and #if expressions.
+    expect(ppError('#if 1\n#if 1\n#if 1\n#endif\n#endif\n#endif', 1000, 2)).toMatchObject({
+      code: 'limit.nesting',
+      args: { limit: 2 },
+    });
+    expect(ppError('#if (((1)))\n#endif', 1000, 2)).toMatchObject({
+      code: 'limit.nesting',
+      args: { limit: 2 },
+    });
+    // Step budget stops runaway #if evaluation.
+    expect(ppError('#if 1 + 1 + 1 + 1 + 1 + 1 + 1\n#endif', 10)?.code).toBe('limit.steps');
   });
 
   it('answers _Pragma as a pragma, over the whole operator', () => {

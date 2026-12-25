@@ -1,11 +1,20 @@
-// Translation phase 4 (C11 5.1.1.2) as 0.2 has it: `#include` of the supported standard headers
-// and their macros, object-like `#define` (with `##` pasting and hide-sets), the null directive
-// and `#error`; later directives are reported (design/language.md#supported-by-phase).
+// Translation phase 4 (C11 5.1.1.2) as 0.9 step 0.8.1 has it: `#include` of the supported
+// standard headers and their macros, object-like `#define` (with `##` pasting and hide-sets),
+// `#undef`, conditional compilation (`#if`, `#ifdef`, `#ifndef`, `#elif`, `#else`, `#endif`,
+// `defined`), the null directive and `#error`; later directives are reported
+// (design/language.md#supported-by-phase).
 import { DiagnosticError, type Range, type SyntaxCode } from './diagnostic';
 import { Lexer, type PPToken, type PPTokenKind } from './lexer';
+import { LIMITS } from './limits';
 import { SourceFile, utf8Length } from './source';
 import { Steps } from './steps';
-import type { PPTokenSource } from './tokens';
+import {
+  characterValue,
+  identifierName,
+  type PPTokenSource,
+  preprocessorInteger,
+  strayError,
+} from './tokens';
 
 export interface MacroToken {
   readonly kind: PPTokenKind;
@@ -15,8 +24,21 @@ export interface MacroToken {
 
 export type MacroBody = readonly MacroToken[];
 
+export interface PreprocessorOptions {
+  readonly initialMacros?: ReadonlyMap<string, MacroBody>;
+  readonly nesting?: number;
+}
+
 interface QueuedToken extends PPToken {
   hideSet?: ReadonlySet<string>;
+}
+
+interface ConditionalFrame {
+  readonly parentActive: boolean;
+  branchTaken: boolean;
+  active: boolean;
+  sawElse: boolean;
+  readonly startRange: Range;
 }
 
 /** Tokenizes a header macro definition string once at load time with zero run steps. */
@@ -165,13 +187,6 @@ const HEADERS: ReadonlyMap<string, ReadonlyMap<string, MacroBody>> = new Map([
 
 /** Directives of a later phase, or not supported at all, with their `unsupported.construct` key. */
 const DIRECTIVE_KEYS: ReadonlyMap<string, string> = new Map([
-  ['undef', 'undef'],
-  ['if', 'conditional_directive'],
-  ['ifdef', 'conditional_directive'],
-  ['ifndef', 'conditional_directive'],
-  ['elif', 'conditional_directive'],
-  ['else', 'conditional_directive'],
-  ['endif', 'conditional_directive'],
   ['line', 'line_directive'],
   ['pragma', 'pragma'],
 ]);
@@ -183,16 +198,19 @@ const DIRECTIVE_KEYS: ReadonlyMap<string, string> = new Map([
 export class Preprocessor implements PPTokenSource {
   readonly #lexer: Lexer;
   readonly #steps: Steps;
+  readonly #nesting: number;
   readonly #macros = new Map<string, MacroBody>();
   readonly #included = new Set<string>();
+  readonly #conditionals: ConditionalFrame[] = [];
   /** Tokens read ahead, or produced by a macro, to hand out before reading more. */
   readonly #queue: QueuedToken[] = [];
 
-  constructor(lexer: Lexer, steps: Steps, initialMacros?: ReadonlyMap<string, MacroBody>) {
+  constructor(lexer: Lexer, steps: Steps, options?: PreprocessorOptions) {
     this.#lexer = lexer;
     this.#steps = steps;
-    if (initialMacros !== undefined) {
-      for (const [name, body] of initialMacros) {
+    this.#nesting = options?.nesting ?? LIMITS.nesting;
+    if (options?.initialMacros !== undefined) {
+      for (const [name, body] of options.initialMacros) {
         this.#macros.set(name, body);
       }
     }
@@ -203,9 +221,29 @@ export class Preprocessor implements PPTokenSource {
     return new Map(this.#macros);
   }
 
+  #isActive(): boolean {
+    return (
+      this.#conditionals.length === 0 ||
+      (this.#conditionals[this.#conditionals.length - 1] as ConditionalFrame).active
+    );
+  }
+
   next(): PPToken {
     for (;;) {
       const token = this.#read();
+      if (token.kind === 'eof') {
+        const open = this.#conditionals[this.#conditionals.length - 1];
+        if (open !== undefined) {
+          throw syntaxError('syntax.unterminated_conditional', {}, open.startRange);
+        }
+        return token;
+      }
+      if (!this.#isActive()) {
+        if (isDirectiveStart(token)) {
+          this.#skippedDirective(token);
+        }
+        continue;
+      }
       if (isDirectiveStart(token)) {
         const header = this.#directive(token);
         if (header !== undefined) return header;
@@ -248,6 +286,66 @@ export class Preprocessor implements PPTokenSource {
     }
   }
 
+  /** Skips the rest of the current directive line without directive-whitespace validation. */
+  #discardRestOfLine(): void {
+    for (let token = this.#read(); ; token = this.#read()) {
+      if (token.lineStart || token.kind === 'eof') {
+        this.#queue.unshift(token);
+        return;
+      }
+    }
+  }
+
+  /** Tracks nested conditionals inside an inactive branch while ignoring all other directives. */
+  #skippedDirective(hash: QueuedToken): void {
+    const name = this.#read();
+    if (name.lineStart || name.kind === 'eof') {
+      this.#queue.unshift(name);
+      return;
+    }
+    if (name.kind !== 'identifier') {
+      this.#discardRestOfLine();
+      return;
+    }
+    const checkDirectiveWhitespace = () => {
+      if (!name.lineStart && name.formFeedBefore) {
+        throw syntaxError('syntax.directive_whitespace', {}, rangeOf(name, name));
+      }
+    };
+    switch (name.text) {
+      case 'if':
+      case 'ifdef':
+      case 'ifndef':
+        checkDirectiveWhitespace();
+        this.#pushConditional(
+          {
+            parentActive: false,
+            branchTaken: true,
+            active: false,
+            sawElse: false,
+            startRange: rangeOf(hash, name),
+          },
+          rangeOf(hash, name),
+        );
+        this.#discardRestOfLine();
+        return;
+      case 'elif':
+        checkDirectiveWhitespace();
+        this.#elif(hash, name);
+        return;
+      case 'else':
+        checkDirectiveWhitespace();
+        this.#else(hash, name);
+        return;
+      case 'endif':
+        checkDirectiveWhitespace();
+        this.#endif(hash, name);
+        return;
+      default:
+        this.#discardRestOfLine();
+    }
+  }
+
   /** Runs the directive starting at `hash`; returns the header token of an `#include`. */
   #directive(hash: QueuedToken): PPToken | undefined {
     const name = this.#readInDirective();
@@ -261,6 +359,34 @@ export class Preprocessor implements PPTokenSource {
     if (name.text === 'include') return this.#include(hash, name);
     if (name.text === 'define') {
       this.#define(hash, name);
+      return undefined;
+    }
+    if (name.text === 'undef') {
+      this.#undef(hash, name);
+      return undefined;
+    }
+    if (name.text === 'if') {
+      this.#if(hash, name);
+      return undefined;
+    }
+    if (name.text === 'ifdef') {
+      this.#ifdef(hash, name, false);
+      return undefined;
+    }
+    if (name.text === 'ifndef') {
+      this.#ifdef(hash, name, true);
+      return undefined;
+    }
+    if (name.text === 'elif') {
+      this.#elif(hash, name);
+      return undefined;
+    }
+    if (name.text === 'else') {
+      this.#else(hash, name);
+      return undefined;
+    }
+    if (name.text === 'endif') {
+      this.#endif(hash, name);
       return undefined;
     }
     if (name.text === 'error') {
@@ -290,7 +416,7 @@ export class Preprocessor implements PPTokenSource {
     if (macro === undefined) {
       throw syntaxError('syntax.expected_identifier', {}, rangeOf(hash, directive));
     }
-    if (macro.kind !== 'identifier') {
+    if (macro.kind !== 'identifier' || macro.text === 'defined') {
       throw syntaxError('syntax.expected_identifier', {}, rangeOf(macro, macro));
     }
     const second = tokens[1];
@@ -318,6 +444,211 @@ export class Preprocessor implements PPTokenSource {
       throw syntaxError('syntax.macro_redefined', { name: macro.text }, rangeOf(macro, macro));
     }
     this.#macros.set(macro.text, body);
+  }
+
+  #undef(hash: QueuedToken, directive: QueuedToken): void {
+    const tokens = this.#restOfLine();
+    const macro = tokens[0];
+    if (macro === undefined) {
+      throw syntaxError('syntax.expected_identifier', {}, rangeOf(hash, directive));
+    }
+    if (macro.kind !== 'identifier' || macro.text === 'defined') {
+      throw syntaxError('syntax.expected_identifier', {}, rangeOf(macro, macro));
+    }
+    if (tokens.length > 1) {
+      throw syntaxError(
+        'syntax.extra_tokens',
+        { directive: directive.text },
+        rangeOf(tokens[1] as QueuedToken, tokens.at(-1) as QueuedToken),
+      );
+    }
+    this.#macros.delete(macro.text);
+  }
+
+  #pushConditional(frame: ConditionalFrame, range: Range): void {
+    if (this.#conditionals.length >= this.#nesting) {
+      throw new DiagnosticError({ code: 'limit.nesting', args: { limit: this.#nesting }, range });
+    }
+    this.#conditionals.push(frame);
+  }
+
+  #ifdef(hash: QueuedToken, directive: QueuedToken, negate: boolean): void {
+    const tokens = this.#restOfLine();
+    const macro = tokens[0];
+    if (macro === undefined) {
+      throw syntaxError('syntax.expected_identifier', {}, rangeOf(hash, directive));
+    }
+    if (macro.kind !== 'identifier') {
+      throw syntaxError('syntax.expected_identifier', {}, rangeOf(macro, macro));
+    }
+    if (tokens.length > 1) {
+      throw syntaxError(
+        'syntax.extra_tokens',
+        { directive: directive.text },
+        rangeOf(tokens[1] as QueuedToken, tokens.at(-1) as QueuedToken),
+      );
+    }
+    const defined = this.#macros.has(macro.text);
+    const cond = negate ? !defined : defined;
+    const range = rangeOf(hash, directive);
+    this.#pushConditional(
+      { parentActive: true, branchTaken: cond, active: cond, sawElse: false, startRange: range },
+      range,
+    );
+  }
+
+  #if(hash: QueuedToken, directive: QueuedToken): void {
+    const cond = this.#evalIfDirective(hash, directive);
+    const range = rangeOf(hash, directive);
+    this.#pushConditional(
+      { parentActive: true, branchTaken: cond, active: cond, sawElse: false, startRange: range },
+      range,
+    );
+  }
+
+  #elif(hash: QueuedToken, directive: QueuedToken): void {
+    const top = this.#conditionals[this.#conditionals.length - 1];
+    if (top === undefined || top.sawElse) {
+      throw syntaxError(
+        'syntax.unexpected_directive',
+        { directive: directive.text },
+        rangeOf(hash, directive),
+      );
+    }
+    if (!top.parentActive || top.branchTaken) {
+      this.#discardRestOfLine();
+      top.active = false;
+      return;
+    }
+    const cond = this.#evalIfDirective(hash, directive);
+    top.active = cond;
+    if (cond) top.branchTaken = true;
+  }
+
+  #else(hash: QueuedToken, directive: QueuedToken): void {
+    const top = this.#conditionals[this.#conditionals.length - 1];
+    if (top === undefined || top.sawElse) {
+      throw syntaxError(
+        'syntax.unexpected_directive',
+        { directive: directive.text },
+        rangeOf(hash, directive),
+      );
+    }
+    if (top.parentActive) {
+      const extra = this.#restOfLine();
+      const first = extra[0];
+      if (first !== undefined) {
+        throw syntaxError(
+          'syntax.extra_tokens',
+          { directive: directive.text },
+          rangeOf(first, extra.at(-1) as QueuedToken),
+        );
+      }
+    } else {
+      this.#discardRestOfLine();
+    }
+    top.sawElse = true;
+    top.active = top.parentActive && !top.branchTaken;
+    top.branchTaken = true;
+  }
+
+  #endif(hash: QueuedToken, directive: QueuedToken): void {
+    const top = this.#conditionals[this.#conditionals.length - 1];
+    if (top === undefined) {
+      throw syntaxError(
+        'syntax.unexpected_directive',
+        { directive: directive.text },
+        rangeOf(hash, directive),
+      );
+    }
+    if (top.parentActive) {
+      const extra = this.#restOfLine();
+      const first = extra[0];
+      if (first !== undefined) {
+        throw syntaxError(
+          'syntax.extra_tokens',
+          { directive: directive.text },
+          rangeOf(first, extra.at(-1) as QueuedToken),
+        );
+      }
+    } else {
+      this.#discardRestOfLine();
+    }
+    this.#conditionals.pop();
+  }
+
+  #evalIfDirective(hash: QueuedToken, directive: QueuedToken): boolean {
+    const raw = this.#restOfLine();
+    if (raw.length === 0) {
+      throw syntaxError('syntax.expected_expression', {}, rangeOf(hash, directive));
+    }
+    const expanded = this.#expandIfLine(raw);
+    if (expanded.length === 0) {
+      throw syntaxError(
+        'syntax.expected_expression',
+        {},
+        rangeOf(raw[0] as QueuedToken, raw.at(-1) as QueuedToken),
+      );
+    }
+    return evalIfExpression(expanded, directive.text, this.#steps, this.#nesting);
+  }
+
+  #expandIfLine(raw: QueuedToken[]): QueuedToken[] {
+    const queue: QueuedToken[] = [...raw];
+    const out: QueuedToken[] = [];
+    for (;;) {
+      const tok = queue.shift();
+      if (tok === undefined) return out;
+      if (tok.kind === 'identifier' && tok.text === 'defined') {
+        const arg = queue.shift();
+        if (arg === undefined) {
+          throw syntaxError('syntax.expected_identifier', {}, rangeOf(tok, tok));
+        }
+        if (arg.kind === 'punctuator' && arg.text === '(') {
+          const ident = queue.shift();
+          if (ident === undefined || ident.kind !== 'identifier') {
+            throw syntaxError(
+              'syntax.expected_identifier',
+              {},
+              rangeOf(ident ?? arg, ident ?? arg),
+            );
+          }
+          const close = queue.shift();
+          if (close === undefined || close.kind !== 'punctuator' || close.text !== ')') {
+            throw syntaxError(
+              'syntax.expected_token',
+              { token: ')' },
+              rangeOf(close ?? ident, close ?? ident),
+            );
+          }
+          out.push({
+            ...tok,
+            kind: 'number',
+            text: this.#macros.has(ident.text) ? '1' : '0',
+            end: close.end,
+            expanded: true,
+          });
+        } else if (arg.kind === 'identifier') {
+          out.push({
+            ...tok,
+            kind: 'number',
+            text: this.#macros.has(arg.text) ? '1' : '0',
+            end: arg.end,
+            expanded: true,
+          });
+        } else {
+          throw syntaxError('syntax.expected_identifier', {}, rangeOf(arg, arg));
+        }
+      } else if (
+        tok.kind === 'identifier' &&
+        !tok.hideSet?.has(tok.text) &&
+        this.#macros.has(tok.text)
+      ) {
+        queue.unshift(...this.#expandTokens(tok, this.#macros.get(tok.text) as MacroBody));
+      } else {
+        out.push(tok);
+      }
+    }
   }
 
   #include(hash: QueuedToken, name: QueuedToken): PPToken | undefined {
@@ -402,6 +733,10 @@ export class Preprocessor implements PPTokenSource {
    * each pasted token) and charges one step per produced token.
    */
   #expand(name: QueuedToken, body: MacroBody): void {
+    this.#queue.unshift(...this.#expandTokens(name, body));
+  }
+
+  #expandTokens(name: QueuedToken, body: MacroBody): QueuedToken[] {
     const site = rangeOf(name, name);
     const resolved: MacroToken[] = [];
     for (let i = 0; i < body.length; i++) {
@@ -418,7 +753,7 @@ export class Preprocessor implements PPTokenSource {
     this.#steps.charge(resolved.length, site);
     const hideSet = new Set(name.hideSet);
     hideSet.add(name.text);
-    const tokens = resolved.map(
+    return resolved.map(
       (token, i): QueuedToken => ({
         ...name,
         kind: token.kind,
@@ -430,7 +765,6 @@ export class Preprocessor implements PPTokenSource {
         hideSet,
       }),
     );
-    this.#queue.unshift(...tokens);
   }
 
   #paste(left: MacroToken, right: MacroToken, fileName: string, site: Range): MacroToken {
@@ -521,4 +855,336 @@ function syntaxError(
 
 function unsupported(construct: string, range: Range): DiagnosticError {
   return new DiagnosticError({ code: 'unsupported.construct', args: { construct }, range });
+}
+
+interface IfValue {
+  readonly value: bigint;
+  readonly unsigned: boolean;
+}
+
+const INTMAX_MIN = -(1n << 63n);
+const INTMAX_MAX = (1n << 63n) - 1n;
+const UINTMAX_MASK = (1n << 64n) - 1n;
+
+function checkSigned(value: bigint, range: Range): IfValue {
+  if (value < INTMAX_MIN || value > INTMAX_MAX) {
+    throw new DiagnosticError({ code: 'type.constant_overflow', args: {}, range });
+  }
+  return { value, unsigned: false };
+}
+
+class IfExpressionEvaluator {
+  readonly #tokens: readonly QueuedToken[];
+  readonly #steps: Steps;
+  readonly #nesting: number;
+  #pos = 0;
+  #depth = 0;
+
+  constructor(tokens: readonly QueuedToken[], steps: Steps, nesting: number) {
+    this.#tokens = tokens;
+    this.#steps = steps;
+    this.#nesting = nesting;
+  }
+
+  evaluate(directiveName: string): boolean {
+    const result = this.#parseConditional(true);
+    const extra = this.#peek();
+    if (extra !== undefined) {
+      if (extra.kind === 'punctuator' && extra.text === ',') {
+        throw new DiagnosticError({
+          code: 'type.not_constant',
+          args: {},
+          range: rangeOf(extra, extra),
+        });
+      }
+      throw syntaxError(
+        'syntax.extra_tokens',
+        { directive: directiveName },
+        rangeOf(extra, this.#tokens.at(-1) as QueuedToken),
+      );
+    }
+    return result.value !== 0n;
+  }
+
+  #peek(): QueuedToken | undefined {
+    return this.#tokens[this.#pos];
+  }
+
+  #take(): QueuedToken {
+    return this.#tokens[this.#pos++] as QueuedToken;
+  }
+
+  #matchPunct(...spellings: string[]): QueuedToken | undefined {
+    const tok = this.#peek();
+    if (tok !== undefined && tok.kind === 'punctuator' && spellings.includes(tok.text)) {
+      this.#pos++;
+      return tok;
+    }
+    return undefined;
+  }
+
+  #enter(range: Range): void {
+    this.#depth++;
+    if (this.#depth > this.#nesting) {
+      throw new DiagnosticError({
+        code: 'limit.nesting',
+        args: { limit: this.#nesting },
+        range,
+      });
+    }
+  }
+
+  #parseConditional(evaluate: boolean): IfValue {
+    const cond = this.#parseBinary(0, evaluate);
+    const q = this.#matchPunct('?');
+    if (q === undefined) return cond;
+    const range = rangeOf(q, q);
+    this.#enter(range);
+    try {
+      this.#steps.charge(1, range);
+      const cons = this.#parseConditional(evaluate && cond.value !== 0n);
+      const colon = this.#matchPunct(':');
+      if (colon === undefined) {
+        const at = this.#peek() ?? (this.#tokens.at(-1) as QueuedToken);
+        throw syntaxError('syntax.expected_token', { token: ':' }, rangeOf(at, at));
+      }
+      const alt = this.#parseConditional(evaluate && cond.value === 0n);
+      const unsigned = cons.unsigned || alt.unsigned;
+      if (!evaluate) return { value: 0n, unsigned };
+      const chosen = cond.value !== 0n ? cons.value : alt.value;
+      return { value: unsigned ? chosen & UINTMAX_MASK : chosen, unsigned };
+    } finally {
+      this.#depth--;
+    }
+  }
+
+  #parseBinary(level: number, evaluate: boolean): IfValue {
+    if (level === BINARY_LEVELS.length) return this.#parseUnary(evaluate);
+    const ops = BINARY_LEVELS[level] as readonly string[];
+    let left = this.#parseBinary(level + 1, evaluate);
+    let entered = 0;
+    try {
+      for (;;) {
+        const op = this.#matchPunct(...ops);
+        if (op === undefined) break;
+        const range = rangeOf(op, op);
+        this.#enter(range);
+        entered++;
+        this.#steps.charge(1, range);
+        if (op.text === '||') {
+          const rhsEval = evaluate && left.value === 0n;
+          const right = this.#parseBinary(level + 1, rhsEval);
+          left = {
+            value: left.value !== 0n || (rhsEval && right.value !== 0n) ? 1n : 0n,
+            unsigned: false,
+          };
+          continue;
+        }
+        if (op.text === '&&') {
+          const rhsEval = evaluate && left.value !== 0n;
+          const right = this.#parseBinary(level + 1, rhsEval);
+          left = {
+            value: left.value !== 0n && rhsEval && right.value !== 0n ? 1n : 0n,
+            unsigned: false,
+          };
+          continue;
+        }
+        const right = this.#parseBinary(level + 1, evaluate);
+        left = applyBinaryOp(op.text, left, right, evaluate, range);
+      }
+    } finally {
+      this.#depth -= entered;
+    }
+    return left;
+  }
+
+  #parseUnary(evaluate: boolean): IfValue {
+    const op = this.#matchPunct('+', '-', '~', '!');
+    if (op === undefined) return this.#parsePrimary(evaluate);
+    const range = rangeOf(op, op);
+    this.#enter(range);
+    try {
+      this.#steps.charge(1, range);
+      const operand = this.#parseUnary(evaluate);
+      if (op.text === '+') return operand;
+      if (op.text === '!') return { value: operand.value === 0n ? 1n : 0n, unsigned: false };
+      if (op.text === '~') {
+        return {
+          value: operand.unsigned ? ~operand.value & UINTMAX_MASK : ~operand.value,
+          unsigned: operand.unsigned,
+        };
+      }
+      if (operand.unsigned) {
+        return { value: -operand.value & UINTMAX_MASK, unsigned: true };
+      }
+      if (evaluate && operand.value === INTMAX_MIN) {
+        throw new DiagnosticError({ code: 'type.constant_overflow', args: {}, range });
+      }
+      return { value: evaluate ? -operand.value : 0n, unsigned: false };
+    } finally {
+      this.#depth--;
+    }
+  }
+
+  #parsePrimary(evaluate: boolean): IfValue {
+    const tok = this.#peek();
+    if (tok === undefined) {
+      const last = this.#tokens.at(-1) as QueuedToken;
+      throw syntaxError('syntax.expected_expression', {}, rangeOf(last, last));
+    }
+    const range = rangeOf(tok, tok);
+    if (tok.kind === 'punctuator' && tok.text === '(') {
+      this.#take();
+      this.#enter(range);
+      try {
+        this.#steps.charge(1, range);
+        const value = this.#parseConditional(evaluate);
+        const next = this.#peek();
+        if (next !== undefined && next.kind === 'punctuator' && next.text === ',') {
+          throw new DiagnosticError({
+            code: 'type.not_constant',
+            args: {},
+            range: rangeOf(next, next),
+          });
+        }
+        const close = this.#matchPunct(')');
+        if (close === undefined) {
+          const at = this.#peek() ?? (this.#tokens.at(-1) as QueuedToken);
+          throw syntaxError('syntax.expected_token', { token: ')' }, rangeOf(at, at));
+        }
+        return value;
+      } finally {
+        this.#depth--;
+      }
+    }
+    if (tok.kind === 'number') {
+      this.#take();
+      this.#steps.charge(1, range);
+      return preprocessorInteger(tok);
+    }
+    if (tok.kind === 'character') {
+      this.#take();
+      this.#steps.charge(1, range);
+      return { value: BigInt(characterValue(tok)), unsigned: false };
+    }
+    if (tok.kind === 'identifier') {
+      this.#take();
+      this.#steps.charge(1, range);
+      identifierName(tok);
+      return { value: 0n, unsigned: false };
+    }
+    if (tok.kind === 'string') {
+      throw new DiagnosticError({ code: 'type.expected_integer', args: { type: 'char *' }, range });
+    }
+    if (tok.kind === 'other') {
+      throw strayError(tok);
+    }
+    throw syntaxError('syntax.expected_expression', {}, range);
+  }
+}
+
+const BINARY_LEVELS: readonly (readonly string[])[] = [
+  ['||'],
+  ['&&'],
+  ['|'],
+  ['^'],
+  ['&'],
+  ['==', '!='],
+  ['<', '<=', '>', '>='],
+  ['<<', '>>'],
+  ['+', '-'],
+  ['*', '/', '%'],
+];
+
+function applyBinaryOp(
+  op: string,
+  left: IfValue,
+  right: IfValue,
+  evaluate: boolean,
+  range: Range,
+): IfValue {
+  if (op === '<<' || op === '>>') {
+    const unsigned = left.unsigned;
+    if (!evaluate) return { value: 0n, unsigned };
+    if (right.value < 0n || right.value >= 64n) {
+      throw new DiagnosticError({ code: 'type.constant_overflow', args: {}, range });
+    }
+    if (op === '<<') {
+      if (unsigned) return { value: (left.value << right.value) & UINTMAX_MASK, unsigned: true };
+      if (left.value < 0n) {
+        throw new DiagnosticError({ code: 'type.constant_overflow', args: {}, range });
+      }
+      const shifted = left.value << right.value;
+      if (shifted > INTMAX_MAX) {
+        throw new DiagnosticError({ code: 'type.constant_overflow', args: {}, range });
+      }
+      return { value: shifted, unsigned: false };
+    }
+    return { value: left.value >> right.value, unsigned };
+  }
+
+  const unsigned = left.unsigned || right.unsigned;
+  const lv = unsigned ? left.value & UINTMAX_MASK : left.value;
+  const rv = unsigned ? right.value & UINTMAX_MASK : right.value;
+
+  switch (op) {
+    case '==':
+      return { value: lv === rv ? 1n : 0n, unsigned: false };
+    case '!=':
+      return { value: lv !== rv ? 1n : 0n, unsigned: false };
+    case '<':
+      return { value: lv < rv ? 1n : 0n, unsigned: false };
+    case '<=':
+      return { value: lv <= rv ? 1n : 0n, unsigned: false };
+    case '>':
+      return { value: lv > rv ? 1n : 0n, unsigned: false };
+    case '>=':
+      return { value: lv >= rv ? 1n : 0n, unsigned: false };
+    case '|':
+      return { value: unsigned ? (lv | rv) & UINTMAX_MASK : lv | rv, unsigned };
+    case '^':
+      return { value: unsigned ? (lv ^ rv) & UINTMAX_MASK : lv ^ rv, unsigned };
+    case '&':
+      return { value: unsigned ? lv & rv & UINTMAX_MASK : lv & rv, unsigned };
+  }
+
+  if (!evaluate) return { value: 0n, unsigned };
+
+  switch (op) {
+    case '+':
+      return unsigned
+        ? { value: (lv + rv) & UINTMAX_MASK, unsigned: true }
+        : checkSigned(lv + rv, range);
+    case '-':
+      return unsigned
+        ? { value: (lv - rv) & UINTMAX_MASK, unsigned: true }
+        : checkSigned(lv - rv, range);
+    case '*':
+      return unsigned
+        ? { value: (lv * rv) & UINTMAX_MASK, unsigned: true }
+        : checkSigned(lv * rv, range);
+    case '/':
+      if (rv === 0n) throw new DiagnosticError({ code: 'type.not_constant', args: {}, range });
+      if (!unsigned && lv === INTMAX_MIN && rv === -1n) {
+        throw new DiagnosticError({ code: 'type.constant_overflow', args: {}, range });
+      }
+      return { value: lv / rv, unsigned };
+    case '%':
+      if (rv === 0n) throw new DiagnosticError({ code: 'type.not_constant', args: {}, range });
+      if (!unsigned && lv === INTMAX_MIN && rv === -1n) {
+        throw new DiagnosticError({ code: 'type.constant_overflow', args: {}, range });
+      }
+      return { value: lv % rv, unsigned };
+    default:
+      throw new Error(`unexpected binary operator: ${op}`);
+  }
+}
+
+function evalIfExpression(
+  tokens: readonly QueuedToken[],
+  directiveName: string,
+  steps: Steps,
+  nesting: number,
+): boolean {
+  return new IfExpressionEvaluator(tokens, steps, nesting).evaluate(directiveName);
 }

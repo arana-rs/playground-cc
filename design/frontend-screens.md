@@ -35,7 +35,7 @@ The layout of the one page ([frontend](frontend.md#one-page)): top bar, editor, 
   - exited: a line with the exit status, then the [leak report](memory.md#leak-report) when there are leaks;
   - stopped: a line saying so;
   - diagnostic: its message, its range when it has one and, during the run, its call stack, one frame per line (`in main` and its range), and from 0.8 (1.0) a "View memory" link ([memory view](memory-view.md#opening-and-closing)).
-- **Links**: every range in the console (a diagnostic's, each stack frame's, each leaked block's allocation) moves the editor to that place ([errors](errors.md#format)). Until 0.9 (1.0) a range shows as its line and column, without the file name.
+- **Links**: every range in the console (a diagnostic's, each stack frame's, each leaked block's allocation) switches to its file tab (from 0.9) and moves the editor to that place ([errors](errors.md#format)). Until 0.9 (1.0) a range shows as its line and column, without the file name; from 0.9 it always includes the file name (`file, line L, column C` in `en`, `file, línea L, columna C` in `es`).
 - **Copying**: the output can be selected as text, and a copy button copies exactly what the program wrote, without echo or end lines.
 - **Scrolling** follows new output, unless the user has scrolled up.
 
@@ -50,5 +50,5 @@ The layout of the one page ([frontend](frontend.md#one-page)): top bar, editor, 
 Where the beta features go; each one's own fragment holds its behavior.
 - **Debugger** (0.7): a Debug button next to Run; the console becomes the gdb console, with the `(gdb)` prompt in the input field, and the editor highlights the paused line ([debugger](debugger.md#session)).
 - **Memory view** (0.8): a Memory button next to Run opens a window over the page with its own stepping, and a diagnostic during a run gets a "View memory" link in the console ([memory view](memory-view.md#opening-and-closing)).
-- **Files** (0.9): tabs above the editor.
+- **Files** (0.9): tabs above the editor for all `.c` and `.h` files, following the [file-name rule](sharing.md#file-names) and [file limit](limits.md#run-limits). Any file (including `main.c`) can be renamed or deleted while at least one file remains; adding is disabled at the file limit; deleting a file with non-whitespace content asks for confirmation inside the UI (no native browser dialogs). Each file keeps its own undo history across tab switches. During a run, debug session or memory view session, editing, adding, renaming and deleting are disabled while switching tabs to read other files stays enabled. Diagnostic markers and the debugger's paused-line highlight show on their matching file, and pausing in another file switches to its tab.
 - **Sharing and export** (0.11): a menu in the top bar, which also gets import (planned) ([sharing](sharing.md)).

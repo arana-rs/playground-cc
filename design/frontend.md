@@ -41,6 +41,7 @@ The base of the web app: technologies, the single page, diagnostics, preferences
 - Two tabs save to the same place: the last one to save wins, with no live sync between them.
 - A share link (0.11, 1.0) opens its program without overwriting the saved code; the saved code is replaced only once the user edits the shared one, after a confirmation when the saved code is the user's own ([sharing](sharing.md#opening-a-link)).
 - Saved code is never migrated: code that a new release no longer accepts gets its diagnostics when it runs.
+- From 0.9 (1.0), all files in the program (and the active tab) are saved together and validated against the [file-name rule](sharing.md#file-names) and [file limit](limits.md#run-limits) on load; an earlier single-file saved entry is loaded as `main.c`, and any other unreadable or invalid data is replaced by the starter program.
 
 ## i18n
 
