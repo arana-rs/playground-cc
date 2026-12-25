@@ -362,6 +362,39 @@
   "memory_speed_seconds": "{seconds}s",
   "memory_io": "I/O",
   "memory_io_label": "Interactive I/O",
+  "memory_detail_label": "Detail level",
+  "memory_detail_minimal": "Minimal",
+  "memory_detail_detailed": "Detailed",
+  "memory_detail_meta": "{type} · {size}",
+  "memory_padding": "padding",
+  "memory_state_unwritten": "unwritten",
+  "memory_state_changed": "changed",
+  "memory_state_diagnostic": "diagnostic block",
+  "memory_points_to": "points to {target}",
+  "memory_grid_label": "Memory",
+  "memory_row_dead_locals": "Stack, out of scope",
+  "memory_step_announced": "Line {line}",
+  "memory_inspect_hint": "Hover or focus a box to inspect its type, size and pointer target.",
+  "memory_ellipsis_aria_elements": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "1 element remaining, not shown",
+        "countPlural=*": "{count: number} elements remaining, not shown"
+      }
+    }
+  ],
+  "memory_ellipsis_aria_bytes": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "1 byte remaining, not shown",
+        "countPlural=*": "{count: number} bytes remaining, not shown"
+      }
+    }
+  ],
   "memory_view_from_diagnostic": "View memory",
   "memory_close": "Close",
   "memory_code_label": "Program code",

@@ -292,4 +292,37 @@ test.describe('the page', () => {
     await expect(runButton).toBeEnabled();
     await expect(debugButton).toBeEnabled();
   });
+
+  test('opens the memory view on the starter program, steps forward and back, and closes', async ({
+    page,
+  }) => {
+    const runButton = page.getByRole('button', { name: 'Run' });
+    const memoryButton = page.getByRole('button', { name: 'Memory' });
+    await memoryButton.click();
+
+    const dialog = page.getByRole('dialog', { name: 'Memory view' });
+    await expect(dialog).toBeVisible();
+
+    const stepBack = dialog.getByRole('button', { name: 'Step back' });
+    const stepForward = dialog.getByRole('button', { name: 'Step forward' });
+    const closeButton = dialog.getByRole('button', { name: 'Close' });
+
+    await expect(stepBack).toBeDisabled();
+    await expect(stepForward).toBeEnabled();
+    await expect(dialog.locator('header')).toContainText('main.c:23:');
+
+    await stepForward.click();
+    await expect(dialog.locator('header')).toContainText('main.c:24:');
+    await expect(stepBack).toBeEnabled();
+    await expect(dialog.getByRole('gridcell', { name: /^names\[0\]/ })).toBeVisible();
+
+    await stepBack.click();
+    await expect(dialog.locator('header')).toContainText('main.c:23:');
+    await expect(stepBack).toBeDisabled();
+
+    await closeButton.click();
+    await expect(dialog).toBeHidden();
+    await expect(memoryButton).toBeEnabled();
+    await expect(runButton).toBeEnabled();
+  });
 });

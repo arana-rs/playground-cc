@@ -37,6 +37,7 @@ interface BoxCollector {
   readonly targets: Map<MemoryBox, Block>;
   readonly truncated: boolean;
   add(box: MemoryBox, targetBlock?: Block): boolean;
+  addPadding(offset: number, size: number, path: string, textLimit: number): void;
 }
 
 function countScalarsBig(type: Type): bigint {
@@ -58,9 +59,15 @@ function countScalars(type: Type): number {
   return total > BigInt(Number.MAX_SAFE_INTEGER) ? Number.MAX_SAFE_INTEGER : Number(total);
 }
 
-function createBoxCollector(block: Block, maxBoxes: number, totalElements?: number): BoxCollector {
+function createBoxCollector(
+  block: Block,
+  maxDataBoxes: number,
+  maxTotalBoxes: number,
+  totalElements?: number,
+): BoxCollector {
   const boxes: MemoryBox[] = [];
   const targets = new Map<MemoryBox, Block>();
+  let dataCount = 0;
   let truncated = false;
 
   return {
@@ -69,27 +76,62 @@ function createBoxCollector(block: Block, maxBoxes: number, totalElements?: numb
     get truncated() {
       return truncated;
     },
-    add(box, targetBlock) {
-      if (boxes.length >= maxBoxes) {
-        const popped = boxes.pop();
-        if (popped !== undefined) targets.delete(popped);
-        const ellipsisOffset = popped !== undefined ? popped.offset : box.offset;
-        const remaining =
-          totalElements !== undefined ? Math.max(1, totalElements - boxes.length) : undefined;
-        boxes.push({
-          kind: 'ellipsis',
-          offset: ellipsisOffset,
-          size: Math.max(0, block.size - ellipsisOffset),
-          value: '…',
-          label: '',
-          ...(remaining !== undefined && { remaining }),
-        });
-        truncated = true;
-        return false;
+    addPadding(offset, size, path, textLimit) {
+      if (truncated || size <= 0) return;
+      const prev = boxes[boxes.length - 1];
+      if (prev !== undefined && prev.kind === 'padding' && prev.offset + prev.size === offset) {
+        boxes[boxes.length - 1] = {
+          ...prev,
+          size: prev.size + size,
+          label: cutText(path, textLimit),
+        };
+        return;
       }
-      boxes.push(box);
-      if (targetBlock !== undefined) targets.set(box, targetBlock);
-      return true;
+      if (boxes.length >= maxTotalBoxes) return;
+      boxes.push({
+        kind: 'padding',
+        address: formatAddress(block.address + BigInt(offset)),
+        offset,
+        size,
+        value: '?',
+        label: cutText(path, textLimit),
+      });
+    },
+    add(box, targetBlock) {
+      if (!truncated && dataCount < maxDataBoxes && boxes.length < maxTotalBoxes) {
+        boxes.push(box);
+        dataCount += 1;
+        if (targetBlock !== undefined) targets.set(box, targetBlock);
+        return true;
+      }
+      while (boxes.length > 0 && boxes[boxes.length - 1]?.kind === 'padding') {
+        boxes.pop();
+      }
+      let ellipsisOffset = box.offset;
+      if (boxes.length >= maxTotalBoxes || dataCount >= maxDataBoxes) {
+        const popped = boxes.pop();
+        if (popped !== undefined) {
+          targets.delete(popped);
+          dataCount -= 1;
+          ellipsisOffset = popped.offset;
+        }
+        while (boxes.length > 0 && boxes[boxes.length - 1]?.kind === 'padding') {
+          const poppedPad = boxes.pop();
+          if (poppedPad !== undefined) ellipsisOffset = poppedPad.offset;
+        }
+      }
+      const remaining =
+        totalElements !== undefined ? Math.max(1, totalElements - dataCount) : undefined;
+      boxes.push({
+        kind: 'ellipsis',
+        offset: ellipsisOffset,
+        size: Math.max(0, block.size - ellipsisOffset),
+        value: '…',
+        label: '',
+        ...(remaining !== undefined && { remaining }),
+      });
+      truncated = true;
+      return false;
     },
   };
 }
@@ -212,17 +254,27 @@ function appendTypedBoxes(
   }
 
   if (type.kind === 'struct') {
+    let cursor = 0;
     for (const member of type.def.members) {
+      const memberOffset = Number(member.offset);
+      if (memberOffset > cursor) {
+        collector.addPadding(offset + cursor, memberOffset - cursor, path, textLimit);
+      }
       appendTypedBoxes(
         collector,
         memory,
         block,
         member.type,
-        offset + Number(member.offset),
+        offset + memberOffset,
         `${path}.${member.name}`,
         textLimit,
       );
       if (collector.truncated) return;
+      cursor = memberOffset + sizeOf(member.type);
+    }
+    const structSize = sizeOf(type);
+    if (structSize > cursor) {
+      collector.addPadding(offset + cursor, structSize - cursor, path, textLimit);
     }
     return;
   }
@@ -248,10 +300,11 @@ function buildTypedBoxes(
   block: Block,
   type: Type,
   rootLabel: string,
-  maxBoxes: number,
+  maxDataBoxes: number,
+  maxTotalBoxes: number,
   textLimit: number,
 ): BoxCollector {
-  const collector = createBoxCollector(block, maxBoxes, countScalars(type));
+  const collector = createBoxCollector(block, maxDataBoxes, maxTotalBoxes, countScalars(type));
   appendTypedBoxes(collector, memory, block, type, 0, rootLabel, textLimit);
   return collector;
 }
@@ -279,7 +332,7 @@ function buildHeapBoxes(
   maxBoxes: number,
   textLimit: number,
 ): BoxCollector {
-  const collector = createBoxCollector(block, maxBoxes);
+  const collector = createBoxCollector(block, maxBoxes, maxBoxes);
   if (block.size === 0) return collector;
 
   let pos = 0;
@@ -356,7 +409,7 @@ function buildHeapBoxes(
 }
 
 function buildStringBoxes(block: Block, maxBoxes: number): BoxCollector {
-  const collector = createBoxCollector(block, maxBoxes, block.size);
+  const collector = createBoxCollector(block, maxBoxes, maxBoxes, block.size);
   for (let pos = 0; pos < block.size && !collector.truncated; pos++) {
     const cell = block.readRaw(pos);
     collector.add({
@@ -527,13 +580,14 @@ export function buildMemorySnapshot(
           stackFull = true;
           break;
         }
-        const maxBoxes = Math.min(blockCap, remaining - 1);
+        const maxDataBoxes = Math.min(blockCap, remaining - 1);
         const collector = buildTypedBoxes(
           memory,
           item.block,
           item.sym.type,
           item.sym.name,
-          maxBoxes,
+          maxDataBoxes,
+          remaining - 1,
           limits.text,
         );
         remaining -= 1 + collector.boxes.length;
@@ -631,8 +685,16 @@ export function buildMemorySnapshot(
       continue;
     }
     const rootLabel = entry.fn !== undefined ? `${entry.fn.name}::${entry.name}` : entry.name;
-    const maxBoxes = Math.min(blockCap, remaining - 1);
-    const collector = buildTypedBoxes(memory, block, entry.type, rootLabel, maxBoxes, limits.text);
+    const maxDataBoxes = Math.min(blockCap, remaining - 1);
+    const collector = buildTypedBoxes(
+      memory,
+      block,
+      entry.type,
+      rootLabel,
+      maxDataBoxes,
+      remaining - 1,
+      limits.text,
+    );
     remaining -= 1 + collector.boxes.length;
     recordCommittedTargets(collector);
     emittedBlockIds.add(block.id);

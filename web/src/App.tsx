@@ -242,6 +242,7 @@ export function App({ runner }: { runner: RunControl }) {
   }, []);
 
   const toggleDevTemplate = useCallback((enabled: boolean) => {
+    if (!DEV_TOOLS) return;
     chooseDevTemplate(enabled);
     devTemplateRef.current = enabled;
     setDevTemplate(enabled);
@@ -412,19 +413,27 @@ export function App({ runner }: { runner: RunControl }) {
             longStep={memoryView.longStep}
             playing={memoryView.playing}
             playSpeed={memoryView.playSpeed}
+            detailLevel={memoryView.detailLevel}
             io={memoryView.io}
             waitingInput={memoryView.waitingInput}
             visibleOutput={memoryView.visibleOutput}
             canStepBack={memoryView.canStepBack}
             canStop={memoryView.canStop}
+            phone={phone}
             {...(memoryView.location !== undefined && { location: memoryView.location })}
             snapshot={memoryView.snapshot}
+            {...(memoryView.previousSnapshot !== undefined && {
+              previousSnapshot: memoryView.previousSnapshot,
+            })}
+            pauseSeq={memoryView.pauseSeq}
+            stepOrigin={memoryView.stepOrigin}
             pauseState={memoryView.pauseState}
             onPlay={memoryView.play}
             onPause={memoryView.pause}
             onStepBack={memoryView.stepBack}
             onStepForward={memoryView.stepForward}
             onPlaySpeed={memoryView.setPlaySpeed}
+            onDetailLevel={memoryView.setDetailLevel}
             onToggleIo={memoryView.toggleIo}
             onSendInput={memoryView.sendInput}
             onEndInput={memoryView.endInput}

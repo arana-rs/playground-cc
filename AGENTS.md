@@ -50,10 +50,9 @@ Run from the repository root.
   scope: the roadmap says which phase builds it.
 - A phase is done when its exit tests (for 1.0, its close list) and every
   earlier phase's pass.
-- If the code exposes a gap or a contradiction in the spec, stop and ask. The
-  spec changes on purpose first, then the code; code never diverges silently.
-- Work happens on `dev`; `main` receives closed phases when the owner merges
-  and tags `v<phase>.0` (`v0.1.0`, `v1.0.0`).
+- The spec changes on purpose first, then the code; code never diverges silently.
+- Work happens directly on `main`; the owner tags closed phases as
+  `v<phase>.0` (`v0.1.0`, `v1.0.0`).
 - A new dependency gets an exact version and, if it ships in the site's bundle,
   a license on the allowlist (`design/licensing.md`). Add it to pnpm's
   `onlyBuiltDependencies` only when its install script is required.

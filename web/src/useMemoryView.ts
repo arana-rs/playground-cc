@@ -2,9 +2,12 @@
 import type { Diagnostic, MemoryPauseState, MemorySnapshot, Range, SourceInput } from 'engine';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  chooseMemoryDetail,
   chooseMemoryIo,
   choosePlaySpeed,
+  type MemoryDetailLevel,
   type PlaySpeed,
+  storedMemoryDetail,
   storedMemoryIo,
   storedPlaySpeed,
 } from './preferences';
@@ -12,6 +15,7 @@ import type { MemoryViewOptions } from './runner';
 import type { DiagnosticRunReplay, RunControl } from './useRun';
 
 type ViewPhase = 'closed' | 'opening' | 'open' | 'closing';
+export type MemoryStepOrigin = 'init' | 'manual' | 'play' | 'kill';
 
 /** Delay before showing "Running" for an in-flight step so fast steps never flicker. */
 const LONG_STEP_DELAY_MS = 100;
@@ -26,6 +30,7 @@ export function useMemoryView(
   const [longStep, setLongStep] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [playSpeed, setPlaySpeedState] = useState<PlaySpeed>(storedPlaySpeed);
+  const [detailLevel, setDetailLevelState] = useState<MemoryDetailLevel>(storedMemoryDetail);
   const [io, setIo] = useState<boolean>(storedMemoryIo);
   const [waitingInput, setWaitingInput] = useState(false);
   const [sessionOutput, setSessionOutput] = useState('');
@@ -34,6 +39,9 @@ export function useMemoryView(
   const [killing, setKilling] = useState(false);
   const [location, setLocation] = useState<Range>();
   const [snapshot, setSnapshot] = useState<MemorySnapshot>();
+  const [previousSnapshot, setPreviousSnapshot] = useState<MemorySnapshot>();
+  const [pauseSeq, setPauseSeq] = useState(0);
+  const [stepOrigin, setStepOrigin] = useState<MemoryStepOrigin>('init');
   const [pauseState, setPauseState] = useState<MemoryPauseState>();
 
   const phaseRef = useRef<ViewPhase>('closed');
@@ -43,6 +51,8 @@ export function useMemoryView(
   const ioRef = useRef<boolean>(io);
   const waitingInputRef = useRef(false);
   const killingRef = useRef(false);
+  const snapshotRef = useRef<MemorySnapshot>(undefined);
+  const pendingOriginRef = useRef<MemoryStepOrigin>('init');
   const pauseStateRef = useRef<MemoryPauseState>(undefined);
   const filesRef = useRef<SourceInput[]>([]);
   const pendingRestartRef = useRef<MemoryViewOptions>(undefined);
@@ -100,24 +110,28 @@ export function useMemoryView(
     [],
   );
 
-  const dispatchStepForward = useCallback(() => {
-    if (
-      phaseRef.current !== 'open' ||
-      busyRef.current ||
-      waitingInputRef.current ||
-      pauseStateRef.current?.kind !== 'running'
-    ) {
-      return;
-    }
-    setViewBusy(true);
-    runner.step('forward');
-  }, [runner, setViewBusy]);
+  const dispatchStepForward = useCallback(
+    (origin: 'manual' | 'play') => {
+      if (
+        phaseRef.current !== 'open' ||
+        busyRef.current ||
+        waitingInputRef.current ||
+        pauseStateRef.current?.kind !== 'running'
+      ) {
+        return;
+      }
+      pendingOriginRef.current = origin;
+      setViewBusy(true);
+      runner.step('forward');
+    },
+    [runner, setViewBusy],
+  );
 
   const scheduleNextPlayStep = useCallback(() => {
     clearPlayTimer();
     playTimerRef.current = setTimeout(() => {
       playTimerRef.current = undefined;
-      if (playingRef.current) dispatchStepForward();
+      if (playingRef.current) dispatchStepForward('play');
     }, playSpeedRef.current * 1000);
   }, [clearPlayTimer, dispatchStepForward]);
 
@@ -132,6 +146,9 @@ export function useMemoryView(
       setSessionOutput('');
       setOutputLength(0);
       setCanStepBackState(false);
+      pendingOriginRef.current = 'init';
+      snapshotRef.current = undefined;
+      setPreviousSnapshot(undefined);
       if (!keepOpen) {
         setViewPhase('opening');
         setCode(options.files[0]?.text ?? '');
@@ -176,7 +193,11 @@ export function useMemoryView(
           setCanStepBackState(pause.canStepBack);
           setOutputLength(pause.outputLength);
           setLocation(pause.location);
+          setPreviousSnapshot(snapshotRef.current);
+          snapshotRef.current = pause.memory;
           setSnapshot(pause.memory);
+          setStepOrigin(pendingOriginRef.current);
+          setPauseSeq((n) => n + 1);
           pauseStateRef.current = pause.state;
           setPauseState(pause.state);
           if (pause.state.kind !== 'running') {
@@ -202,6 +223,9 @@ export function useMemoryView(
           setViewPhase('closed');
           setViewBusy(false);
           setLocation(undefined);
+          pendingOriginRef.current = 'init';
+          snapshotRef.current = undefined;
+          setPreviousSnapshot(undefined);
           setSnapshot(undefined);
           pauseStateRef.current = undefined;
           setPauseState(undefined);
@@ -281,6 +305,7 @@ export function useMemoryView(
   const sendInput = useCallback(
     (text: string) => {
       if (phaseRef.current !== 'open' || !waitingInputRef.current) return;
+      pendingOriginRef.current = 'manual';
       setViewWaitingInput(false);
       setViewBusy(true);
       runner.sendInput(text);
@@ -290,6 +315,7 @@ export function useMemoryView(
 
   const endInput = useCallback(() => {
     if (phaseRef.current !== 'open' || !waitingInputRef.current) return;
+    pendingOriginRef.current = 'manual';
     setViewWaitingInput(false);
     setViewBusy(true);
     runner.endInput();
@@ -306,7 +332,7 @@ export function useMemoryView(
     }
     playingRef.current = true;
     setPlaying(true);
-    if (!busyRef.current) dispatchStepForward();
+    if (!busyRef.current) dispatchStepForward('play');
   }, [dispatchStepForward]);
 
   const pause = useCallback(() => {
@@ -315,7 +341,7 @@ export function useMemoryView(
 
   const stepForward = useCallback(() => {
     stopPlaying();
-    dispatchStepForward();
+    dispatchStepForward('manual');
   }, [stopPlaying, dispatchStepForward]);
 
   const stepBack = useCallback(() => {
@@ -328,6 +354,7 @@ export function useMemoryView(
     ) {
       return;
     }
+    pendingOriginRef.current = 'manual';
     setViewBusy(true);
     runner.step('back');
   }, [runner, stopPlaying, canStepBackState, setViewBusy]);
@@ -344,6 +371,11 @@ export function useMemoryView(
     [scheduleNextPlayStep],
   );
 
+  const setDetailLevel = useCallback((level: MemoryDetailLevel) => {
+    chooseMemoryDetail(level);
+    setDetailLevelState(level);
+  }, []);
+
   const stopProgram = useCallback(() => {
     if (
       phaseRef.current !== 'open' ||
@@ -353,6 +385,7 @@ export function useMemoryView(
       return;
     }
     stopPlaying();
+    pendingOriginRef.current = 'kill';
     setViewWaitingInput(false);
     setViewKilling(true);
     setViewBusy(true);
@@ -378,6 +411,7 @@ export function useMemoryView(
     longStep,
     playing,
     playSpeed,
+    detailLevel,
     io,
     waitingInput,
     visibleOutput: waitingInput ? sessionOutput : sessionOutput.slice(0, outputLength),
@@ -385,6 +419,9 @@ export function useMemoryView(
     canStop: !killing && (busy || waitingInput || pauseState?.kind === 'running'),
     location,
     snapshot,
+    previousSnapshot,
+    pauseSeq,
+    stepOrigin,
     pauseState,
     startView,
     startViewFromDiagnostic,
@@ -396,6 +433,7 @@ export function useMemoryView(
     stepBack,
     stepForward,
     setPlaySpeed,
+    setDetailLevel,
     stopProgram,
     close,
   };

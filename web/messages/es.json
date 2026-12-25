@@ -362,6 +362,39 @@
   "memory_speed_seconds": "{seconds}s",
   "memory_io": "E/S",
   "memory_io_label": "Entrada y salida interactiva",
+  "memory_detail_label": "Nivel de detalle",
+  "memory_detail_minimal": "Mínimo",
+  "memory_detail_detailed": "Detallado",
+  "memory_detail_meta": "{type} · {size}",
+  "memory_padding": "relleno",
+  "memory_state_unwritten": "sin escribir",
+  "memory_state_changed": "modificado",
+  "memory_state_diagnostic": "bloque del error",
+  "memory_points_to": "apunta a {target}",
+  "memory_grid_label": "Memoria",
+  "memory_row_dead_locals": "Pila, fuera de ámbito",
+  "memory_step_announced": "Línea {line}",
+  "memory_inspect_hint": "Pasa el ratón o enfoca una celda para ver su tipo, tamaño y destino de puntero.",
+  "memory_ellipsis_aria_elements": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "1 elemento restante, no mostrado",
+        "countPlural=*": "{count: number} elementos restantes, no mostrados"
+      }
+    }
+  ],
+  "memory_ellipsis_aria_bytes": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "1 byte restante, no mostrado",
+        "countPlural=*": "{count: number} bytes restantes, no mostrados"
+      }
+    }
+  ],
   "memory_view_from_diagnostic": "Ver memoria",
   "memory_close": "Cerrar",
   "memory_code_label": "Código del programa",

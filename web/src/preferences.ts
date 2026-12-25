@@ -6,6 +6,7 @@ export const LOCALE_KEY = 'playground-cc.locale';
 export const THEME_KEY = 'playground-cc.theme';
 export const PLAY_SPEED_KEY = 'playground-cc.memory.speed';
 export const MEMORY_IO_KEY = 'playground-cc.memory.io';
+export const MEMORY_DETAIL_KEY = 'playground-cc.memory.detail';
 
 export const THEMES = ['system', 'light', 'dark'] as const;
 export type Theme = (typeof THEMES)[number];
@@ -13,6 +14,10 @@ export type Theme = (typeof THEMES)[number];
 export const PLAY_SPEEDS = [0.25, 0.5, 1, 2] as const;
 export type PlaySpeed = (typeof PLAY_SPEEDS)[number];
 export const DEFAULT_PLAY_SPEED: PlaySpeed = 0.5;
+
+export const MEMORY_DETAIL_LEVELS = ['minimal', 'detailed'] as const;
+export type MemoryDetailLevel = (typeof MEMORY_DETAIL_LEVELS)[number];
+export const DEFAULT_MEMORY_DETAIL: MemoryDetailLevel = 'minimal';
 
 /** A stored value, or undefined when there is none or `localStorage` is unavailable. */
 function read(key: string): string | undefined {
@@ -33,7 +38,13 @@ function write(key: string, value: string): void {
 }
 
 /** The choices made on this page, which outlive a `localStorage` that cannot store them. */
-const chosen: { locale?: Locale; theme?: Theme; playSpeed?: PlaySpeed; memoryIo?: boolean } = {};
+const chosen: {
+  locale?: Locale;
+  theme?: Theme;
+  playSpeed?: PlaySpeed;
+  memoryIo?: boolean;
+  memoryDetail?: MemoryDetailLevel;
+} = {};
 
 /**
  * The language strategy before the browser's (project.inlang/paraglide.config.ts): the language
@@ -87,6 +98,18 @@ export function chooseMemoryIo(enabled: boolean): void {
   write(MEMORY_IO_KEY, String(enabled));
 }
 
+/** The memory view detail level chosen, or `minimal`; invalid stored values are ignored. */
+export function storedMemoryDetail(): MemoryDetailLevel {
+  if (chosen.memoryDetail !== undefined) return chosen.memoryDetail;
+  const stored = read(MEMORY_DETAIL_KEY);
+  return MEMORY_DETAIL_LEVELS.find((level) => level === stored) ?? DEFAULT_MEMORY_DETAIL;
+}
+
+export function chooseMemoryDetail(level: MemoryDetailLevel): void {
+  chosen.memoryDetail = level;
+  write(MEMORY_DETAIL_KEY, level);
+}
+
 const DARK = '(prefers-color-scheme: dark)';
 
 /**
@@ -112,4 +135,5 @@ export function forgetChoices(): void {
   delete chosen.theme;
   delete chosen.playSpeed;
   delete chosen.memoryIo;
+  delete chosen.memoryDetail;
 }
