@@ -1,0 +1,11 @@
+zero=42 obj=15 add=10
+name=99
+str=a + "hi" xstr=7 empty=[]
+glue=13 xglue=29 chain=12 paste=32
+all=[1, 2, 3] all_empty=[] va=6
+defer=1 self=SELF(1) nested=12
+if-fn-macro-ok
+c=1,2,3,4,5,6,7,8,9,10
+sz=4,8,4,8,8,8
+u=1
+stdc=1 ver=201112 hosted=1 line=99,100

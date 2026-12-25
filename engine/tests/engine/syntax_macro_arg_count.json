@@ -1,0 +1,12 @@
+{
+  "output": "",
+  "diagnostic": {
+    "code": "syntax.macro_arg_count",
+    "args": { "name": "F" },
+    "range": {
+      "file": "main.c",
+      "start": { "line": 2, "column": 25 },
+      "end": { "line": 2, "column": 29 }
+    }
+  }
+}

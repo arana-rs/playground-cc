@@ -6,7 +6,7 @@ import { Lexer } from './lexer';
 import type { Limits } from './limits';
 import type { LeakReport } from './memory';
 import { Parser } from './parser';
-import { type MacroBody, Preprocessor } from './preprocessor';
+import { type MacroDef, Preprocessor } from './preprocessor';
 import { SourceFile, utf8Length } from './source';
 import { Steps } from './steps';
 import { TokenStream } from './tokens';
@@ -35,7 +35,7 @@ export type RunState =
 export interface CompiledProgram {
   readonly files: SourceFile[];
   readonly program: Program;
-  readonly macros: ReadonlyMap<string, MacroBody>;
+  readonly macros: ReadonlyMap<string, MacroDef>;
   readonly steps: Steps;
 }
 
@@ -63,11 +63,15 @@ export function createCompilation(
     if (size > limits.source) {
       throw new DiagnosticError({ code: 'limit.source', args: { limit: limits.source } });
     }
-    // One file until 0.9 (design/worker-protocol.md).
-    const file = files[0];
+    // Pick the `.c` file (single-TU until 0.8.4; folder cases pass headers before `.c` alphabetically).
+    const file = files.find((f) => f.name.endsWith('.c')) ?? files[0];
     if (file === undefined) throw new Error('a run needs a file');
     const lexer = new Lexer(file, steps);
-    const preprocessor = new Preprocessor(lexer, steps, { nesting: limits.nesting });
+    const preprocessor = new Preprocessor(lexer, steps, {
+      nesting: limits.nesting,
+      files,
+      includeDepth: limits.includeDepth,
+    });
     const tokens = new TokenStream(preprocessor, steps);
     parser = new Parser(tokens, steps, limits.nesting);
     parser.pauseAt = currentPauseAt;

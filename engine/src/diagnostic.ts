@@ -21,8 +21,13 @@ export type SyntaxCode =
   | 'syntax.define_whitespace'
   | 'syntax.macro_redefined'
   | 'syntax.invalid_paste'
+  | 'syntax.missing_header'
   | 'syntax.unterminated_conditional'
   | 'syntax.unexpected_directive'
+  | 'syntax.duplicate_macro_param'
+  | 'syntax.invalid_stringify'
+  | 'syntax.macro_arg_count'
+  | 'syntax.unterminated_macro_args'
   | 'syntax.expected_token'
   | 'syntax.expected_expression'
   | 'syntax.expected_identifier'
@@ -115,6 +120,7 @@ export type DiagnosticCode =
   | 'directive.error'
   | 'engine.internal'
   | 'limit.source'
+  | 'limit.include_depth'
   | 'limit.steps'
   | 'limit.nesting';
 

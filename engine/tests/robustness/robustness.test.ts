@@ -5,13 +5,24 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { LIMITS, Run } from '../../src';
 
-/** Sources to mutate: every program of the oracle and engine tests. */
+/** Sources to mutate: every program (and folder case file) of the oracle and engine tests. */
 const corpus = ['oracle', 'engine'].flatMap((folder) => {
   const dir = join(import.meta.dirname, '..', folder);
-  return readdirSync(dir)
-    .filter((name) => name.endsWith('.c'))
-    .sort()
-    .map((name) => readFileSync(join(dir, name), 'utf8'));
+  return readdirSync(dir, { withFileTypes: true })
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .flatMap((entry) => {
+      if (entry.isFile() && entry.name.endsWith('.c')) {
+        return [readFileSync(join(dir, entry.name), 'utf8')];
+      }
+      if (entry.isDirectory() && !entry.name.startsWith('.')) {
+        const sub = join(dir, entry.name);
+        return readdirSync(sub)
+          .filter((name) => /\.(c|h)$/.test(name))
+          .sort()
+          .map((name) => readFileSync(join(sub, name), 'utf8'));
+      }
+      return [];
+    });
 });
 
 /** Pieces a mutation inserts: tokens, edge cases of the lexer, and text in other scripts. */
@@ -46,9 +57,18 @@ const PIECES = [
   '#include <float.h>\n',
   '#include <string.h>\n',
   '#include <math.h>\n',
+  '#include "a.h"\n',
+  '#include "missing.h"\n',
   '#define N 3\n',
   '#define CAT a ## b\n',
   '#define F(x) x\n',
+  '#define PASTE(a, b) a ## b\n',
+  '#define STR(x) #x\n',
+  '#define VA(a, ...) __VA_ARGS__\n',
+  'PASTE(x, 1)',
+  'STR(a b)',
+  '__LINE__',
+  '__FILE__',
   '#undef N\n',
   '#if 1\n',
   '#if 0\n',

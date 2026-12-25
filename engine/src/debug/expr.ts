@@ -31,7 +31,7 @@ import {
   type RuntimeValue,
 } from '../memory';
 import { Parser } from '../parser';
-import { type MacroBody, Preprocessor } from '../preprocessor';
+import { type MacroDef, Preprocessor } from '../preprocessor';
 import { SourceFile } from '../source';
 import { Steps } from '../steps';
 import { TokenStream } from '../tokens';
@@ -126,7 +126,7 @@ export interface DebugEvalContext {
   readonly interpreter?: Interpreter;
   readonly frameIndex: number;
   readonly history: readonly HistoryEntry[];
-  readonly macros: ReadonlyMap<string, MacroBody>;
+  readonly macros: ReadonlyMap<string, MacroDef>;
   readonly limits: Readonly<Limits>;
 }
 
@@ -317,7 +317,7 @@ function scopeBelongsToFunction(
 
 function createDebugParser(
   text: string,
-  macros: ReadonlyMap<string, MacroBody>,
+  macros: ReadonlyMap<string, MacroDef>,
   nesting: number,
 ): Parser {
   const file = new SourceFile('<debugger>', text);

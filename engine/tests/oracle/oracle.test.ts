@@ -1,19 +1,47 @@
-// Oracle tests: each `name.c` here must write the bytes of `name.out` and end with the status of
-// `name.status`, which `generate.sh` wrote from GCC builds (design/testing.md#oracle-tests).
+// Oracle tests: each `name.c` or folder `name/` here must write the bytes of `name.out` and end
+// with the status of `name.status`, which `generate.sh` wrote from GCC builds
+// (design/testing.md#oracle-tests).
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { LIMITS, Run, type RunEnd } from '../../src';
+import { LIMITS, Run, type RunEnd, type SourceInput } from '../../src';
 
 const SLICE = 10_000;
 const dir = import.meta.dirname;
-const cases = readdirSync(dir)
-  .filter((name) => name.endsWith('.c'))
-  .map((name) => name.slice(0, -2))
+const entries = readdirSync(dir, { withFileTypes: true });
+const cases = entries
+  .filter(
+    (entry) =>
+      (entry.isFile() && entry.name.endsWith('.c')) ||
+      (entry.isDirectory() && !entry.name.startsWith('.')),
+  )
+  .map((entry) => (entry.isFile() ? entry.name.slice(0, -2) : entry.name))
   .sort();
 
-function runToEnd(text: string, input: string): { output: Buffer; end: RunEnd } {
-  const run = new Run({ files: [{ name: 'main.c', text }], limits: LIMITS, input });
+function loadCaseFiles(name: string): SourceInput[] {
+  const folderPath = join(dir, name);
+  if (existsSync(folderPath)) {
+    const files = readdirSync(folderPath, { withFileTypes: true }).sort((a, b) =>
+      a.name.localeCompare(b.name),
+    );
+    expect(files.length, `${name}/`).toBeGreaterThan(0);
+    for (const file of files) {
+      expect(file.isFile() && /\.(c|h)$/.test(file.name), `${name}/${file.name}`).toBe(true);
+    }
+    expect(
+      files.some((file) => file.name.endsWith('.c')),
+      `${name}/ has at least one .c file`,
+    ).toBe(true);
+    return files.map((file) => ({
+      name: file.name,
+      text: readFileSync(join(folderPath, file.name), 'utf8'),
+    }));
+  }
+  return [{ name: 'main.c', text: readFileSync(join(dir, `${name}.c`), 'utf8') }];
+}
+
+function runToEnd(files: SourceInput[], input: string): { output: Buffer; end: RunEnd } {
+  const run = new Run({ files, limits: LIMITS, input });
   const chunks: Uint8Array[] = [];
   for (;;) {
     const state = run.advance(SLICE);
@@ -37,17 +65,17 @@ describe('oracle tests', () => {
 
   for (const name of cases) {
     it(name, () => {
-      const text = readFileSync(join(dir, `${name}.c`), 'utf8');
+      const files = loadCaseFiles(name);
       const inputPath = join(dir, `${name}.in`);
       const input = existsSync(inputPath) ? readFileSync(inputPath, 'utf8') : '';
-      const first = runToEnd(text, input);
+      const first = runToEnd(files, input);
       expect(first.end).toEqual({
         reason: 'exit',
         status: Number(readFileSync(join(dir, `${name}.status`), 'utf8')),
       });
       expect(first.output).toEqual(readFileSync(join(dir, `${name}.out`)));
       // The same program gives the same results on every run (design/README.md#principles).
-      const second = runToEnd(text, input);
+      const second = runToEnd(files, input);
       expect(second.end).toEqual(first.end);
       expect(second.output).toEqual(first.output);
     }, 15_000);

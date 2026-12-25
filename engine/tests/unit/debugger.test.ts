@@ -1499,5 +1499,30 @@ describe('DebugSession', () => {
         baselineEnd.reason === 'diagnostic' ? baselineEnd.diagnostic.range : undefined,
       );
     });
+
+    it('steps over a multi-statement function-like macro as its invoking line', () => {
+      const source = [
+        '#define BUMP_TWICE(v) do { (v) += 1; (v) += 2; } while (0)',
+        'int main(void) {',
+        '  int x = 10;',
+        '  BUMP_TWICE(x);',
+        '  return x;',
+        '}',
+      ].join('\n');
+
+      for (const stepCmd of ['next', 'step']) {
+        const session = createLoadedSession(source);
+        cmdRunToPause(session, 'start');
+        const first = cmdRunToPause(session, stepCmd);
+        expect(first.location?.start.line).toBe(4);
+        const second = cmdRunToPause(session, stepCmd);
+        expect(second.location?.start.line).toBe(5);
+        const printed = cmdPaused(session, 'print x');
+        expect(findAnswer(printed, 'value').value).toMatchObject({
+          kind: 'int',
+          text: '13',
+        });
+      }
+    });
   });
 });

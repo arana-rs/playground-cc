@@ -7,7 +7,7 @@ import { InputStream } from '../input';
 import { type DebugFrameView, type DebugReturnInfo, Interpreter } from '../interpreter';
 import { LIMITS, type Limits } from '../limits';
 import { type Block, isAggregateValue, type RawCell } from '../memory';
-import type { MacroBody } from '../preprocessor';
+import type { MacroDef } from '../preprocessor';
 import {
   type CompilationTask,
   createCompilation,
@@ -143,7 +143,7 @@ export class DebugSession {
   #compilation: CompilationTask | undefined;
   #compiledSteps: Steps;
   #program: Program | undefined;
-  #macros: ReadonlyMap<string, MacroBody> = new Map();
+  #macros: ReadonlyMap<string, MacroDef> = new Map();
   #beforeRunSteps = 0;
   #lineStops: readonly LineStop[] = [];
   #funcFirstStop = new Map<FunctionSymbol, LineStop>();

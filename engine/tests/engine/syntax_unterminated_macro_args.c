@@ -1,0 +1,2 @@
+#define F(a) (a)
+int main(void) { return F(1; }

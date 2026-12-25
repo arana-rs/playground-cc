@@ -9,6 +9,8 @@ export interface Limits {
   text: number;
   /** Nesting depth of expressions, statements and declarators (`limit.nesting`). */
   nesting: number;
+  /** Maximum nested `#include` depth (`limit.include_depth`). */
+  includeDepth: number;
   /** Static data in bytes: globals, `static` variables and string literals (`limit.static_data`). */
   staticData: number;
   /** Stack size in bytes: a call whose frame does not fit stops the run (`limit.stack`). */
@@ -36,6 +38,7 @@ export const LIMITS: Readonly<Limits> = {
   source: 256 * 1024, // provisional
   text: 200, // chosen
   nesting: 256, // provisional
+  includeDepth: 200, // provisional
   staticData: 16 * 1024 * 1024, // provisional
   stack: 8 * 1024 * 1024, // provisional
   heap: 16 * 1024 * 1024, // provisional

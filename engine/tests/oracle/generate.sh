@@ -5,7 +5,8 @@
 #
 # On the host it builds the compiler image and runs itself inside it, with no network, no
 # capabilities, a read-only root and corpus mount, and CPU, memory and time limits; with no names,
-# it generates every case. Each `name.c` is built with GCC at -O0 and -O2, and run in its own
+# it generates every case. Each `name.c` or folder `name/` (compiling all `*.c` in `name/`) is
+# built with GCC at -O0 and -O2, and run in its own
 # empty temporary directory with `name.in` (if any) as stdin and `main` as argv[0]. Both runs
 # must agree and write nothing to stderr, and a third GCC build (with address and undefined
 # sanitizers) must run with no report; then only `name.out` and `name.status` of accepted cases
@@ -14,13 +15,29 @@ set -eu
 
 dir=$(cd "$(dirname "$0")" && pwd)
 
+list_cases() {
+  shopt -s nullglob
+  local entries=()
+  local entry base
+  for entry in "$dir"/*.c "$dir"/*/; do
+    base=${entry%/}
+    base=${base##*/}
+    base=${base%.c}
+    case "$base" in
+      '' | .*) continue ;;
+    esac
+    entries+=("$base")
+  done
+  if [ ${#entries[@]} -gt 0 ]; then
+    printf '%s\n' "${entries[@]}" | LC_ALL=C sort -u
+  fi
+}
+
 if [ "${ORACLE_IN_IMAGE:-}" != 1 ]; then
   if [ $# -eq 0 ]; then
-    shopt -s nullglob
-    files=("$dir"/*.c)
-    if [ ${#files[@]} -gt 0 ]; then
-      set -- "${files[@]##*/}"
-      set -- "${@%.c}"
+    mapfile -t discovered < <(list_cases)
+    if [ ${#discovered[@]} -gt 0 ]; then
+      set -- "${discovered[@]}"
     fi
   fi
   image=playground-cc-oracle
@@ -38,7 +55,7 @@ if [ "${ORACLE_IN_IMAGE:-}" != 1 ]; then
     case "$name" in
       */* | '' | .*) continue ;;
     esac
-    [ -f "$dir/$name.c" ] || continue
+    [ -f "$dir/$name.c" ] || [ -d "$dir/$name" ] || continue
     if [ -f "$out/$name.out" ] && [ ! -L "$out/$name.out" ] &&
       [ -f "$out/$name.status" ] && [ ! -L "$out/$name.status" ]; then
       cp -- "$out/$name.out" "$dir/$name.out"
@@ -57,11 +74,9 @@ mkdir "$work/out"
 rejected=0
 accepted=()
 
-# Builds `$1` with the compiler and flags that follow, as $work/program.
+# Builds `${sources[@]}` with the compiler and flags that follow, as $work/program.
 build() {
-  source=$1
-  shift
-  "$@" -o "$work/program" "$source" -lm 2>"$work/build.err" || {
+  "$@" -o "$work/program" "${sources[@]}" -lm 2>"$work/build.err" || {
     echo "does not build with $*:" >&2
     cat "$work/build.err" >&2
     return 1
@@ -88,7 +103,7 @@ run() {
 
 # Rejects the current case.
 reject() {
-  echo "rejected $name.c: $1" >&2
+  echo "rejected $name: $1" >&2
   rejected=1
 }
 
@@ -100,8 +115,36 @@ check() {
       return 1
       ;;
   esac
+  sources=()
+  if [ -f "$dir/$name.c" ]; then
+    sources=("$dir/$name.c")
+  elif [ -d "$dir/$name" ]; then
+    shopt -s nullglob
+    for entry in "$dir/$name"/*; do
+      if [ ! -f "$entry" ] || [ -L "$entry" ]; then
+        reject "invalid entry in case folder: ${entry##*/}"
+        return 1
+      fi
+      case "$entry" in
+        *.c) sources+=("$entry") ;;
+        *.h) ;;
+        *)
+          reject "unexpected file in case folder: ${entry##*/}"
+          return 1
+          ;;
+      esac
+    done
+    if [ ${#sources[@]} -eq 0 ]; then
+      reject "case folder has no .c files"
+      return 1
+    fi
+    mapfile -t sources < <(printf '%s\n' "${sources[@]}" | LC_ALL=C sort)
+  else
+    reject "case not found"
+    return 1
+  fi
   for build in gcc-O0 gcc-O2; do
-    build "$dir/$name.c" gcc "${flags[@]}" "-${build#*-}" || return 1
+    build gcc "${flags[@]}" "-${build#*-}" || return 1
     run "$build"
     if [ -s "$work/$build.err" ]; then
       reject "$build writes to stderr: $(head -c 500 "$work/$build.err")"
@@ -113,7 +156,7 @@ check() {
     reject "gcc-O0 and gcc-O2 disagree"
     return 1
   fi
-  build "$dir/$name.c" gcc "${flags[@]}" -O1 -g -fsanitize=address,undefined \
+  build gcc "${flags[@]}" -O1 -g -fsanitize=address,undefined \
     -fno-sanitize-recover=all || return 1
   run asan
   if [ -s "$work/asan.err" ] || ! cmp -s "$work/gcc-O0.out" "$work/asan.out" ||
@@ -127,10 +170,9 @@ check() {
 }
 
 if [ $# -eq 0 ]; then
-  shopt -s nullglob
-  files=(*.c)
-  if [ ${#files[@]} -gt 0 ]; then
-    set -- "${files[@]%.c}"
+  mapfile -t discovered < <(list_cases)
+  if [ ${#discovered[@]} -gt 0 ]; then
+    set -- "${discovered[@]}"
   fi
 fi
 for name in "$@"; do

@@ -94,11 +94,130 @@ describe('Preprocessor', () => {
     expect(ppError('#include <constructor>')?.code).toBe('unsupported.header');
   });
 
-  it('answers a local #include as a construct of 0.9', () => {
-    expect(ppError('#include "list.h"\n')).toEqual({
-      code: 'unsupported.construct',
-      args: { construct: 'local_include' },
-      range: { file: 'main.c', start: { line: 1, column: 1 }, end: { line: 1, column: 18 } },
+  it('includes local headers with include stack, guards, fallback, and per-file checks', () => {
+    const runFiles = (
+      entryText: string,
+      extras: Readonly<Record<string, string>>,
+      options?: { budget?: number; includeDepth?: number },
+    ): PPToken[] => {
+      const steps = new Steps(options?.budget ?? 10_000);
+      const entry = new SourceFile('main.c', entryText);
+      const files = [
+        entry,
+        ...Object.entries(extras).map(([name, text]) => new SourceFile(name, text)),
+      ];
+      const pp = new Preprocessor(new Lexer(entry, steps), steps, {
+        files,
+        ...(options?.includeDepth !== undefined && { includeDepth: options.includeDepth }),
+      });
+      const tokens: PPToken[] = [];
+      for (let token = pp.next(); token.kind !== 'eof'; token = pp.next()) tokens.push(token);
+      return tokens;
+    };
+    const errorFiles = (
+      entryText: string,
+      extras: Readonly<Record<string, string>>,
+      options?: { budget?: number; includeDepth?: number },
+    ): Diagnostic | undefined => {
+      try {
+        runFiles(entryText, extras, options);
+      } catch (error) {
+        if (error instanceof DiagnosticError) return error.diagnostic;
+        throw error;
+      }
+      return undefined;
+    };
+    const spellFiles = (entryText: string, extras: Readonly<Record<string, string>>): string[] =>
+      runFiles(entryText, extras).map((t) => `${t.kind}:${t.text}`);
+
+    // Diamond include with `#ifndef` header guards and EOF without trailing newline.
+    expect(
+      spellFiles('#include "a.h"\n#include "b.h"\nVALUE', {
+        'base.h': '#ifndef BASE_H\n#define BASE_H\n#define VALUE 42\n#endif',
+        'a.h': '#include "base.h"',
+        'b.h': '#include "base.h"',
+      }),
+    ).toEqual(['number:42']);
+
+    // Macro-expanded quoted `#include`.
+    expect(
+      spellFiles('#define HDR "defs.h"\n#include HDR\nX', {
+        'defs.h': '#define X 9',
+      }),
+    ).toEqual(['number:9']);
+
+    // `__FILE__` and `__LINE__` switch inside included headers and restore afterward.
+    expect(
+      spellFiles('__FILE__ __LINE__\n#include "loc.h"\n__FILE__ __LINE__', {
+        'loc.h': '\n__FILE__ __LINE__',
+      }),
+    ).toEqual([
+      'string:"main.c"',
+      'number:1',
+      'string:"loc.h"',
+      'number:2',
+      'string:"main.c"',
+      'number:3',
+    ]);
+
+    // Fallback to C11 standard headers when absent; local file wins when present.
+    expect(spellFiles('#include "stdio.h"\nEOF', {})).toEqual([
+      'header:"stdio.h"',
+      'punctuator:(',
+      'punctuator:-',
+      'number:1',
+      'punctuator:)',
+    ]);
+    expect(spellFiles('#include "stdio.h"\nLOCAL', { 'stdio.h': '#define LOCAL 7' })).toEqual([
+      'number:7',
+    ]);
+    expect(errorFiles('#include "math.h"\n', {})).toEqual({
+      code: 'unsupported.header',
+      args: { header: '"math.h"' },
+      range: { file: 'main.c', start: { line: 1, column: 10 }, end: { line: 1, column: 18 } },
+    });
+
+    // Missing header, case mismatch, and path containing `/` report `syntax.missing_header`.
+    expect(errorFiles('#include "missing.h"\n', {})).toEqual({
+      code: 'syntax.missing_header',
+      args: { header: '"missing.h"' },
+      range: { file: 'main.c', start: { line: 1, column: 10 }, end: { line: 1, column: 21 } },
+    });
+    expect(errorFiles('#include "Defs.h"\n', { 'defs.h': 'int a;' })?.code).toBe(
+      'syntax.missing_header',
+    );
+    expect(errorFiles('#include "sub/defs.h"\n', { 'defs.h': 'int a;' })?.code).toBe(
+      'syntax.missing_header',
+    );
+
+    // Per-file conditionals: header cannot leave `#if` open or close caller's `#if`.
+    expect(errorFiles('#include "open.h"\n#endif\n', { 'open.h': '#if 1\nint x;' })).toMatchObject({
+      code: 'syntax.unterminated_conditional',
+      range: { file: 'open.h', start: { line: 1, column: 1 }, end: { line: 1, column: 4 } },
+    });
+    expect(
+      errorFiles('#if 1\n#include "close.h"\n#endif\n', { 'close.h': '#endif\n' }),
+    ).toMatchObject({
+      code: 'syntax.unexpected_directive',
+      args: { directive: 'endif' },
+      range: { file: 'close.h', start: { line: 1, column: 1 }, end: { line: 1, column: 7 } },
+    });
+
+    // Skipped `#include` inside `#if 0` is ignored.
+    expect(spellFiles('#if 0\n#include "missing.h"\n#endif\nok', {})).toEqual(['identifier:ok']);
+
+    // Cyclic includes stop at `limit.include_depth` (both custom and default 200).
+    expect(
+      errorFiles('#include "loop.h"\n', { 'loop.h': '#include "loop.h"\n' }, { includeDepth: 3 }),
+    ).toMatchObject({
+      code: 'limit.include_depth',
+      args: { limit: 3 },
+      range: { file: 'loop.h' },
+    });
+    expect(errorFiles('#include "loop.h"\n', { 'loop.h': '#include "loop.h"\n' })).toMatchObject({
+      code: 'limit.include_depth',
+      args: { limit: 200 },
+      range: { file: 'loop.h' },
     });
   });
 
@@ -220,9 +339,163 @@ describe('Preprocessor', () => {
     expect(ppError('#define A 1 ##')?.code).toBe('syntax.invalid_paste');
     expect(ppError('#define A 1 ## + ## 2\nA')?.code).toBe('syntax.invalid_paste');
     expect(ppError('#define BAD 1 ## +\nBAD')?.code).toBe('syntax.invalid_paste');
-    expect(construct('#define F(x) x')).toBe('function_macro');
     expect(construct('#line 10')).toBe('line_directive');
     expect(construct('#pragma once')).toBe('pragma');
+  });
+
+  it('expands function-like macros, #, ##, placemarkers, variadics, and hide-sets', () => {
+    // 0-arg, multi-arg, empty arg, multi-line invocation, and name without `(`.
+    expect(spell('#define Z() 7\n#define F(a, b) (a)+(b)\nZ() Z( ) F(1,\n2) F(,3) F')).toEqual([
+      'number:7',
+      'number:7',
+      'punctuator:(',
+      'number:1',
+      'punctuator:)',
+      'punctuator:+',
+      'punctuator:(',
+      'number:2',
+      'punctuator:)',
+      'punctuator:(',
+      'punctuator:)',
+      'punctuator:+',
+      'punctuator:(',
+      'number:3',
+      'punctuator:)',
+      'identifier:F',
+    ]);
+    // Stringizing (#) normalizes spaces, escapes strings/chars, and accepts empty args / __VA_ARGS__.
+    expect(spell('#define S(x) #x\nS(a   "b"  \'c\') S()')).toEqual([
+      'string:"a \\"b\\" \'c\'"',
+      'string:""',
+    ]);
+    expect(spell('#define SV(...) #__VA_ARGS__\nSV(1,  2) SV()')).toEqual([
+      'string:"1, 2"',
+      'string:""',
+    ]);
+    // Token pasting (##) with placemarkers and multi-token args.
+    expect(spell('#define G(a, b) a ## b\nG(x, y) G(, y) G(x, ) G(, )')).toEqual([
+      'identifier:xy',
+      'identifier:y',
+      'identifier:x',
+    ]);
+    expect(spell('#define P(a, b) a ## b\nP(1 + a, b + 2)')).toEqual([
+      'number:1',
+      'punctuator:+',
+      'identifier:ab',
+      'punctuator:+',
+      'number:2',
+    ]);
+    // Variadic macros with fixed params and empty variadic arg.
+    expect(spell('#define V(a, ...) [a|__VA_ARGS__]\nV(1, 2, 3) V(9,)')).toEqual([
+      'punctuator:[',
+      'number:1',
+      'punctuator:|',
+      'number:2',
+      'punctuator:,',
+      'number:3',
+      'punctuator:]',
+      'punctuator:[',
+      'number:9',
+      'punctuator:|',
+      'punctuator:]',
+    ]);
+    // Hide-sets stop self-recursion and mutual recursion; isolated prescan enables deferred calls.
+    expect(spell('#define A(x) A(x)\nA(1)')).toEqual([
+      'identifier:A',
+      'punctuator:(',
+      'number:1',
+      'punctuator:)',
+    ]);
+    expect(
+      spell(
+        '#define EMPTY\n#define DEFER(x) x EMPTY\n#define EXP(...) __VA_ARGS__\n#define ONE() 1\nEXP(DEFER(ONE)())',
+      ),
+    ).toEqual(['number:1']);
+    // Identical redefinition is allowed; mismatches are rejected.
+    expect(spell('#define F(a, b) a+b\n#define F(a, b)  a+b\nF(1,2)')).toEqual([
+      'number:1',
+      'punctuator:+',
+      'number:2',
+    ]);
+    expect(ppError('#define F(a) a\n#define F(b) b')?.code).toBe('syntax.macro_redefined');
+    expect(ppError('#define F 1\n#define F(a) a')?.code).toBe('syntax.macro_redefined');
+    expect(ppError('#define F(a) a\n#define F(a, ...) a')?.code).toBe('syntax.macro_redefined');
+  });
+
+  it('expands <stdint.h> INT*_C macros and deterministic predefined macros', () => {
+    expect(
+      spell(
+        '#include <stdint.h>\nINT8_C(1) INT64_C(2) UINT32_C(3) UINT64_C(4) INTMAX_C(5) UINTMAX_C(6)',
+      ),
+    ).toEqual([
+      'header:<stdint.h>',
+      'number:1',
+      'number:2L',
+      'number:3U',
+      'number:4UL',
+      'number:5L',
+      'number:6UL',
+    ]);
+    expect(
+      spell(
+        '#define L() __LINE__\n__FILE__ __LINE__ __STDC__ __STDC_VERSION__ __STDC_HOSTED__ __DATE__ __TIME__\nL()',
+      ),
+    ).toEqual([
+      'string:"main.c"',
+      'number:2',
+      'number:1',
+      'number:201112L',
+      'number:1',
+      'identifier:__DATE__',
+      'identifier:__TIME__',
+      'number:3',
+    ]);
+    expect(spell('#ifdef __FILE__\nyes\n#endif\n#if defined(__LINE__)\nyes2\n#endif')).toEqual([
+      'identifier:yes',
+      'identifier:yes2',
+    ]);
+    expect(ppError('#define __LINE__ 1')?.code).toBe('syntax.macro_redefined');
+    expect(ppError('#define __STDC__ 2')?.code).toBe('syntax.macro_redefined');
+    expect(ppError('#undef __FILE__')?.code).toBe('syntax.expected_identifier');
+    expect(ppError('#undef __STDC__')?.code).toBe('syntax.expected_identifier');
+  });
+
+  it('reports function-like macro diagnostics, step limits, and nesting limits', () => {
+    expect(ppError('#define F(a, a) a')).toEqual({
+      code: 'syntax.duplicate_macro_param',
+      args: { name: 'a' },
+      range: { file: 'main.c', start: { line: 1, column: 14 }, end: { line: 1, column: 15 } },
+    });
+    expect(ppError('#define F(a) #b')).toEqual({
+      code: 'syntax.invalid_stringify',
+      args: {},
+      range: { file: 'main.c', start: { line: 1, column: 14 }, end: { line: 1, column: 16 } },
+    });
+    expect(ppError('#define F(a) #')?.code).toBe('syntax.invalid_stringify');
+    expect(ppError('#define F(a, b) a+b\nF(1)')).toEqual({
+      code: 'syntax.macro_arg_count',
+      args: { name: 'F' },
+      range: { file: 'main.c', start: { line: 2, column: 1 }, end: { line: 2, column: 5 } },
+    });
+    expect(ppError('#define Z() 1\nZ(1)')?.code).toBe('syntax.macro_arg_count');
+    expect(ppError('#define V(a, ...) a\nV(1)')?.code).toBe('syntax.macro_arg_count');
+    expect(ppError('#define F(a) a\nF(1')?.code).toBe('syntax.unterminated_macro_args');
+    expect(ppError('#define F(a')?.code).toBe('syntax.expected_token');
+    expect(ppError('#define F(a, ) a')?.code).toBe('syntax.expected_identifier');
+    expect(ppError('#define F(..., a) a')?.code).toBe('syntax.expected_token');
+    expect(ppError('#define F(__VA_ARGS__) 1')?.code).toBe('syntax.expected_identifier');
+    expect(ppError('#define F(a) __VA_ARGS__')?.code).toBe('syntax.expected_identifier');
+    // Invalid paste from function-like macro arguments.
+    expect(ppError('#define G(a, b) a ## b\nG(1, +)')?.code).toBe('syntax.invalid_paste');
+    // Exponential macro expansion hits limit.steps.
+    expect(
+      ppError(['#define A(x) x x x x', '#define B(x) A(A(A(x)))', 'B(B(1))'].join('\n'), 100)?.code,
+    ).toBe('limit.steps');
+    // Deeply nested argument prescan hits limit.nesting.
+    expect(ppError('#define ID(x) x\nID(ID(ID(ID(1))))', 1000, 2)).toMatchObject({
+      code: 'limit.nesting',
+      args: { limit: 2 },
+    });
   });
 
   it('supports #undef for user and header macros and rejects malformed #undef', () => {

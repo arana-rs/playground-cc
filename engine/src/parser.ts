@@ -90,7 +90,7 @@ const ASSIGN: ReadonlySet<string> = new Set([
 ]);
 
 export function span(first: Range, last: Range): Range {
-  return { file: first.file, start: first.start, end: last.end };
+  return first.file === last.file ? { file: first.file, start: first.start, end: last.end } : first;
 }
 
 function syntaxError(code: SyntaxCode, range: Range, args: Record<string, string> = {}) {

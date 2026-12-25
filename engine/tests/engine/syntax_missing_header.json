@@ -1,11 +1,11 @@
 {
   "output": "",
   "diagnostic": {
-    "code": "unsupported.construct",
-    "args": { "construct": "local_include" },
+    "code": "syntax.missing_header",
+    "args": { "header": "\"missing.h\"" },
     "range": {
       "file": "main.c",
-      "start": { "line": 1, "column": 1 },
+      "start": { "line": 1, "column": 10 },
       "end": { "line": 1, "column": 21 }
     }
   }

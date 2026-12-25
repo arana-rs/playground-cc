@@ -1,0 +1,12 @@
+{
+  "output": "",
+  "diagnostic": {
+    "code": "syntax.unterminated_macro_args",
+    "args": { "name": "F" },
+    "range": {
+      "file": "main.c",
+      "start": { "line": 2, "column": 25 },
+      "end": { "line": 2, "column": 31 }
+    }
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "limits": { "includeDepth": 4 },
+  "output": "",
+  "diagnostic": {
+    "code": "limit.include_depth",
+    "args": { "limit": 4 },
+    "range": {
+      "file": "loop.h",
+      "start": { "line": 1, "column": 1 },
+      "end": { "line": 1, "column": 18 }
+    }
+  }
+}

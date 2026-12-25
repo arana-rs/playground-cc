@@ -138,7 +138,10 @@ export class TokenStream {
       next = this.#pull();
     }
     this.#pending = next;
-    const range = first.logical.file.range(first.start, last.end);
+    const range =
+      first.logical.file === last.logical.file
+        ? first.logical.file.range(first.start, last.end)
+        : first.logical.file.range(first.start, first.end);
     if (parts.length === 1) return { kind: 'string', bytes: parts[0] as Uint8Array, range };
     const size = parts.reduce((total, part) => total + part.length, 0);
     this.#steps.charge(size, range);
