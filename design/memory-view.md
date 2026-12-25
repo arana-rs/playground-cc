@@ -54,7 +54,7 @@ The program's live state, and what it still points to:
 - **An empty section** says so.
 - **No arrows**: hovering, focusing or tapping a pointer's box highlights the box that holds the address it points to, in any section, as matching its address by eye would; a dead block's dimmed box, or a collapsed section's header when the target is inside it. A pointer one past the end of its block, `NULL`, an invalid pointer or a function pointer highlights nothing.
 - **Details on hover or focus**: a box's type, its size in bytes and its full label, up to the text length limit.
-- **Changes**: a box whose value changed since the previous pause is marked.
+- **Changes**: boxes that changed since the previous pause are marked by kind: initialized (green), modified (yellow), freed or out of scope (red), and pointers whose target became invalid on that step (orange).
 - **Limits** ([limits](limits.md#run-limits)): building a snapshot never goes past these caps. When a block has more boxes than the per-block cap, the last box shows the remaining elements (or remaining bytes for an untyped heap block) instead of drawing the rest; past the boxes per snapshot, the rest of each section is one line: "N more frames" in the Stack (at the left when outer frames are omitted), "N more blocks" in the others. Each frame and each block counts as one box besides its own boxes, so frames without locals and `malloc(0)` blocks count too. The snapshot fills the Stack first (innermost frame first), then the Heap, then Static data. Labels, types and captions longer than the text length limit are cut with `…`.
 
 ## Accessibility

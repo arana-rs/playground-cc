@@ -4,6 +4,8 @@ import type { MemoryBlock, MemoryBox, MemoryPointerTarget, MemorySnapshot } from
 
 export type SectionKind = 'static' | 'stack' | 'heap';
 
+export type CellChangeKind = 'initialized' | 'modified' | 'deleted' | 'dangling';
+
 export interface BlockEntry {
   readonly section: SectionKind;
   readonly block: MemoryBlock;
@@ -95,51 +97,88 @@ function collectLiveBlocks(snapshot: MemorySnapshot): MemoryBlock[] {
 export function diffChangedBoxes(
   current: MemorySnapshot,
   previous: MemorySnapshot | undefined,
-): ReadonlySet<string> {
-  const changed = new Set<string>();
-  if (previous === undefined) return changed;
+): ReadonlyMap<string, CellChangeKind> {
+  const changes = new Map<string, CellChangeKind>();
+  if (previous === undefined) return changes;
 
-  const prevBlocks = new Map<number, MemoryBlock>();
+  const prevLiveBlocks = new Map<number, MemoryBlock>();
   const prevBoxesByKey = new Map<string, MemoryBox>();
   for (const block of collectLiveBlocks(previous)) {
-    prevBlocks.set(block.id, block);
+    prevLiveBlocks.set(block.id, block);
     for (const box of block.boxes) {
       if (box.kind === 'padding' || box.kind === 'ellipsis') continue;
       prevBoxesByKey.set(`${block.id}\0${box.label}`, box);
     }
   }
 
-  for (const block of collectLiveBlocks(current)) {
+  const currLiveBlocks = collectLiveBlocks(current);
+  const currLiveBlockIds = new Set<number>();
+  for (const block of currLiveBlocks) currLiveBlockIds.add(block.id);
+
+  const newlyDeadBlockIds = new Set<number>();
+  for (const blockId of prevLiveBlocks.keys()) {
+    if (!currLiveBlockIds.has(blockId)) newlyDeadBlockIds.add(blockId);
+  }
+
+  for (const block of current.heap.blocks) {
+    if (!block.alive && newlyDeadBlockIds.has(block.id)) {
+      changes.set(deadBlockCellId(block.id), 'deleted');
+    }
+  }
+  for (const block of current.stack.deadLocals) {
+    if (newlyDeadBlockIds.has(block.id)) {
+      changes.set(deadBlockCellId(block.id), 'deleted');
+    }
+  }
+
+  for (const block of currLiveBlocks) {
     if (block.kind === 'string') continue;
-    const prevBlock = prevBlocks.get(block.id);
+    const prevBlock = prevLiveBlocks.get(block.id);
     for (const box of block.boxes) {
       if (box.kind === 'padding' || box.kind === 'ellipsis') continue;
+      const cellId = boxCellId(block.id, box);
+      const prevBox = prevBoxesByKey.get(`${block.id}\0${box.label}`);
+
+      if (
+        (box.pointer?.kind === 'block' && newlyDeadBlockIds.has(box.pointer.blockId)) ||
+        (box.pointer?.kind === 'invalid' && prevBox?.pointer?.kind !== 'invalid')
+      ) {
+        changes.set(cellId, 'dangling');
+        continue;
+      }
+
       if (prevBlock === undefined) {
         if (box.kind === 'value' || box.kind === 'zero') {
-          changed.add(boxCellId(block.id, box));
+          changes.set(cellId, 'initialized');
         }
         continue;
       }
-      const prevBox = prevBoxesByKey.get(`${block.id}\0${box.label}`);
       if (prevBox !== undefined) {
-        if (
+        if (prevBox.kind === 'unwritten' && (box.kind === 'value' || box.kind === 'zero')) {
+          changes.set(cellId, 'initialized');
+        } else if (
           prevBox.kind !== box.kind ||
           prevBox.value !== box.value ||
           pointerSignature(prevBox.pointer) !== pointerSignature(box.pointer)
         ) {
-          changed.add(boxCellId(block.id, box));
+          changes.set(cellId, 'modified');
         }
         continue;
       }
       if (box.kind === 'value') {
-        changed.add(boxCellId(block.id, box));
+        changes.set(
+          cellId,
+          isCoveredByPrevKind(prevBlock, { ...box, kind: 'unwritten' })
+            ? 'initialized'
+            : 'modified',
+        );
       } else if (!isCoveredByPrevKind(prevBlock, box)) {
-        changed.add(boxCellId(block.id, box));
+        changes.set(cellId, 'modified');
       }
     }
   }
 
-  return changed;
+  return changes;
 }
 
 /** Indexes every block and rendered cell in visual section order for pointer lookup and inspection. */

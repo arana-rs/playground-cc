@@ -33,6 +33,7 @@ import {
   boxCellId,
   buildGridRows,
   buildMemoryIndex,
+  type CellChangeKind,
   type CellMeta,
   deadBlockCellId,
   diffChangedBoxes,
@@ -112,6 +113,45 @@ function ellipsisAriaText(box: MemoryBox): string {
 
 function paddingLabelText(box: MemoryBox): string {
   return box.label !== '' ? `${m.memory_padding()} (${box.label})` : m.memory_padding();
+}
+
+function changeBoxClass(kind: CellChangeKind): string {
+  switch (kind) {
+    case 'initialized':
+      return 'mem-box-initialized';
+    case 'modified':
+      return 'mem-box-modified';
+    case 'deleted':
+      return 'mem-box-deleted';
+    case 'dangling':
+      return 'mem-box-dangling';
+  }
+}
+
+function changeDotClass(kind: CellChangeKind): string {
+  switch (kind) {
+    case 'initialized':
+      return 'mem-dot-initialized';
+    case 'modified':
+      return 'mem-dot-modified';
+    case 'deleted':
+      return 'mem-dot-deleted';
+    case 'dangling':
+      return 'mem-dot-dangling';
+  }
+}
+
+function changeStateLabel(kind: CellChangeKind): string {
+  switch (kind) {
+    case 'initialized':
+      return m.memory_state_initialized();
+    case 'modified':
+      return m.memory_state_changed();
+    case 'deleted':
+      return m.memory_state_deleted();
+    case 'dangling':
+      return m.memory_state_dangling();
+  }
 }
 
 function stripConst(type: string): string {
@@ -384,7 +424,7 @@ function MemoryCellFrame({
   detailClassName = 'text-muted-foreground',
   autoWidth = false,
   className = '',
-  changed = false,
+  changeKind,
   diagnostic = false,
   pointerTarget = false,
   interaction,
@@ -400,7 +440,7 @@ function MemoryCellFrame({
   detailClassName?: string;
   autoWidth?: boolean;
   className?: string;
-  changed?: boolean;
+  changeKind?: CellChangeKind;
   diagnostic?: boolean;
   pointerTarget?: boolean;
   interaction?: CellInteractionProps;
@@ -452,7 +492,8 @@ function MemoryCellFrame({
       onBlur={() => interaction.onCellBlur(interaction.cellId)}
       onClick={() => interaction.onCellClick(interaction.cellId)}
       onKeyDown={(event) => interaction.onCellKeyDown(event, interaction.cellId)}
-      data-changed={changed ? 'true' : undefined}
+      data-changed={changeKind !== undefined ? 'true' : undefined}
+      data-change={changeKind}
       data-diagnostic-block={diagnostic ? 'true' : undefined}
       data-pointer-target={pointerTarget ? 'true' : undefined}
       className={`flex ${widthClass} shrink-0 cursor-default flex-col gap-1 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring ${className}`}
@@ -467,7 +508,7 @@ function MemoryCell({
   join = 'single',
   detailed = false,
   diagnostic = false,
-  changed = false,
+  changeKind,
   pointerTarget = false,
   pointerSource = false,
   interaction,
@@ -476,7 +517,7 @@ function MemoryCell({
   join?: CellJoin;
   detailed?: boolean;
   diagnostic?: boolean;
-  changed?: boolean;
+  changeKind?: CellChangeKind;
   pointerTarget?: boolean;
   pointerSource?: boolean;
   interaction: CellInteractionProps;
@@ -559,13 +600,13 @@ function MemoryCell({
             : 'mem-box-diagnostic relative z-10 mem-value'
       } ${pointerTarget ? 'mem-box-target-ring' : ''}`
     : invalid
-      ? `relative z-10 border-destructive bg-background text-destructive ${
+      ? `relative z-10 mem-box-invalid bg-background text-destructive ${
           pointerTarget ? 'mem-box-target-ring' : ''
         }`
       : pointerTarget
         ? `mem-box-target relative z-10 ${unwritten ? 'text-muted-foreground italic' : 'mem-value'}`
-        : changed
-          ? `mem-box-changed relative z-10 ${unwritten ? 'text-muted-foreground italic' : 'mem-value'}`
+        : changeKind !== undefined
+          ? `${changeBoxClass(changeKind)} relative z-10 ${unwritten ? 'text-muted-foreground italic' : 'mem-value'}`
           : unwritten
             ? 'bg-background text-muted-foreground italic'
             : 'bg-background mem-value';
@@ -587,7 +628,7 @@ function MemoryCell({
       detail={detailText}
       detailTitle={detailTitle}
       detailClassName={box.type !== undefined ? 'mem-type' : 'text-muted-foreground'}
-      changed={changed}
+      {...(changeKind !== undefined && { changeKind })}
       pointerTarget={pointerTarget}
       className={overlapClass}
       interaction={interaction}
@@ -597,10 +638,10 @@ function MemoryCell({
           title={valueTitle}
         >
           <span className="truncate">{box.value}</span>
-          {changed && (
+          {changeKind !== undefined && (
             <span
               aria-hidden="true"
-              className="mem-changed-dot absolute top-1.5 right-1.5 size-1.5 rounded-full"
+              className={`${changeDotClass(changeKind)} absolute top-1.5 right-1.5 size-1.5 rounded-full`}
             />
           )}
         </div>
@@ -627,6 +668,7 @@ function DeadBox({
   stateLabel,
   detailed = false,
   diagnostic = false,
+  changeKind,
   pointerTarget = false,
   interaction,
 }: {
@@ -634,14 +676,18 @@ function DeadBox({
   stateLabel: string;
   detailed?: boolean;
   diagnostic?: boolean;
+  changeKind?: CellChangeKind;
   pointerTarget?: boolean;
   interaction: CellInteractionProps;
 }) {
+  const deleted = changeKind === 'deleted';
   const tone = diagnostic
     ? `mem-box-diagnostic border-solid font-medium text-destructive ${pointerTarget ? 'mem-box-target-ring relative z-10' : ''}`
     : pointerTarget
       ? 'mem-box-target relative z-10 border-solid font-medium text-foreground'
-      : 'border-dashed border-border bg-background text-muted-foreground';
+      : deleted
+        ? 'mem-box-deleted relative z-10 border-solid text-destructive/80'
+        : 'border-dashed border-border bg-background text-muted-foreground';
 
   return (
     <MemoryCellFrame
@@ -649,16 +695,23 @@ function DeadBox({
       {...(block.name !== undefined && { label: block.name, labelTitle: block.name })}
       detailed={detailed}
       detail={m.memory_bytes({ count: block.size })}
+      {...(changeKind !== undefined && { changeKind })}
       diagnostic={diagnostic}
       pointerTarget={pointerTarget}
-      className={diagnostic || pointerTarget ? '' : 'opacity-65'}
+      className={diagnostic || pointerTarget || deleted ? '' : 'opacity-65'}
       interaction={interaction}
       valueBox={
         <div
-          className={`flex h-12 w-full items-center justify-center rounded border px-1.5 text-xs italic ${tone}`}
+          className={`relative flex h-12 w-full items-center justify-center rounded border px-1.5 text-xs italic ${tone}`}
           title={stateLabel}
         >
           <span className="truncate">{stateLabel}</span>
+          {changeKind !== undefined && (
+            <span
+              aria-hidden="true"
+              className={`${changeDotClass(changeKind)} absolute top-1.5 right-1.5 size-1.5 rounded-full`}
+            />
+          )}
         </div>
       }
     />
@@ -1077,7 +1130,7 @@ export function MemoryViewModal({
     isDiagnostic: boolean,
   ) => {
     const cellId = boxCellId(block.id, box);
-    const isChanged = changedCells.has(cellId);
+    const changeKind = changedCells.get(cellId);
     const isTarget = targetCellIds.has(cellId);
     const isSource = cellId === activeCellId && activePointerTarget !== undefined;
 
@@ -1105,7 +1158,7 @@ export function MemoryViewModal({
         ...(detailed ? [box.type, m.memory_bytes({ count: box.size })] : []),
         ...(box.kind === 'unwritten' ? [m.memory_state_unwritten()] : []),
         ...(box.pointer?.kind === 'invalid' ? [m.memory_invalid_pointer()] : []),
-        ...(isChanged ? [m.memory_state_changed()] : []),
+        ...(changeKind !== undefined ? [changeStateLabel(changeKind)] : []),
         ...(isDiagnostic ? [m.memory_state_diagnostic()] : []),
         ...(boxTarget !== undefined ? [m.memory_points_to({ target: boxTarget.targetLabel })] : []),
       ]
@@ -1120,7 +1173,7 @@ export function MemoryViewModal({
         join={joinPosition(boxIndex, totalBoxes)}
         detailed={detailed}
         diagnostic={isDiagnostic}
-        changed={isChanged}
+        {...(changeKind !== undefined && { changeKind })}
         pointerTarget={isTarget}
         pointerSource={isSource}
         interaction={makeInteraction(cellId, ariaLabel)}
@@ -1130,10 +1183,12 @@ export function MemoryViewModal({
 
   const renderDeadBox = (block: MemoryBlock, stateLabel: string, isDiagnostic: boolean) => {
     const cellId = deadBlockCellId(block.id);
+    const changeKind = changedCells.get(cellId);
     const ariaLabel = [
       block.name ?? `${block.allocator ?? 'malloc'} (${m.memory_bytes({ count: block.size })})`,
       block.address,
       stateLabel,
+      ...(changeKind !== undefined ? [changeStateLabel(changeKind)] : []),
       ...(isDiagnostic ? [m.memory_state_diagnostic()] : []),
     ]
       .filter(Boolean)
@@ -1145,6 +1200,7 @@ export function MemoryViewModal({
         stateLabel={stateLabel}
         detailed={detailed}
         diagnostic={isDiagnostic}
+        {...(changeKind !== undefined && { changeKind })}
         pointerTarget={targetCellIds.has(cellId)}
         interaction={makeInteraction(cellId, ariaLabel)}
       />
@@ -1367,7 +1423,7 @@ export function MemoryViewModal({
 
     const { block, box, cellKind } = activeCell;
     const isDiagnostic = block.id === diagnosticBlockId;
-    const isChanged = changedCells.has(activeCell.id);
+    const changeKind = changedCells.get(activeCell.id);
     const labelText =
       cellKind === 'dead'
         ? (block.name ?? block.allocator ?? 'malloc')
@@ -1386,7 +1442,7 @@ export function MemoryViewModal({
     }
     if (box?.kind === 'unwritten') states.push(m.memory_state_unwritten());
     if (box?.pointer?.kind === 'invalid') states.push(m.memory_invalid_pointer());
-    if (isChanged) states.push(m.memory_state_changed());
+    if (changeKind !== undefined) states.push(changeStateLabel(changeKind));
     if (isDiagnostic) states.push(m.memory_state_diagnostic());
 
     return (

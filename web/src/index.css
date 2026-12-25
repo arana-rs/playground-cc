@@ -61,7 +61,9 @@
   );
   --mem-scope-active: color-mix(in srgb, var(--syntax-keyword) 75%, var(--foreground));
   --mem-type: color-mix(in srgb, var(--syntax-type) 80%, var(--muted-foreground));
-  --mem-changed: color-mix(in srgb, var(--tn-day-orange) 82%, var(--foreground));
+  --mem-init: var(--tn-day-green);
+  --mem-modified: #9c7a1c;
+  --mem-dangling: #c25d14;
   --mem-target: color-mix(in srgb, var(--tn-day-blue) 85%, var(--foreground));
   --mem-tape-line: color-mix(in srgb, var(--muted-foreground) 28%, transparent);
   --mem-tape-hatch: color-mix(in srgb, var(--muted-foreground) 16%, transparent);
@@ -109,7 +111,9 @@
   --mem-label-field: color-mix(in srgb, var(--syntax-string) 68%, var(--syntax-number));
   --mem-scope-active: var(--syntax-keyword);
   --mem-type: color-mix(in srgb, var(--syntax-type) 82%, var(--muted-foreground));
-  --mem-changed: var(--tn-night-orange);
+  --mem-init: var(--tn-night-green);
+  --mem-modified: #e0af68;
+  --mem-dangling: #f08843;
   --mem-target: var(--tn-night-cyan);
   --mem-tape-line: color-mix(in srgb, var(--muted-foreground) 22%, transparent);
   --mem-tape-hatch: color-mix(in srgb, var(--muted-foreground) 14%, transparent);
@@ -346,21 +350,52 @@
 }
 
 .mem-box-diagnostic {
-  background-color: color-mix(in srgb, var(--destructive) 14%, var(--background));
-  border-color: var(--destructive);
+  background-color: color-mix(in srgb, var(--destructive) 10%, var(--background));
+  border-color: color-mix(in srgb, var(--destructive) 66%, var(--border));
+}
+
+.mem-box-invalid {
+  border-color: color-mix(in srgb, var(--destructive) 60%, var(--border));
 }
 
 .mem-type {
   color: var(--mem-type);
 }
 
-.mem-box-changed {
-  background-color: color-mix(in srgb, var(--mem-changed) 14%, var(--background));
-  border-color: var(--mem-changed);
+.mem-box-initialized {
+  background-color: color-mix(in srgb, var(--mem-init) 8%, var(--background));
+  border-color: color-mix(in srgb, var(--mem-init) 52%, var(--border));
 }
 
-.mem-changed-dot {
-  background-color: var(--mem-changed);
+.mem-dot-initialized {
+  background-color: color-mix(in srgb, var(--mem-init) 72%, var(--background));
+}
+
+.mem-box-modified {
+  background-color: color-mix(in srgb, var(--mem-modified) 9%, var(--background));
+  border-color: color-mix(in srgb, var(--mem-modified) 54%, var(--border));
+}
+
+.mem-dot-modified {
+  background-color: color-mix(in srgb, var(--mem-modified) 75%, var(--background));
+}
+
+.mem-box-deleted {
+  background-color: color-mix(in srgb, var(--destructive) 8%, var(--background));
+  border-color: color-mix(in srgb, var(--destructive) 52%, var(--border));
+}
+
+.mem-dot-deleted {
+  background-color: color-mix(in srgb, var(--destructive) 70%, var(--background));
+}
+
+.mem-box-dangling {
+  background-color: color-mix(in srgb, var(--mem-dangling) 9%, var(--background));
+  border-color: color-mix(in srgb, var(--mem-dangling) 56%, var(--border));
+}
+
+.mem-dot-dangling {
+  background-color: color-mix(in srgb, var(--mem-dangling) 75%, var(--background));
 }
 
 .mem-box-padding {
@@ -369,26 +404,26 @@
 }
 
 .mem-box-target {
-  background-color: color-mix(in srgb, var(--mem-target) 16%, var(--background));
-  border-color: var(--mem-target);
-  outline: 2px solid var(--mem-target);
+  background-color: color-mix(in srgb, var(--mem-target) 10%, var(--background));
+  border-color: color-mix(in srgb, var(--mem-target) 55%, var(--border));
+  outline: 2px solid color-mix(in srgb, var(--mem-target) 55%, var(--background));
   outline-offset: -1px;
 }
 
 .mem-box-target-ring {
-  outline: 2px solid var(--mem-target);
+  outline: 2px solid color-mix(in srgb, var(--mem-target) 55%, var(--background));
   outline-offset: -1px;
 }
 
 .mem-box-source {
-  outline: 2px dashed var(--mem-target);
+  outline: 2px dashed color-mix(in srgb, var(--mem-target) 58%, var(--background));
   outline-offset: -1px;
 }
 
 .mem-section-target {
-  background-color: color-mix(in srgb, var(--mem-target) 14%, var(--background));
+  background-color: color-mix(in srgb, var(--mem-target) 10%, var(--background));
   color: var(--mem-target);
-  box-shadow: inset 0 0 0 1px var(--mem-target);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mem-target) 55%, var(--background));
 }
 
 /* Hide horizontal scrollbars on memory strips while keeping wheel, touch, and keyboard scroll. */
