@@ -11,6 +11,7 @@ export type PPTokenKind =
   | 'punctuator'
   | 'header'
   | 'history'
+  | 'debug_scope'
   | 'other'
   | 'eof';
 
@@ -216,6 +217,19 @@ export class Lexer {
     const char = text.charAt(start);
     if (isDigit(char) || (char === '.' && isDigit(text.charAt(start + 1)))) {
       return this.#token('number', start, this.#numberEnd(start));
+    }
+    if (this.#debug && char === "'") {
+      let close = start + 1;
+      while (close < text.length && text.charAt(close) !== "'" && text.charAt(close) !== '\n') {
+        close++;
+      }
+      if (close > start + 1 && text.charAt(close) === "'") {
+        let after = close + 1;
+        while (text.charAt(after) === ' ' || text.charAt(after) === '\t') after++;
+        if (text.charAt(after) === ':' && text.charAt(after + 1) === ':') {
+          return this.#token('debug_scope', start, close + 1);
+        }
+      }
     }
     if (char === '"' || char === "'") return this.#literal(start, start);
     if (this.#debug) {

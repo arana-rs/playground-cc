@@ -57,7 +57,7 @@ export function RangeLink({ range, onReveal }: { range: Range; onReveal: (range:
       className="cursor-pointer rounded-sm underline underline-offset-2 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
       onClick={() => onReveal(range)}
     >
-      {rangeText(range)}
+      <Visible text={rangeText(range)} />
     </button>
   );
 }

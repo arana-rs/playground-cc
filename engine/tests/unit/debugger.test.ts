@@ -1525,4 +1525,407 @@ describe('DebugSession', () => {
       }
     });
   });
+
+  describe('multi-file debugging (0.9)', () => {
+    it('defaults to the file defining main before run and supports file:line / file:func / list', () => {
+      const files = [
+        {
+          name: 'shared.h',
+          text: [
+            '#ifndef SHARED_H',
+            '#define SHARED_H',
+            'extern int ext_total;',
+            'extern int ext_arr[];',
+            'int compute(int v);',
+            '#endif',
+          ].join('\n'),
+        },
+        {
+          name: 'my-mod.c',
+          text: [
+            '#include "shared.h"',
+            '#include <stddef.h>',
+            '#define TAG 20',
+            'typedef long Num;',
+            'struct Box { int a; int b; };',
+            'int ext_total = 5;',
+            'int ext_arr[3] = { 10, 20, 30 };',
+            'static int secret = 100;',
+            'static int helper(int x) {',
+            '  int y = x + secret;',
+            '  return y;',
+            '}',
+            'int compute(int v) {',
+            '  Num doubled = v * 2;',
+            '  struct Box b = { .a = 1, .b = 2 };',
+            '  int res = helper((int)doubled + b.b + TAG);',
+            '  return res;',
+            '}',
+          ].join('\n'),
+        },
+        {
+          name: 'main.c',
+          text: [
+            '#include "shared.h"',
+            '#define TAG 7',
+            'typedef int Num;',
+            'static int secret = 1;',
+            'static int helper(int x) {',
+            '  int y = x + secret;',
+            '  return y;',
+            '}',
+            'int main(void) {',
+            '  extern int ext_total;',
+            '  int a = helper(TAG);',
+            '  int b = compute(a);',
+            '  return b + ext_total + ext_arr[1];',
+            '}',
+          ].join('\n'),
+        },
+      ];
+
+      const session = createLoadedSession(files);
+      // Before run, default file is main.c (defines main), even though shared.h and my-mod.c are earlier.
+      const listedMain = findAnswer(cmdPaused(session, 'list 1,3'), 'list');
+      expect(listedMain.lines[0]?.text).toBe('#include "shared.h"');
+      expect(listedMain.lines[1]?.text).toBe('#define TAG 7');
+
+      const listedHeader = findAnswer(cmdPaused(session, 'list shared.h:1,5'), 'list');
+      expect(listedHeader.lines[2]?.text).toBe('extern int ext_total;');
+
+      // `ptype` on file-scoped symbol works before run.
+      const prePtype = findAnswer(cmdPaused(session, "ptype 'my-mod.c'::secret"), 'ptype');
+      expect(prePtype.typeText).toBe('int');
+
+      // Current file (`main.c`) has its own `static helper`, so `break helper` / `list helper` prefer it;
+      // `file.c:func` selects a specific file's `static` function.
+      const bpDefaultHelper = findAnswer(cmdPaused(session, 'break helper'), 'breakpoint_set');
+      expect(bpDefaultHelper.range?.file).toBe('main.c');
+      expect(bpDefaultHelper.range?.start.line).toBe(6);
+      const listDefaultHelper = findAnswer(cmdPaused(session, 'list helper'), 'list');
+      expect(listDefaultHelper.lines.some((l) => l.text.includes('x + secret'))).toBe(true);
+      cmdPaused(session, 'delete 1');
+
+      const bpModHelper = findAnswer(
+        cmdPaused(session, "break 'my-mod.c':helper"),
+        'breakpoint_set',
+      );
+      expect(bpModHelper.range?.file).toBe('my-mod.c');
+      expect(bpModHelper.range?.start.line).toBe(10);
+
+      const bpMainHelper = findAnswer(cmdPaused(session, 'break main.c:helper'), 'breakpoint_set');
+      expect(bpMainHelper.range?.file).toBe('main.c');
+      expect(bpMainHelper.range?.start.line).toBe(6);
+
+      // `start` pauses at main.c:11.
+      const startStop = cmdRunToPause(session, 'start');
+      expect(startStop.location?.file).toBe('main.c');
+      expect(startStop.location?.start.line).toBe(11);
+
+      // `info locals` skips block-scope `extern int ext_total;`.
+      const localsMain = findAnswer(cmdPaused(session, 'info locals'), 'locals');
+      expect(localsMain.entries.map((e) => e.name)).not.toContain('ext_total');
+
+      // Per-TU macros, typedefs, and offsetof isolation in main.c.
+      expect(findAnswer(cmdPaused(session, 'print TAG'), 'value').value).toEqual({
+        kind: 'int',
+        text: '7',
+      });
+      expect(findAnswer(cmdPaused(session, 'ptype Num'), 'ptype').typeText).toBe('int');
+      expectErrorCode(cmdPaused(session, 'print offsetof(struct Box, b)'), 'syntax_error');
+      // Incomplete `extern int ext_arr[];` resolves to completed int[3] type.
+      expect(findAnswer(cmdPaused(session, 'print ext_arr[2]'), 'value').value).toEqual({
+        kind: 'int',
+        text: '30',
+      });
+      // Quoted file-scope lookup and error cases.
+      expect(findAnswer(cmdPaused(session, "print 'my-mod.c'::secret"), 'value').value).toEqual({
+        kind: 'int',
+        text: '100',
+      });
+      expectErrorCode(cmdPaused(session, "print 'missing.c'::secret"), 'no_source_line');
+      expectErrorCode(cmdPaused(session, "print 'my-mod.c'::nope"), 'unknown_symbol');
+
+      // `continue` hits main.c:helper first; advance past `int y = ...;` so `helper::y` is in scope.
+      const hitMainHelper = cmdRunToPause(session, 'continue');
+      expect(hitMainHelper.location?.file).toBe('main.c');
+      cmdRunToPause(session, 'next');
+      expect(findAnswer(cmdPaused(session, 'print helper::y'), 'value').value).toEqual({
+        kind: 'int',
+        text: '8',
+      });
+
+      // Set a watchpoint on `secret` while in main.c, and verify it rebinds to main.c's `secret` across run.
+      cmdPaused(session, 'watch secret');
+
+      // `continue` hits my-mod.c:helper.
+      const hitModHelper = cmdRunToPause(session, 'continue');
+      expect(hitModHelper.location?.file).toBe('my-mod.c');
+      expect(hitModHelper.location?.start.line).toBe(10);
+      cmdRunToPause(session, 'next');
+
+      // In my-mod.c, macros/typedefs/offsetof switch to my-mod.c's TU.
+      expect(findAnswer(cmdPaused(session, 'print TAG'), 'value').value).toEqual({
+        kind: 'int',
+        text: '20',
+      });
+      expect(findAnswer(cmdPaused(session, 'ptype Num'), 'ptype').typeText).toBe('long');
+      expect(
+        findAnswer(cmdPaused(session, 'print offsetof(struct Box, b)'), 'value').value,
+      ).toEqual({ kind: 'int', text: '4' });
+      expect(findAnswer(cmdPaused(session, 'print secret'), 'value').value).toEqual({
+        kind: 'int',
+        text: '100',
+      });
+      expect(findAnswer(cmdPaused(session, 'print main.c::secret'), 'value').value).toEqual({
+        kind: 'int',
+        text: '1',
+      });
+      expect(findAnswer(cmdPaused(session, 'print helper::y'), 'value').value).toEqual({
+        kind: 'int',
+        text: '138',
+      });
+
+      // `set var`, `x`, and `backtrace` across files.
+      cmdPaused(session, 'set var main.c::secret = 9');
+      expect(findAnswer(cmdPaused(session, 'print main.c::secret'), 'value').value).toEqual({
+        kind: 'int',
+        text: '9',
+      });
+      const mem = findAnswer(cmdPaused(session, "x/1dw &'my-mod.c'::secret"), 'examine');
+      expect(mem.lines[0]?.values[0]).toEqual({ kind: 'int', text: '100' });
+
+      const bt = findAnswer(cmdPaused(session, 'backtrace'), 'backtrace');
+      expect(bt.frames.map((f) => [f.function, f.range?.file])).toEqual([
+        ['helper', 'my-mod.c'],
+        ['compute', 'my-mod.c'],
+        ['main', 'main.c'],
+      ]);
+
+      // `up` switches frame to compute (my-mod.c), `up` again switches to main (main.c) and restores main.c scope.
+      cmdPaused(session, 'up 2');
+      expect(findAnswer(cmdPaused(session, 'print TAG'), 'value').value).toEqual({
+        kind: 'int',
+        text: '7',
+      });
+      expect(findAnswer(cmdPaused(session, 'ptype Num'), 'ptype').typeText).toBe('int');
+      expect(findAnswer(cmdPaused(session, 'print secret'), 'value').value).toEqual({
+        kind: 'int',
+        text: '9',
+      });
+
+      // `finish` from my-mod.c:helper returns to compute.
+      cmdPaused(session, 'down 2');
+      const finished = cmdRunToPause(session, 'finish');
+      expect(finished.location?.file).toBe('my-mod.c');
+      expect(finished.location?.start.line).toBe(16);
+    });
+
+    it('rebinds file-scope static watchpoints to their original TU across runs', () => {
+      const files = [
+        {
+          name: 'other.c',
+          text: [
+            'static int count = 10;',
+            'int bump_other(void) {',
+            '  count += 1;',
+            '  return count;',
+            '}',
+          ].join('\n'),
+        },
+        {
+          name: 'main.c',
+          text: [
+            'extern int bump_other(void);',
+            'static int count = 1;',
+            'int main(void) {',
+            '  bump_other();',
+            '  count = 5;',
+            '  return count;',
+            '}',
+          ].join('\n'),
+        },
+      ];
+      const session = createLoadedSession(files);
+      cmdPaused(session, 'break other.c:bump_other');
+      cmdRunToPause(session, 'run');
+      // Watch `other.c`'s `count` while paused inside `other.c`.
+      cmdPaused(session, 'watch count');
+      // Re-run: watchpoint must rebind to `other.c::count` (10 -> 11), not `main.c::count`.
+      cmdPaused(session, 'delete 1');
+      cmdRunToPause(session, 'start');
+      const wpHit = cmdRunToPause(session, 'continue');
+      expect(wpHit.location?.file).toBe('other.c');
+      const hit = findAnswer(wpHit.answers, 'watchpoint_hit');
+      expect(hit.oldValue).toEqual({ kind: 'int', text: '10' });
+      expect(hit.newValue).toEqual({ kind: 'int', text: '11' });
+    });
+
+    it('prefers external function over static when names collide and steps across files', () => {
+      const files = [
+        {
+          name: 'a.c',
+          text: [
+            'static int shared_fn(void) { return 1; }',
+            'extern int helper(void);',
+            'int main(void) {',
+            '  int x = shared_fn();',
+            '  int y = helper();',
+            '  return x + y;',
+            '}',
+          ].join('\n'),
+        },
+        {
+          name: 'b.c',
+          text: [
+            'int shared_fn(void) { return 2; }',
+            'int helper(void) {',
+            '  return shared_fn();',
+            '}',
+          ].join('\n'),
+        },
+      ];
+
+      const session = createLoadedSession(files);
+      const bp = findAnswer(cmdPaused(session, 'break shared_fn'), 'breakpoint_set');
+      expect(bp.range?.file).toBe('b.c');
+
+      const started = cmdRunToPause(session, 'start');
+      expect(started.location?.file).toBe('a.c');
+      const stepped = cmdRunToPause(session, 'step');
+      expect(stepped.location?.file).toBe('a.c');
+      expect(stepped.location?.start.line).toBe(1);
+      const backToMain = cmdRunToPause(session, 'finish');
+      expect(backToMain.location?.file).toBe('a.c');
+      expect(backToMain.location?.start.line).toBe(4);
+      const toY = cmdRunToPause(session, 'next');
+      expect(toY.location?.start.line).toBe(5);
+      const intoHelper = cmdRunToPause(session, 'step');
+      expect(intoHelper.location?.file).toBe('b.c');
+      expect(intoHelper.location?.start.line).toBe(3);
+
+      // `shared_fn` breakpoint targets b.c's external definition, not a.c's static one.
+      const hitExt = cmdRunToPause(session, 'continue');
+      expect(hitExt.location?.file).toBe('b.c');
+      expect(findAnswer(hitExt.answers, 'breakpoint_hit').frame.range?.file).toBe('b.c');
+    });
+
+    it('resolves file-scope declarations from included headers regardless of line numbers', () => {
+      const files = [
+        {
+          name: 'defs.h',
+          text: [
+            '// 1',
+            '// 2',
+            '// 3',
+            '// 4',
+            '// 5',
+            'typedef int MyInt;',
+            'struct S { MyInt v; };',
+            'extern int g_hdr;',
+          ].join('\n'),
+        },
+        {
+          name: 'main.c',
+          text: [
+            '#include "defs.h"',
+            'int g_hdr = 42;',
+            'int main(void) {',
+            '  struct S s = { .v = g_hdr };',
+            '  return s.v;',
+            '}',
+          ].join('\n'),
+        },
+      ];
+
+      const session = createLoadedSession(files);
+      cmdRunToPause(session, 'start');
+      // main.c line 4 is numerically < defs.h lines 6-8, yet header declarations must still resolve.
+      expect(findAnswer(cmdPaused(session, 'print g_hdr'), 'value').value).toEqual({
+        kind: 'int',
+        text: '42',
+      });
+      expect(findAnswer(cmdPaused(session, 'ptype MyInt'), 'ptype').typeText).toBe('int');
+      expect(findAnswer(cmdPaused(session, 'ptype struct S'), 'ptype').typeText).toBe('struct S');
+    });
+
+    it('resolves break/list on .h lines and handles missing header/source lines', () => {
+      const files = [
+        {
+          name: 'helper.h',
+          text: [
+            '#ifndef HELPER_H',
+            '#define HELPER_H',
+            'static int inline_add(int a, int b) {',
+            '  return a + b;',
+            '}',
+            '#endif',
+          ].join('\n'),
+        },
+        {
+          name: 'main.c',
+          text: ['#include "helper.h"', 'int main(void) {', '  return inline_add(2, 3);', '}'].join(
+            '\n',
+          ),
+        },
+      ];
+      const session = createLoadedSession(files);
+      const bp = findAnswer(cmdPaused(session, 'break helper.h:4'), 'breakpoint_set');
+      expect(bp.range?.file).toBe('helper.h');
+      expect(bp.range?.start.line).toBe(4);
+      const hit = cmdRunToPause(session, 'run');
+      expect(hit.location?.file).toBe('helper.h');
+      expect(hit.location?.start.line).toBe(4);
+      expectErrorCode(cmdPaused(session, 'break main.c:999'), 'no_source_line');
+    });
+
+    it('reports ambiguous_function when a static function exists in multiple other files', () => {
+      const files = [
+        {
+          name: 'a.c',
+          text: [
+            'static int dup(void) {',
+            '  int v = 1;',
+            '  return v;',
+            '}',
+            'int call_a(void) { return dup(); }',
+          ].join('\n'),
+        },
+        {
+          name: 'b.c',
+          text: [
+            'static int dup(void) {',
+            '  int v = 2;',
+            '  return v;',
+            '}',
+            'int call_b(void) { return dup(); }',
+          ].join('\n'),
+        },
+        {
+          name: 'main.c',
+          text: [
+            'extern int call_a(void);',
+            'extern int call_b(void);',
+            'int main(void) { return call_a() + call_b(); }',
+          ].join('\n'),
+        },
+      ];
+      const session = createLoadedSession(files);
+      expectErrorCode(cmdPaused(session, 'break dup'), 'ambiguous_function');
+      expectErrorCode(cmdPaused(session, 'list dup'), 'ambiguous_function');
+      cmdRunToPause(session, 'start');
+      expectErrorCode(cmdPaused(session, 'print dup::v'), 'ambiguous_function');
+      const bpA = findAnswer(cmdPaused(session, 'break a.c:dup'), 'breakpoint_set');
+      expect(bpA.range?.file).toBe('a.c');
+      const bpB = findAnswer(cmdPaused(session, 'break b.c:dup'), 'breakpoint_set');
+      expect(bpB.range?.file).toBe('b.c');
+      // Stepping into a.c:dup and past `int v = 1;` resolves `dup::v` to a.c's `dup`.
+      cmdRunToPause(session, 'continue');
+      cmdRunToPause(session, 'next');
+      expect(findAnswer(cmdPaused(session, 'print dup::v'), 'value').value).toEqual({
+        kind: 'int',
+        text: '1',
+      });
+    });
+  });
 });

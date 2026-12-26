@@ -194,4 +194,44 @@ describe('Run', () => {
       expect(truncated.leaks?.entries).toHaveLength(2);
     }
   });
+
+  it('compiles multiple translation units consistently across slice sizes', () => {
+    const files = [
+      {
+        name: 'a.c',
+        text: '#define VAL 10\ntypedef int MyInt;\nstruct S { int x; };\nstatic MyInt helper(void) { return VAL; }\nextern int from_b(void);\nint main(void) { return helper() + from_b(); }\n',
+      },
+      {
+        name: 'b.c',
+        text: '#define VAL 20\ntypedef long MyInt;\nstruct S { long y; };\nstatic MyInt helper(void) { return VAL; }\nint from_b(void) { return (int)helper(); }\n',
+      },
+    ];
+    for (const slice of [1, 3, 1000]) {
+      const run = new Run({ files, limits: LIMITS });
+      let state = run.advance(slice);
+      while (state.state === 'running') state = run.advance(slice);
+      expect(state).toEqual({ state: 'ended', end: { reason: 'exit', status: 30 } });
+    }
+  });
+
+  it('returns name.missing_main when there are no .c files while counting .h bytes', () => {
+    const headerOnly = [{ name: 'only.h', text: 'this is not even valid C!' }];
+    const run = new Run({ files: headerOnly, limits: LIMITS });
+    expect(run.advance(100)).toEqual({
+      state: 'ended',
+      end: { reason: 'diagnostic', diagnostic: { code: 'name.missing_main', args: {} } },
+    });
+
+    const overSource = new Run({ files: headerOnly, limits: { ...LIMITS, source: 5 } });
+    expect(overSource.advance(100)).toEqual({
+      state: 'ended',
+      end: { reason: 'diagnostic', diagnostic: { code: 'limit.source', args: { limit: 5 } } },
+    });
+
+    const empty = new Run({ files: [], limits: LIMITS });
+    expect(empty.advance(100)).toEqual({
+      state: 'ended',
+      end: { reason: 'diagnostic', diagnostic: { code: 'name.missing_main', args: {} } },
+    });
+  });
 });

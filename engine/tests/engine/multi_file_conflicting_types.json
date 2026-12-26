@@ -1,0 +1,12 @@
+{
+  "output": "",
+  "diagnostic": {
+    "code": "type.conflicting_types",
+    "args": { "name": "item" },
+    "range": {
+      "file": "b.c",
+      "start": { "line": 5, "column": 12 },
+      "end": { "line": 5, "column": 16 }
+    }
+  }
+}

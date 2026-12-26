@@ -51,6 +51,8 @@ export type Token = (
   | { kind: 'include'; header: string }
   /** A gdb value-history token (`$`, `$1`, `$$`, `$$2`), emitted only in debug lexer mode. */
   | { kind: 'history'; prev: boolean; index?: number }
+  /** A gdb quoted file scope (`'file.c'`), emitted only in debug lexer mode. */
+  | { kind: 'debug_scope'; name: string }
   | { kind: 'eof' }
 ) & { range: Range };
 
@@ -108,6 +110,8 @@ export class TokenStream {
         return { kind: 'eof', range };
       case 'header':
         return { kind: 'include', header: token.text.slice(1, -1), range };
+      case 'debug_scope':
+        return { kind: 'debug_scope', name: token.text.slice(1, -1), range };
       case 'history': {
         const prev = token.text.startsWith('$$');
         const digits = token.text.slice(prev ? 2 : 1);

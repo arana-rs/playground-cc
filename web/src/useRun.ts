@@ -41,7 +41,7 @@ export type RunStatus =
   | { kind: 'ready' }
   /** `stoppable` once a plain run has lasted {@link STOP_DELAY_MS}; `debug` during a debug session. */
   | { kind: 'running'; stoppable: boolean; waitingInput: boolean; debug?: boolean }
-  | { kind: 'paused'; location?: Range }
+  | { kind: 'paused'; location?: Range; focusLocation?: boolean }
   | { kind: 'exited'; status: number; leaks?: LeakReport }
   | { kind: 'stopped' }
   | { kind: 'diagnostic'; diagnostic: Diagnostic };
@@ -116,6 +116,7 @@ export function useRun(runner: RunControl) {
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const commandTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const commandInFlight = useRef(false);
+  const stopAnswerRef = useRef(false);
 
   const clearCommandTimer = useCallback(() => {
     clearTimeout(commandTimer.current);
@@ -131,13 +132,19 @@ export function useRun(runner: RunControl) {
   );
 
   const start = useCallback(
-    (code: string) => {
+    (files: readonly SourceInput[]) => {
       clearCommandTimer();
       commandInFlight.current = false;
+      stopAnswerRef.current = false;
       setDebugDiagnostic(undefined);
       setDiagnosticReplay(undefined);
-      const files: SourceInput[] = [{ name: 'main.c', text: code }];
-      activeRunReplayRef.current = { files, input: [], endInput: false, readInput: false };
+      const snapshot: SourceInput[] = files.map((file) => ({ name: file.name, text: file.text }));
+      activeRunReplayRef.current = {
+        files: snapshot,
+        input: [],
+        endInput: false,
+        readInput: false,
+      };
       setEntries([]);
       setInputClosed(false);
       setStatus({ kind: 'running', stoppable: false, waitingInput: false });
@@ -149,7 +156,7 @@ export function useRun(runner: RunControl) {
           ),
         STOP_DELAY_MS,
       );
-      runner.run(files, {
+      runner.run(snapshot, {
         output: (text) => setEntries((before) => appendOutput(before, text)),
         waitingInput: () => {
           if (activeRunReplayRef.current !== undefined) {
@@ -183,17 +190,19 @@ export function useRun(runner: RunControl) {
   );
 
   const startDebug = useCallback(
-    (code: string) => {
+    (files: readonly SourceInput[]) => {
       clearTimeout(timer.current);
       clearCommandTimer();
       commandInFlight.current = false;
+      stopAnswerRef.current = false;
       setDebugDiagnostic(undefined);
       activeRunReplayRef.current = undefined;
       setDiagnosticReplay(undefined);
       setEntries([]);
       setInputClosed(false);
       setStatus({ kind: 'running', stoppable: false, waitingInput: false, debug: true });
-      runner.debug([{ name: 'main.c', text: code }], {
+      const snapshot: SourceInput[] = files.map((file) => ({ name: file.name, text: file.text }));
+      runner.debug(snapshot, {
         output: (text) => {
           clearCommandTimer();
           if (commandInFlight.current) {
@@ -221,7 +230,15 @@ export function useRun(runner: RunControl) {
             } else if (item.kind === 'program_killed') {
               setDebugDiagnostic(undefined);
             } else if (item.kind === 'diagnostic') {
+              stopAnswerRef.current = true;
               setDebugDiagnostic(item.diagnostic);
+            } else if (
+              item.kind === 'breakpoint_hit' ||
+              item.kind === 'watchpoint_hit' ||
+              item.kind === 'stopped' ||
+              item.kind === 'frame'
+            ) {
+              stopAnswerRef.current = true;
             }
           }
           setEntries((before) => appendAnswers(before, items));
@@ -229,13 +246,20 @@ export function useRun(runner: RunControl) {
         prompt: (location) => {
           clearCommandTimer();
           commandInFlight.current = false;
+          const focus = stopAnswerRef.current;
+          stopAnswerRef.current = false;
           setInputClosed(false);
-          setStatus({ kind: 'paused', ...(location !== undefined && { location }) });
+          setStatus({
+            kind: 'paused',
+            ...(location !== undefined && { location }),
+            ...(focus && { focusLocation: true }),
+          });
         },
         ended: (end) => {
           clearTimeout(timer.current);
           clearCommandTimer();
           commandInFlight.current = false;
+          stopAnswerRef.current = false;
           setDebugDiagnostic(undefined);
           setStatus(ended(end));
         },
@@ -300,6 +324,7 @@ export function useRun(runner: RunControl) {
       clearTimeout(timer.current);
       clearCommandTimer();
       commandInFlight.current = false;
+      stopAnswerRef.current = false;
       setDebugDiagnostic(undefined);
       activeRunReplayRef.current = undefined;
       setDiagnosticReplay(undefined);

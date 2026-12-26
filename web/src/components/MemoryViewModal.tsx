@@ -2,7 +2,14 @@
 // M5 adds Minimal/Detailed inspection (typedef-preserving types and struct padding), pointer target
 // highlighting without arrows, hover/focus details, change diffing, focus trap + single-tab-stop
 // grid keyboard navigation, full aria-labels, live region announcements, and phone wrapping.
-import type { MemoryBlock, MemoryBox, MemoryPauseState, MemorySnapshot, Range } from 'engine';
+import type {
+  MemoryBlock,
+  MemoryBox,
+  MemoryPauseState,
+  MemorySnapshot,
+  Range,
+  SourceInput,
+} from 'engine';
 import {
   AlertCircle,
   ChevronDown,
@@ -54,6 +61,7 @@ import type { MemoryStepOrigin } from '../useMemoryView';
 import { Visible } from './Console';
 import { Divider } from './Divider';
 import { Editor } from './Editor';
+import { ReadOnlyFileTabs } from './FileTabs';
 import { Button } from './ui/button';
 
 const CODE_SPLIT_START = 40;
@@ -364,18 +372,28 @@ const LABEL_PART_RE = /\[\d+\]|\[\d*…$|\.[A-Za-z_]\w*…?/g;
 
 function MemoryLabel({ label }: { label: string }) {
   const parts: { start: number; text: string; kind: 'base' | 'index' | 'field' }[] = [];
+  const scopeSep = label.indexOf('::');
+  const prefixLen = scopeSep !== -1 ? scopeSep + 2 : 0;
+  if (prefixLen > 0) {
+    parts.push({ start: 0, text: label.slice(0, prefixLen), kind: 'base' });
+  }
+  const rest = label.slice(prefixLen);
   let cursor = 0;
-  for (const match of label.matchAll(LABEL_PART_RE)) {
+  for (const match of rest.matchAll(LABEL_PART_RE)) {
     const start = match.index;
     const text = match[0];
     if (start > cursor) {
-      parts.push({ start: cursor, text: label.slice(cursor, start), kind: 'base' });
+      parts.push({ start: prefixLen + cursor, text: rest.slice(cursor, start), kind: 'base' });
     }
-    parts.push({ start, text, kind: text.startsWith('[') ? 'index' : 'field' });
+    parts.push({
+      start: prefixLen + start,
+      text,
+      kind: text.startsWith('[') ? 'index' : 'field',
+    });
     cursor = start + text.length;
   }
-  if (cursor < label.length) {
-    parts.push({ start: cursor, text: label.slice(cursor), kind: 'base' });
+  if (cursor < rest.length) {
+    parts.push({ start: prefixLen + cursor, text: rest.slice(cursor), kind: 'base' });
   }
   return (
     <>
@@ -745,7 +763,7 @@ function ZeroHeapSlot({
 }
 
 export function MemoryViewModal({
-  code,
+  files,
   busy,
   longStep,
   playing,
@@ -775,7 +793,7 @@ export function MemoryViewModal({
   onStop,
   onClose,
 }: {
-  code: string;
+  files: readonly SourceInput[];
   busy: boolean;
   longStep: boolean;
   playing: boolean;
@@ -816,6 +834,9 @@ export function MemoryViewModal({
   const prevPauseSeqRef = useRef<number>(-1);
 
   const [codeSplit, setCodeSplit] = useState(CODE_SPLIT_START);
+  const [activeFileName, setActiveFileName] = useState<string>(
+    () => location?.file ?? files[0]?.name ?? 'main.c',
+  );
   const [staticOpen, setStaticOpen] = useState(false);
   const [stackOpen, setStackOpen] = useState(true);
   const [heapOpen, setHeapOpen] = useState(true);
@@ -828,6 +849,23 @@ export function MemoryViewModal({
   const [announcement, setAnnouncement] = useState({ text: '', count: 0 });
 
   const detailed = detailLevel === 'detailed';
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: pauseSeq forces following the paused file after manual tab inspection.
+  useEffect(() => {
+    if (location?.file !== undefined && files.some((file) => file.name === location.file)) {
+      setActiveFileName(location.file);
+    }
+  }, [pauseSeq, location?.file, files]);
+
+  const tabItems = useMemo(
+    () => files.map((file) => ({ id: file.name, name: file.name })),
+    [files],
+  );
+  const fileNames = useMemo(() => files.map((file) => file.name), [files]);
+  const currentFile = files.find((file) => file.name === activeFileName) ?? files[0];
+  const pausedLine =
+    location !== undefined && location.file === currentFile?.name ? location.start.line : undefined;
+
   const openSections = useMemo<Record<SectionKind, boolean>>(
     () => ({ static: staticOpen, stack: stackOpen, heap: heapOpen }),
     [staticOpen, stackOpen, heapOpen],
@@ -1066,7 +1104,7 @@ export function MemoryViewModal({
         pauseState.kind === 'running' &&
         location !== undefined
       ) {
-        text = `${currentStatus}, ${m.memory_step_announced({ line: formatNumber(location.start.line) })}`;
+        text = `${currentStatus}, ${m.memory_step_announced({ file: location.file, line: formatNumber(location.start.line) })}`;
       }
       setAnnouncement((prev) => ({ text, count: prev.count + 1 }));
     } else if (pauseSeq !== prevPauseSeqRef.current) {
@@ -1074,7 +1112,10 @@ export function MemoryViewModal({
       if (stepOrigin === 'manual' && !playing && !waitingInput && !longStep) {
         const text =
           location !== undefined
-            ? m.memory_step_announced({ line: formatNumber(location.start.line) })
+            ? m.memory_step_announced({
+                file: location.file,
+                line: formatNumber(location.start.line),
+              })
             : currentStatus;
         setAnnouncement((prev) => ({ text, count: prev.count + 1 }));
       }
@@ -1258,8 +1299,13 @@ export function MemoryViewModal({
           titleClassName={isDiagnostic ? 'text-destructive' : 'text-foreground'}
           meta={
             block.location !== undefined && (
-              <span className="text-muted-foreground">
-                {m.memory_line({ line: formatNumber(block.location.start.line) })}
+              <span className="font-mono text-muted-foreground">
+                <Visible
+                  text={m.memory_line({
+                    file: block.location.file,
+                    line: String(block.location.start.line),
+                  })}
+                />
               </span>
             )
           }
@@ -1287,8 +1333,13 @@ export function MemoryViewModal({
           titleClassName={active ? 'mem-scope-active' : 'text-foreground'}
           meta={
             frame.location !== undefined && (
-              <span className="text-muted-foreground">
-                {m.memory_line({ line: formatNumber(frame.location.start.line) })}
+              <span className="font-mono text-muted-foreground">
+                <Visible
+                  text={m.memory_line({
+                    file: frame.location.file,
+                    line: String(frame.location.start.line),
+                  })}
+                />
               </span>
             )
           }
@@ -1353,8 +1404,13 @@ export function MemoryViewModal({
           <>
             <span className="text-muted-foreground">{m.memory_bytes({ count: block.size })}</span>
             {block.location !== undefined && (
-              <span className="text-muted-foreground">
-                {m.memory_line({ line: formatNumber(block.location.start.line) })}
+              <span className="font-mono text-muted-foreground">
+                <Visible
+                  text={m.memory_line({
+                    file: block.location.file,
+                    line: String(block.location.start.line),
+                  })}
+                />
               </span>
             )}
             {!block.alive && (
@@ -1553,13 +1609,22 @@ export function MemoryViewModal({
             className="flex min-h-0 min-w-0 shrink-0 flex-col"
             style={phone ? { height: `${codeSplit}%` } : { width: `${codeSplit}%` }}
           >
+            {tabItems.length > 0 && (
+              <ReadOnlyFileTabs
+                files={tabItems}
+                activeId={currentFile?.name ?? ''}
+                onSelect={setActiveFileName}
+              />
+            )}
             <div className="min-h-0 flex-1">
               <Editor
-                initial={code}
+                fileId={currentFile?.name ?? 'main.c'}
+                fileIds={fileNames}
+                initial={currentFile?.text ?? ''}
                 label={m.memory_code_label()}
                 readOnly={true}
                 marker={undefined}
-                pausedLine={location?.start.line}
+                {...(pausedLine !== undefined && { pausedLine })}
                 onChange={() => {}}
               />
             </div>
@@ -1811,7 +1876,9 @@ export function MemoryViewModal({
           <div className="flex shrink-0 flex-wrap items-center gap-1.5">
             {location !== undefined && (
               <span className="mr-1 font-mono text-xs text-muted-foreground">
-                {`${location.file}:${location.start.line}:${location.start.column}`}
+                <Visible
+                  text={`${location.file}:${location.start.line}:${location.start.column}`}
+                />
               </span>
             )}
             <select

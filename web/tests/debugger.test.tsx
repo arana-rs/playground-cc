@@ -295,7 +295,7 @@ describe('Editor paused line, diagnostics, and links', () => {
       ]);
       runner.lastDebug.prompt?.(target);
     });
-    fireEvent.click(screen.getByRole('button', { name: 'line 1, column 1' }));
+    fireEvent.click(screen.getByRole('button', { name: 'main.c, line 1, column 1' }));
     expect(view.state.selection.main.from).toBe(0);
     expect(view.state.selection.main.to).toBe(8);
   });
@@ -319,7 +319,7 @@ describe('Editor paused line, diagnostics, and links', () => {
       runner.lastDebug.prompt?.(target);
     });
     const cmdInput = screen.getByRole('textbox', { name: 'Debugger command' });
-    fireEvent.click(screen.getByRole('button', { name: 'line 1, column 1' }));
+    fireEvent.click(screen.getByRole('button', { name: 'main.c, line 1, column 1' }));
 
     const codeTab = screen.getByRole('tab', { name: 'Code' });
     expect(codeTab.getAttribute('aria-selected')).toBe('true');
@@ -447,7 +447,7 @@ describe('Debugger syntax highlighting', () => {
     expect(answers).toHaveLength(3);
 
     const bp = answers[0] as HTMLElement;
-    expect(bp.textContent).toBe('Breakpoint 1, main () line 5, column 35\tint x = 42;');
+    expect(bp.textContent).toBe('Breakpoint 1, main () main.c, line 5, column 35\tint x = 42;');
     expect(bp.querySelector('.dbg-syn-function')?.textContent).toBe('main');
     expect(bp.querySelector('.dbg-line-num')?.textContent).toBe('5');
     expect(bp.querySelector('.dbg-syn-type')?.textContent).toBe('int');
@@ -455,7 +455,7 @@ describe('Debugger syntax highlighting', () => {
 
     const stopped = answers[1] as HTMLElement;
     expect(stopped.textContent).toBe(
-      'main () line 6, column 36\treturn x;Value returned is $1 = 7',
+      'main () main.c, line 6, column 36\treturn x;Value returned is $1 = 7',
     );
     expect(stopped.querySelector('.dbg-syn-keyword')?.textContent).toBe('return');
     expect(stopped.querySelector('.dbg-syn-preprocessor')?.textContent).toBe('$1');
@@ -612,5 +612,118 @@ describe('Debugger syntax highlighting', () => {
     const help = answers[5] as HTMLElement;
     expect(help.textContent).toBe('print[/f] EXPR (p) — Evaluate and print an expression.');
     expect(help.querySelector('.dbg-cmd')?.textContent).toBe('print[/f] EXPR (p)');
+  });
+});
+
+describe('Multi-file debugging', () => {
+  const addTab = (name: string, text: string, container: HTMLElement) => {
+    fireEvent.click(screen.getByRole('button', { name: 'Add file' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'New file name' }), {
+      target: { value: name },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+    const view = EditorView.findFromDOM(container.querySelector('.cm-editor') as HTMLElement);
+    act(() => {
+      view?.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } });
+    });
+  };
+
+  it('passes all files to Debug, auto-switches tabs on pause/stop, and respects manual browsing', () => {
+    const { runner, container, debugButton, submitCommand } = setup();
+    addTab('helper.h', 'int helper(void);\n', container);
+    addTab('helper.c', 'int helper(void) {\nreturn 42;\n}\n', container);
+    fireEvent.click(screen.getByRole('tab', { name: 'main.c' }));
+
+    fireEvent.click(debugButton());
+    expect(runner.debugs[0]?.files).toEqual([
+      expect.objectContaining({ name: 'main.c' }),
+      { name: 'helper.h', text: 'int helper(void);\n' },
+      { name: 'helper.c', text: 'int helper(void) {\nreturn 42;\n}\n' },
+    ]);
+
+    const helperLoc: Range = {
+      file: 'helper.c',
+      start: { line: 2, column: 1 },
+      end: { line: 2, column: 11 },
+    };
+    const mainLoc: Range = {
+      file: 'main.c',
+      start: { line: 23, column: 3 },
+      end: { line: 23, column: 10 },
+    };
+
+    // Pause in helper.c switches the tab, moves .cm-pausedLine, and announces file name.
+    act(() => runner.lastDebug.prompt?.(helperLoc));
+    expect(screen.getByRole('tab', { name: 'helper.c' }).getAttribute('aria-selected')).toBe(
+      'true',
+    );
+    expect(container.querySelector('.cm-pausedLine')?.textContent).toContain('return 42;');
+    expect(document.querySelector('[data-announcer]')?.textContent).toBe(
+      'Paused (helper.c, line 2, column 1)',
+    );
+
+    // Manually inspecting helper.h survives a non-motion command (e.g. `print`) at the same location.
+    fireEvent.click(screen.getByRole('tab', { name: 'helper.h' }));
+    expect(screen.getByRole('tab', { name: 'helper.h' }).getAttribute('aria-selected')).toBe(
+      'true',
+    );
+    submitCommand('print 1');
+    act(() => {
+      runner.lastDebug.answers?.([
+        { kind: 'value', historyIndex: 1, value: { kind: 'int', text: '1' } },
+      ]);
+      runner.lastDebug.prompt?.(helperLoc);
+    });
+    expect(screen.getByRole('tab', { name: 'helper.h' }).getAttribute('aria-selected')).toBe(
+      'true',
+    );
+
+    // A frame/stop answer switches back to helper.c even when the location is unchanged.
+    submitCommand('frame 0');
+    act(() => {
+      runner.lastDebug.answers?.([
+        {
+          kind: 'frame',
+          frame: { index: 0, function: 'helper', range: helperLoc },
+        },
+      ]);
+      runner.lastDebug.prompt?.(helperLoc);
+    });
+    expect(screen.getByRole('tab', { name: 'helper.c' }).getAttribute('aria-selected')).toBe(
+      'true',
+    );
+
+    // Stepping back to main.c switches back to main.c.
+    act(() => runner.lastDebug.prompt?.(mainLoc));
+    expect(screen.getByRole('tab', { name: 'main.c' }).getAttribute('aria-selected')).toBe('true');
+    expect(container.querySelector('.cm-pausedLine')?.textContent).toContain('names');
+
+    // Clicking a backtrace range link for helper.c switches tabs and selects the span.
+    act(() => {
+      runner.lastDebug.answers?.([
+        {
+          kind: 'backtrace',
+          total: 2,
+          selected: 0,
+          frames: [
+            { index: 0, function: 'main', range: mainLoc },
+            { index: 1, function: 'helper', range: helperLoc },
+          ],
+        },
+      ]);
+      runner.lastDebug.prompt?.(mainLoc);
+    });
+    fireEvent.click(
+      screen.getAllByRole('button', { name: 'helper.c, line 2, column 1' }).at(-1) as HTMLElement,
+    );
+    expect(screen.getByRole('tab', { name: 'helper.c' }).getAttribute('aria-selected')).toBe(
+      'true',
+    );
+    const view = EditorView.findFromDOM(
+      container.querySelector('.cm-editor') as HTMLElement,
+    ) as EditorView;
+    expect(view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to)).toBe(
+      'return 42;',
+    );
   });
 });

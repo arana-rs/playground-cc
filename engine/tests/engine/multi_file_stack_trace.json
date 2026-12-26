@@ -1,0 +1,33 @@
+{
+  "output": "",
+  "diagnostic": {
+    "code": "ub.division_by_zero",
+    "args": {},
+    "range": {
+      "file": "helper.c",
+      "start": { "line": 2, "column": 10 },
+      "end": { "line": 2, "column": 16 }
+    },
+    "stack": {
+      "frames": [
+        {
+          "function": "divide_by",
+          "range": {
+            "file": "helper.c",
+            "start": { "line": 2, "column": 10 },
+            "end": { "line": 2, "column": 16 }
+          }
+        },
+        {
+          "function": "main",
+          "range": {
+            "file": "main.c",
+            "start": { "line": 4, "column": 10 },
+            "end": { "line": 4, "column": 22 }
+          }
+        }
+      ],
+      "total": 2
+    }
+  }
+}

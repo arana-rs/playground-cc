@@ -215,7 +215,7 @@ describe('phones', () => {
         },
       }),
     );
-    fireEvent.click(screen.getByRole('button', { name: 'line 2, column 1' }));
+    fireEvent.click(screen.getByRole('button', { name: 'main.c, line 2, column 1' }));
     expect(screen.getByRole('tab', { name: 'Code' }).getAttribute('aria-selected')).toBe('true');
     expect(view.state.selection.main.from).toBe(view.state.doc.line(2).from);
     fireEvent.keyDown(screen.getByRole('tab', { name: 'Code' }), { key: 'ArrowRight' });
@@ -230,7 +230,7 @@ describe('phones', () => {
       view.dispatch({ changes: { from: 0, insert: '// kept\n' } });
     });
     act(() => setMedia(PHONE, false));
-    expect(screen.queryByRole('tablist')).toBeNull();
+    expect(screen.queryByRole('tablist', { name: 'Code and console' })).toBeNull();
     expect(screen.getByRole('textbox', { name: 'Code' }).textContent).toContain('// kept');
   });
 
@@ -394,18 +394,23 @@ describe('saving the code', () => {
     act(() => {
       window.dispatchEvent(new Event('pagehide'));
     });
-    expect(JSON.parse(localStorage.getItem(CODE_KEY) ?? '{}')).toEqual({ code: '// pending edit' });
+    expect(JSON.parse(localStorage.getItem(CODE_KEY) ?? '{}')).toEqual({
+      files: [{ name: 'main.c', text: '// pending edit' }],
+      active: 'main.c',
+    });
 
     // A second untouched tab sees another tab's update in localStorage and must not overwrite it.
     const untouched = reload();
-    localStorage.setItem(CODE_KEY, JSON.stringify({ code: '// newer from other tab' }));
+    const otherTab = {
+      files: [{ name: 'main.c', text: '// newer from other tab' }],
+      active: 'main.c',
+    };
+    localStorage.setItem(CODE_KEY, JSON.stringify(otherTab));
     act(() => {
       window.dispatchEvent(new Event('pagehide'));
     });
     expect(untouched.view.state.doc.toString()).toBe('// pending edit');
-    expect(JSON.parse(localStorage.getItem(CODE_KEY) ?? '{}')).toEqual({
-      code: '// newer from other tab',
-    });
+    expect(JSON.parse(localStorage.getItem(CODE_KEY) ?? '{}')).toEqual(otherTab);
   });
 
   it('restores an empty editor and replaces unreadable saved data with the starter program', () => {

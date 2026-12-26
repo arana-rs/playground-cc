@@ -192,9 +192,9 @@ test.describe('the page', () => {
     );
     await page.getByRole('button', { name: 'Run' }).click();
     await expect(consoleRegion(page).locator('.overflow-auto')).toHaveText(
-      'Program exited with status 0.Memory leak: 1 block not freed (16 bytes).16 bytes allocated at line 3, column 11',
+      'Program exited with status 0.Memory leak: 1 block not freed (16 bytes).16 bytes allocated at main.c, line 3, column 11',
     );
-    await page.getByRole('button', { name: 'line 3, column 11' }).click();
+    await page.getByRole('button', { name: 'main.c, line 3, column 11' }).click();
     await expect(page.locator('.cm-content')).toBeFocused();
     const selected = await page.evaluate(() => window.getSelection()?.toString() ?? '');
     expect(selected).toBe('malloc(16)');
@@ -232,7 +232,7 @@ test.describe('the page', () => {
   test('shows a diagnostic in the console and its marker in the editor', async ({ page }) => {
     await setCode(page, 'int main(void) {\nint zero = 0;\nreturn 1 / zero;\n}\n');
     await page.keyboard.press('ControlOrMeta+Enter');
-    await expect(consoleRegion(page)).toContainText('Division by zero. line 3, column 8');
+    await expect(consoleRegion(page)).toContainText('Division by zero. main.c, line 3, column 8');
     await expect(page.locator('.cm-lintRange-error')).toHaveText('1 / zero');
   });
 
@@ -310,6 +310,12 @@ test.describe('the page', () => {
     await expect(stepBack).toBeDisabled();
     await expect(stepForward).toBeEnabled();
     await expect(dialog.locator('header')).toContainText('Paused');
+    await expect(dialog.getByRole('tab', { name: 'main.c' })).toBeVisible();
+    await expect(dialog.getByRole('tab', { name: 'main.c' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    await expect(dialog).toContainText('main.c:23');
     await expect(dialog.locator('footer')).toContainText('main.c:23:');
 
     await stepForward.click();
@@ -325,5 +331,92 @@ test.describe('the page', () => {
     await expect(dialog).toBeHidden();
     await expect(memoryButton).toBeEnabled();
     await expect(runButton).toBeEnabled();
+  });
+
+  test('runs, views memory, jumps via cross-file diagnostic link, and persists a multi-file program', async ({
+    page,
+  }) => {
+    const addFile = async (name: string, code: string) => {
+      await page.getByRole('button', { name: 'Add file' }).click();
+      await page.getByRole('textbox', { name: 'New file name' }).fill(name);
+      await page.getByRole('button', { name: 'Create' }).click();
+      await setCode(page, code);
+    };
+
+    await addFile(
+      'math_util.h',
+      '#ifndef MATH_UTIL_H\n#define MATH_UTIL_H\nint compute(int x);\n#endif\n',
+    );
+    await addFile(
+      'math_util.c',
+      '#include "math_util.h"\nint compute(int x) {\nreturn 100 / x;\n}\n',
+    );
+    await page.getByRole('tab', { name: 'main.c' }).click();
+    await setCode(
+      page,
+      '#include <stdio.h>\n#include "math_util.h"\nint main(void) {\nprintf("ok=%d\\n", compute(5));\nreturn 0;\n}\n',
+    );
+
+    await page.getByRole('button', { name: 'Run' }).click();
+    await expect(consoleRegion(page).locator('.overflow-auto')).toHaveText(
+      'ok=20\nProgram exited with status 0.',
+    );
+
+    await page.getByRole('button', { name: 'Memory' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Memory view' });
+    await expect(dialog).toBeVisible();
+    for (const name of ['main.c', 'math_util.h', 'math_util.c']) {
+      await expect(dialog.getByRole('tab', { name })).toBeVisible();
+    }
+    await expect(dialog.getByRole('tab', { name: 'main.c' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    await expect(dialog).toContainText('main.c:4');
+
+    await dialog.getByRole('button', { name: 'Step forward' }).click();
+    await expect(dialog.getByRole('tab', { name: 'math_util.c' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    await expect(dialog.locator('footer')).toContainText('math_util.c:3:');
+    await expect(dialog).toContainText('math_util.c:3');
+
+    await dialog.getByRole('button', { name: 'Close' }).click();
+    await expect(dialog).toBeHidden();
+
+    await setCode(
+      page,
+      '#include <stdio.h>\n#include "math_util.h"\nint main(void) {\nprintf("ok=%d\\n", compute(0));\nreturn 0;\n}\n',
+    );
+    await page.getByRole('button', { name: 'Run' }).click();
+    await expect(consoleRegion(page)).toContainText(
+      'Division by zero. math_util.c, line 3, column 8',
+    );
+    await page.getByRole('button', { name: 'math_util.c, line 3, column 8' }).first().click();
+    await expect(page.getByRole('tab', { name: 'math_util.c' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    await expect(page.locator('.cm-content')).toBeFocused();
+    const selected = await page.evaluate(() => window.getSelection()?.toString() ?? '');
+    expect(selected).toBe('100 / x');
+    await expect(page.locator('.cm-lintRange-error')).toHaveText('100 / x');
+
+    await expect
+      .poll(() => page.evaluate(() => localStorage.getItem('playground-cc.code')))
+      .toContain('math_util.c');
+    await expect
+      .poll(() => page.evaluate(() => localStorage.getItem('playground-cc.code')))
+      .toContain('compute(0)');
+    await page.reload();
+    for (const name of ['main.c', 'math_util.h', 'math_util.c']) {
+      await expect(page.getByRole('tab', { name })).toBeVisible();
+    }
+    await expect(page.getByRole('tab', { name: 'math_util.c' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    await expect(page.getByRole('textbox', { name: 'Code' })).toContainText('return 100 / x;');
   });
 });

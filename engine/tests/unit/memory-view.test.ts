@@ -229,4 +229,139 @@ int main(void) {
       expect(drainOutput(on.session)).toBe('got=1 n=42\n');
     });
   });
+
+  describe('multi-file memory view (0.9)', () => {
+    const files = [
+      {
+        name: 'other.h',
+        text: [
+          '#ifndef OTHER_H',
+          '#define OTHER_H',
+          'extern int ext_counter;',
+          'int *make_heap_val(int v);',
+          'const char *other_msg(void);',
+          'void touch_other(void);',
+          '#endif',
+        ].join('\n'),
+      },
+      {
+        name: 'other.c',
+        text: [
+          '#include "other.h"',
+          '#include <stdlib.h>',
+          'int ext_counter = 10;',
+          'static int secret = 55;',
+          'static int secret_arr[2] = { 1, 2 };',
+          'int *make_heap_val(int v) {',
+          '  int *p = malloc(sizeof(int));',
+          '  *p = v + secret + secret_arr[1];',
+          '  return p;',
+          '}',
+          'const char *other_msg(void) {',
+          '  return "hi";',
+          '}',
+          'void touch_other(void) {',
+          '  static int calls = 0;',
+          '  calls++;',
+          '  ext_counter += calls;',
+          '}',
+        ].join('\n'),
+      },
+      {
+        name: 'main.c',
+        text: [
+          '#include "other.h"',
+          '#include <stdlib.h>',
+          'static int secret = 7;',
+          'static int *dead_ptr(void) {',
+          '  int gone = 9;',
+          '  return &gone;',
+          '}',
+          'int main(void) {',
+          '  int *d = dead_ptr();',
+          '  int *h = make_heap_val(3);',
+          '  const char *s = other_msg();',
+          '  touch_other();',
+          '  (void)d;',
+          '  (void)s;',
+          '  free(h);',
+          '  return secret;',
+          '}',
+        ].join('\n'),
+      },
+    ];
+
+    it('labels file-scope statics as file.c::name, external globals as name, and function statics as f::count', () => {
+      const session = new MemoryViewSession({ files });
+      const initial = advanceUntilStop(session);
+      expect(initial.state).toBe('paused');
+      let paused = initial as PausedResult;
+
+      while (paused.pauseState.kind === 'running' && paused.location?.start.line !== 15) {
+        paused = stepToPause(session);
+      }
+
+      expect(paused.location?.file).toBe('main.c');
+      expect(paused.location?.start.line).toBe(15);
+
+      const staticNames = paused.memory.staticData.blocks
+        .filter((b) => b.kind === 'global')
+        .map((b) => b.name);
+      expect(staticNames).toContain('ext_counter');
+      expect(staticNames).toContain('other.c::secret');
+      expect(staticNames).toContain('other.c::secret_arr');
+      expect(staticNames).toContain('main.c::secret');
+      expect(staticNames).toContain('touch_other::calls');
+
+      const arrBlock = paused.memory.staticData.blocks.find(
+        (b) => b.name === 'other.c::secret_arr',
+      );
+      expect(arrBlock?.boxes.map((box) => box.label)).toEqual([
+        'other.c::secret_arr[0]',
+        'other.c::secret_arr[1]',
+      ]);
+      expect(arrBlock?.location?.file).toBe('other.c');
+
+      const heapBlock = paused.memory.heap.blocks[0];
+      expect(heapBlock?.location?.file).toBe('other.c');
+      expect(heapBlock?.location?.start.line).toBe(7);
+
+      const stringBlock = paused.memory.staticData.blocks.find((b) => b.kind === 'string');
+      expect(stringBlock?.location?.file).toBe('other.c');
+      expect(stringBlock?.location?.start.line).toBe(12);
+
+      const deadLocal = paused.memory.stack.deadLocals.find((b) => b.name === 'gone');
+      expect(deadLocal?.location?.file).toBe('main.c');
+      expect(deadLocal?.location?.start.line).toBe(5);
+    });
+
+    it('preserves frame file locations and replays identically across multi-file steps', () => {
+      const session = new MemoryViewSession({ files });
+      let paused = advanceUntilStop(session) as PausedResult;
+
+      while (
+        paused.pauseState.kind === 'running' &&
+        !(paused.location?.file === 'other.c' && paused.location?.start.line === 8)
+      ) {
+        paused = stepToPause(session);
+      }
+
+      expect(paused.location?.file).toBe('other.c');
+      expect(paused.location?.start.line).toBe(8);
+      expect(paused.memory.stack.frames.map((f) => [f.function, f.location?.file])).toEqual([
+        ['make_heap_val', 'other.c'],
+        ['main', 'main.c'],
+      ]);
+
+      const targetPause = session.pauseIndex;
+      const savedLocation = paused.location;
+      const savedMemory = paused.memory;
+
+      const replay = new MemoryViewSession({ files, targetPause });
+      const replayed = advanceUntilStop(replay) as PausedResult;
+      expect(replayed.state).toBe('paused');
+      expect(replayed.location).toEqual(savedLocation);
+      expect(replayed.memory).toEqual(savedMemory);
+    });
+  });
 });

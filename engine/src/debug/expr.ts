@@ -44,6 +44,7 @@ import {
   canCompareRelationalPointers,
   canSubtractPointers,
   commonPointerType,
+  compatibleTypes,
   containsConst,
   convertValue,
   decay,
@@ -125,6 +126,7 @@ export interface DebugEvalContext {
   readonly program: Program;
   readonly interpreter?: Interpreter;
   readonly frameIndex: number;
+  readonly tuFile?: string;
   readonly history: readonly HistoryEntry[];
   readonly macros: ReadonlyMap<string, MacroDef>;
   readonly limits: Readonly<Limits>;
@@ -211,19 +213,109 @@ function getStopPosition(ctx: DebugEvalContext): { file?: string; pos?: Position
   return { file: range.file, pos: range.start };
 }
 
+function getTuFile(ctx: DebugEvalContext): string | undefined {
+  return (
+    getSelectedFrame(ctx)?.fn.file ??
+    ctx.tuFile ??
+    ctx.program.main.file ??
+    ctx.program.units[0]?.file
+  );
+}
+
+function completeStaticVariable(program: Program, sym: VariableSymbol): VariableSymbol {
+  if (sym.storage !== 'static' || sym.slot < 0 || isComplete(sym.type)) return sym;
+  const entry = program.statics[sym.slot];
+  if (entry !== undefined && isComplete(entry.type)) {
+    return { ...sym, type: entry.type };
+  }
+  return sym;
+}
+
+function isFileScopeRef(program: Program, scope: string, quoted?: boolean): boolean {
+  return (
+    Boolean(quoted) ||
+    scope.includes('.') ||
+    program.scopes.some((s) => s.parentId === undefined && s.range.file === scope)
+  );
+}
+
+function resolveFileScopeSymbol(
+  program: Program,
+  file: string,
+  name: string,
+  textLimit: number,
+): CheckerSymbol {
+  const root = program.scopes.find((s) => s.parentId === undefined && s.range.file === file);
+  if (root === undefined) {
+    fail('no_source_line', { file: cutText(file, textLimit) });
+  }
+  const entry = root.ordinary.find((e) => e.name === name);
+  if (entry === undefined) {
+    fail('unknown_symbol', { name: cutText(`${file}::${name}`, textLimit) });
+  }
+  return entry.symbol.kind === 'variable'
+    ? completeStaticVariable(program, entry.symbol)
+    : entry.symbol;
+}
+
+function resolveScopedFunction(
+  program: Program,
+  name: string,
+  tuFile: string | undefined,
+  textLimit: number,
+): FunctionSymbol {
+  const defined = program.allFunctions.filter(
+    (fn) => fn.name === name && fn.definition !== undefined,
+  );
+  if (defined.length === 0) {
+    fail('unknown_function', { name: cutText(name, textLimit) });
+  }
+  const ext = defined.find((fn) => fn.storage !== 'static');
+  if (ext !== undefined) return ext;
+  if (tuFile !== undefined) {
+    const local = defined.find((fn) => fn.file === tuFile);
+    if (local !== undefined) return local;
+  }
+  if (defined.length === 1) return defined[0] as FunctionSymbol;
+  fail('ambiguous_function', {
+    name: cutText(name, textLimit),
+    files: cutText(defined.map((fn) => fn.file ?? '').join(', '), textLimit),
+  });
+}
+
 function findActiveScopeChain(
   program: Program,
+  tuFile?: string,
   file?: string,
   pos?: Position,
+  frame?: DebugFrameView,
 ): readonly LexicalScope[] {
-  const root = program.scopes[0];
+  const root =
+    (tuFile !== undefined
+      ? program.scopes.find((s) => s.parentId === undefined && s.range.file === tuFile)
+      : undefined) ?? program.scopes[0];
   if (root === undefined) return [];
-  if (pos === undefined) return [root];
+  if (pos === undefined) {
+    if (frame !== undefined) {
+      const fnScope = program.scopes.find((s) => s.fn === frame.fn);
+      if (fnScope !== undefined) {
+        const chain: LexicalScope[] = [];
+        let cur: LexicalScope | undefined = fnScope;
+        while (cur !== undefined) {
+          chain.push(cur);
+          cur = cur.parentId !== undefined ? program.scopes[cur.parentId] : undefined;
+        }
+        return chain;
+      }
+    }
+    return [root];
+  }
 
-  let best: LexicalScope = root;
+  let best: LexicalScope | undefined;
   let bestDepth = 0;
   for (const scope of program.scopes) {
     if (scope.parentId === undefined) continue;
+    if (frame !== undefined && !scopeBelongsToFunction(program, scope, frame.fn)) continue;
     if (file !== undefined && scope.range.file !== file) continue;
     if (!positionInRange(pos, scope.range)) continue;
     let depth = 0;
@@ -238,6 +330,11 @@ function findActiveScopeChain(
     }
   }
 
+  if (best === undefined) {
+    best =
+      (frame !== undefined ? program.scopes.find((s) => s.fn === frame.fn) : undefined) ?? root;
+  }
+
   const chain: LexicalScope[] = [];
   let cur: LexicalScope | undefined = best;
   while (cur !== undefined) {
@@ -249,15 +346,21 @@ function findActiveScopeChain(
 
 function buildTypedefs(
   program: Program,
+  tuFile?: string,
   file?: string,
   pos?: Position,
+  frame?: DebugFrameView,
 ): ReadonlyMap<string, boolean> {
-  const chain = findActiveScopeChain(program, file, pos);
+  const chain = findActiveScopeChain(program, tuFile, file, pos, frame);
   const map = new Map<string, boolean>();
   for (let i = chain.length - 1; i >= 0; i--) {
     const scope = chain[i] as LexicalScope;
+    const checkPos =
+      scope.parentId !== undefined &&
+      pos !== undefined &&
+      (file === undefined || scope.range.file === file);
     for (const entry of scope.ordinary) {
-      if (pos !== undefined && comparePos(pos, entry.declaredAfter) < 0) continue;
+      if (checkPos && comparePos(pos, entry.declaredAfter) < 0) continue;
       map.set(entry.name, entry.symbol.kind === 'typedef');
     }
   }
@@ -267,20 +370,41 @@ function buildTypedefs(
 function lookupOrdinary(
   program: Program,
   name: string,
+  tuFile?: string,
   file?: string,
   pos?: Position,
+  frame?: DebugFrameView,
 ): CheckerSymbol | undefined {
-  const chain = findActiveScopeChain(program, file, pos);
+  const chain = findActiveScopeChain(program, tuFile, file, pos, frame);
   for (const scope of chain) {
+    const checkPos =
+      scope.parentId !== undefined &&
+      pos !== undefined &&
+      (file === undefined || scope.range.file === file);
     for (const entry of scope.ordinary) {
       if (entry.name !== name) continue;
-      if (pos !== undefined && comparePos(pos, entry.declaredAfter) < 0) continue;
-      return entry.symbol;
+      if (checkPos && comparePos(pos, entry.declaredAfter) < 0) continue;
+      return entry.symbol.kind === 'variable'
+        ? completeStaticVariable(program, entry.symbol)
+        : entry.symbol;
     }
   }
-  // Fall back to program-wide functions for `print func` / `ptype func` when declared later.
+  // Fall back to external globals and external functions across translation units.
+  for (const entry of program.statics) {
+    if (entry.linkage === 'external' && entry.name === name) {
+      return {
+        kind: 'variable',
+        name: entry.name,
+        type: entry.type,
+        storage: 'static',
+        linkage: 'external',
+        slot: entry.slot,
+        range: entry.range ?? dummyRange(),
+      };
+    }
+  }
   const fn = program.functions.get(name);
-  if (fn !== undefined && pos === undefined) return fn;
+  if (fn !== undefined && fn.storage !== 'static') return fn;
   return undefined;
 }
 
@@ -288,14 +412,20 @@ function lookupTag(
   program: Program,
   kind: 'struct' | 'union' | 'enum',
   tag: string,
+  tuFile?: string,
   file?: string,
   pos?: Position,
+  frame?: DebugFrameView,
 ): TagDef | undefined {
-  const chain = findActiveScopeChain(program, file, pos);
+  const chain = findActiveScopeChain(program, tuFile, file, pos, frame);
   for (const scope of chain) {
+    const checkPos =
+      scope.parentId !== undefined &&
+      pos !== undefined &&
+      (file === undefined || scope.range.file === file);
     for (const entry of scope.tags) {
       if (entry.name !== tag || entry.def.kind !== kind) continue;
-      if (pos !== undefined && comparePos(pos, entry.declaredAfter) < 0) continue;
+      if (checkPos && comparePos(pos, entry.declaredAfter) < 0) continue;
       return entry.def;
     }
   }
@@ -331,23 +461,35 @@ function createDebugParser(
 function parseDebugExpression(
   text: string,
   ctx: DebugEvalContext,
+  tuFile?: string,
   file?: string,
   pos?: Position,
+  frame?: DebugFrameView,
 ): Expression {
-  const typedefs = buildTypedefs(ctx.program, file, pos);
+  const typedefs = buildTypedefs(ctx.program, tuFile, file, pos, frame);
   const parser = createDebugParser(text, ctx.macros, ctx.limits.nesting);
-  return parser.parseExpression(typedefs, ctx.program.hasOffsetof);
+  const hasOffsetof =
+    tuFile !== undefined
+      ? (ctx.program.hasOffsetofByFile.get(tuFile) ?? false)
+      : ctx.program.hasOffsetof;
+  return parser.parseExpression(typedefs, hasOffsetof);
 }
 
 function parseDebugTypeName(
   text: string,
   ctx: DebugEvalContext,
+  tuFile?: string,
   file?: string,
   pos?: Position,
+  frame?: DebugFrameView,
 ): TypeName {
-  const typedefs = buildTypedefs(ctx.program, file, pos);
+  const typedefs = buildTypedefs(ctx.program, tuFile, file, pos, frame);
   const parser = createDebugParser(text, ctx.macros, ctx.limits.nesting);
-  return parser.parseTypeName(typedefs, ctx.program.hasOffsetof);
+  const hasOffsetof =
+    tuFile !== undefined
+      ? (ctx.program.hasOffsetofByFile.get(tuFile) ?? false)
+      : ctx.program.hasOffsetof;
+  return parser.parseTypeName(typedefs, hasOffsetof);
 }
 
 function makePointerToBlock(block: Block, offset = 0n): PointerValue {
@@ -368,14 +510,24 @@ function comparisonOp(operator: BinaryOperator): boolean {
 
 class Evaluator {
   readonly #ctx: DebugEvalContext;
+  readonly #tuFile?: string;
   readonly #file?: string;
   readonly #pos?: Position;
+  readonly #frame?: DebugFrameView;
   #depth = 0;
 
-  constructor(ctx: DebugEvalContext, file?: string, pos?: Position) {
+  constructor(
+    ctx: DebugEvalContext,
+    tuFile?: string,
+    file?: string,
+    pos?: Position,
+    frame?: DebugFrameView,
+  ) {
     this.#ctx = ctx;
+    if (tuFile !== undefined) this.#tuFile = tuFile;
     if (file !== undefined) this.#file = file;
     if (pos !== undefined) this.#pos = pos;
+    if (frame !== undefined) this.#frame = frame;
   }
 
   #enter(): void {
@@ -433,7 +585,14 @@ class Evaluator {
       case 'scalar':
         return scalarType(spec.base, { ...(spec.const && { const: true }) });
       case 'typedef_ref': {
-        const sym = lookupOrdinary(this.#ctx.program, spec.name, this.#file, this.#pos);
+        const sym = lookupOrdinary(
+          this.#ctx.program,
+          spec.name,
+          this.#tuFile,
+          this.#file,
+          this.#pos,
+          this.#frame,
+        );
         if (sym?.kind !== 'typedef') {
           fail('unknown_symbol', { name: cutText(spec.name, this.#ctx.limits.text) });
         }
@@ -443,7 +602,15 @@ class Evaluator {
       case 'record': {
         if (spec.items !== undefined) fail('type_error', {});
         if (spec.tag === undefined) fail('type_error', {});
-        const def = lookupTag(this.#ctx.program, spec.recordKind, spec.tag, this.#file, this.#pos);
+        const def = lookupTag(
+          this.#ctx.program,
+          spec.recordKind,
+          spec.tag,
+          this.#tuFile,
+          this.#file,
+          this.#pos,
+          this.#frame,
+        );
         if (def === undefined || (def.kind !== 'struct' && def.kind !== 'union')) {
           fail('unknown_symbol', {
             name: cutText(`${spec.recordKind} ${spec.tag}`, this.#ctx.limits.text),
@@ -454,7 +621,15 @@ class Evaluator {
       case 'enum': {
         if (spec.enumerators !== undefined) fail('type_error', {});
         if (spec.tag === undefined) fail('type_error', {});
-        const def = lookupTag(this.#ctx.program, 'enum', spec.tag, this.#file, this.#pos);
+        const def = lookupTag(
+          this.#ctx.program,
+          'enum',
+          spec.tag,
+          this.#tuFile,
+          this.#file,
+          this.#pos,
+          this.#frame,
+        );
         if (def === undefined || def.kind !== 'enum') {
           fail('unknown_symbol', { name: cutText(`enum ${spec.tag}`, this.#ctx.limits.text) });
         }
@@ -687,7 +862,14 @@ class Evaluator {
       }
 
       case 'name': {
-        const sym = lookupOrdinary(this.#ctx.program, expr.name, this.#file, this.#pos);
+        const sym = lookupOrdinary(
+          this.#ctx.program,
+          expr.name,
+          this.#tuFile,
+          this.#file,
+          this.#pos,
+          this.#frame,
+        );
         if (sym === undefined) {
           fail('unknown_symbol', { name: cutText(expr.name, this.#ctx.limits.text) });
         }
@@ -708,10 +890,34 @@ class Evaluator {
       }
 
       case 'scoped': {
-        const fn = this.#ctx.program.functions.get(expr.scope);
-        if (fn === undefined) {
-          fail('unknown_function', { name: cutText(expr.scope, this.#ctx.limits.text) });
+        if (isFileScopeRef(this.#ctx.program, expr.scope, expr.quoted)) {
+          const sym = resolveFileScopeSymbol(
+            this.#ctx.program,
+            expr.scope,
+            expr.name,
+            this.#ctx.limits.text,
+          );
+          if (sym.kind === 'enum_constant') {
+            return {
+              type: INT_TYPE,
+              value: sym.value,
+              ...(sym.value === 0n && { isNullConstant: true }),
+            };
+          }
+          if (sym.kind === 'function') {
+            return { type: pointerType(scalarType('void')), functionSymbol: sym };
+          }
+          if (sym.kind === 'typedef') {
+            fail('type_error', { name: cutText(expr.name, this.#ctx.limits.text) });
+          }
+          return this.#variableLValue(sym);
         }
+        const fn = resolveScopedFunction(
+          this.#ctx.program,
+          expr.scope,
+          this.#tuFile,
+          this.#ctx.limits.text,
+        );
         const interp = this.#requireInterpreter();
         const frames = interp.debugFrames();
         const selected = frames[this.#ctx.frameIndex];
@@ -728,12 +934,13 @@ class Evaluator {
               return { type: INT_TYPE, value: entry.symbol.value };
             }
             if (entry.symbol.kind !== 'variable') continue;
-            if (entry.symbol.storage === 'static') {
-              foundStatic ??= entry.symbol;
-            } else if (liveFrame?.blocks[entry.symbol.slot]?.alive) {
-              return this.#variableLValue(entry.symbol, liveFrame);
+            const sym = completeStaticVariable(this.#ctx.program, entry.symbol);
+            if (sym.storage === 'static') {
+              foundStatic ??= sym;
+            } else if (liveFrame?.blocks[sym.slot]?.alive) {
+              return this.#variableLValue(sym, liveFrame);
             } else {
-              foundLocal ??= entry.symbol;
+              foundLocal ??= sym;
             }
           }
         }
@@ -1057,7 +1264,11 @@ class Evaluator {
           resultType = usualArithmetic(consDec, altDec);
         } else if (isVoid(consDec) && isVoid(altDec)) {
           resultType = consDec;
-        } else if (isRecord(consDec) && isRecord(altDec) && consDec.def.id === altDec.def.id) {
+        } else if (
+          isRecord(consDec) &&
+          isRecord(altDec) &&
+          compatibleTypes(consDec, altDec, false, undefined, undefined, true)
+        ) {
           resultType = unqualify(consDec);
         } else {
           const commonPtr = commonPointerType(consDec, consNull, altDec, altNull);
@@ -1348,7 +1559,14 @@ class Evaluator {
         case 'string':
           return arrayType(scalarType('char', { const: true }), BigInt(expr.bytes.length + 1));
         case 'name': {
-          const sym = lookupOrdinary(this.#ctx.program, expr.name, this.#file, this.#pos);
+          const sym = lookupOrdinary(
+            this.#ctx.program,
+            expr.name,
+            this.#tuFile,
+            this.#file,
+            this.#pos,
+            this.#frame,
+          );
           if (sym === undefined)
             fail('unknown_symbol', { name: cutText(expr.name, this.#ctx.limits.text) });
           if (sym.kind === 'enum_constant') return INT_TYPE;
@@ -1357,16 +1575,33 @@ class Evaluator {
           return fail('type_error', {});
         }
         case 'scoped': {
-          const fn = this.#ctx.program.functions.get(expr.scope);
-          if (fn === undefined)
-            fail('unknown_function', { name: cutText(expr.scope, this.#ctx.limits.text) });
+          if (isFileScopeRef(this.#ctx.program, expr.scope, expr.quoted)) {
+            const sym = resolveFileScopeSymbol(
+              this.#ctx.program,
+              expr.scope,
+              expr.name,
+              this.#ctx.limits.text,
+            );
+            if (sym.kind === 'enum_constant') return INT_TYPE;
+            if (sym.kind === 'variable') return sym.type;
+            if (sym.kind === 'function') return pointerType(scalarType('void'));
+            return fail('type_error', {});
+          }
+          const fn = resolveScopedFunction(
+            this.#ctx.program,
+            expr.scope,
+            this.#tuFile,
+            this.#ctx.limits.text,
+          );
           for (let i = this.#ctx.program.scopes.length - 1; i >= 0; i--) {
             const scope = this.#ctx.program.scopes[i] as LexicalScope;
             if (!scopeBelongsToFunction(this.#ctx.program, scope, fn)) continue;
             for (const entry of scope.ordinary) {
               if (entry.name !== expr.name) continue;
               if (entry.symbol.kind === 'enum_constant') return INT_TYPE;
-              if (entry.symbol.kind === 'variable') return entry.symbol.type;
+              if (entry.symbol.kind === 'variable') {
+                return completeStaticVariable(this.#ctx.program, entry.symbol).type;
+              }
             }
           }
           return fail('unknown_symbol', {
@@ -1493,10 +1728,12 @@ function dummyRange(): Range {
 }
 
 export function evaluateExpression(text: string, ctx: DebugEvalContext): EvalOutcome<EvalResult> {
+  const tuFile = getTuFile(ctx);
+  const frame = getSelectedFrame(ctx);
   const { file, pos } = getStopPosition(ctx);
   try {
-    const ast = parseDebugExpression(text, ctx, file, pos);
-    const evaluator = new Evaluator(ctx, file, pos);
+    const ast = parseDebugExpression(text, ctx, tuFile, file, pos, frame);
+    const evaluator = new Evaluator(ctx, tuFile, file, pos, frame);
     return { ok: true, value: evaluator.eval(ast) };
   } catch (err) {
     if (err instanceof DebugEvalException) return { ok: false, error: err.debugError };
@@ -1520,12 +1757,14 @@ export function assignLValue(
   valueText: string,
   ctx: DebugEvalContext,
 ): EvalOutcome<{ readonly lvalue: DebugLValue; readonly value: RuntimeValue }> {
+  const tuFile = getTuFile(ctx);
+  const frame = getSelectedFrame(ctx);
   const { file, pos } = getStopPosition(ctx);
   try {
     if (ctx.interpreter === undefined) fail('not_running', {});
-    const targetAst = parseDebugExpression(targetText, ctx, file, pos);
-    const valueAst = parseDebugExpression(valueText, ctx, file, pos);
-    const evaluator = new Evaluator(ctx, file, pos);
+    const targetAst = parseDebugExpression(targetText, ctx, tuFile, file, pos, frame);
+    const valueAst = parseDebugExpression(valueText, ctx, tuFile, file, pos, frame);
+    const evaluator = new Evaluator(ctx, tuFile, file, pos, frame);
     const target = evaluator.eval(targetAst);
     if (target.lvalue === undefined || target.lvalue.kind === 'history') {
       fail('not_lvalue', {});
@@ -1551,7 +1790,10 @@ export function assignLValue(
     const rhsNull = Boolean(rhs.isNullConstant) && isZeroIntegerLiteral(valueAst);
 
     if (isRecord(lv.type)) {
-      if (!isRecord(rhs.type) || lv.type.def.id !== rhs.type.def.id) {
+      if (
+        !isRecord(rhs.type) ||
+        !compatibleTypes(lv.type, rhs.type, false, undefined, undefined, true)
+      ) {
         fail('type_error', {
           from: cutText(formatType(rhs.type), ctx.limits.text),
           to: cutText(formatType(lv.type), ctx.limits.text),
@@ -1617,13 +1859,15 @@ export interface PtypeResult {
 
 /** Resolves `ptype EXPR`, expanding only the outer level under `printedElements` and `text` caps. */
 export function resolvePtype(text: string, ctx: DebugEvalContext): EvalOutcome<PtypeResult> {
+  const tuFile = getTuFile(ctx);
+  const frame = getSelectedFrame(ctx);
   const { file, pos } = getStopPosition(ctx);
   const { text: textLimit, printedElements } = ctx.limits;
 
   // Try parsing as a TypeName first so typedef names, `struct Foo`, and abstract types work.
   try {
-    const typeName = parseDebugTypeName(text, ctx, file, pos);
-    const evaluator = new Evaluator(ctx, file, pos);
+    const typeName = parseDebugTypeName(text, ctx, tuFile, file, pos, frame);
+    const evaluator = new Evaluator(ctx, tuFile, file, pos, frame);
     const resolved = evaluator.resolveTypeName(typeName);
     return { ok: true, value: formatPtype(resolved, textLimit, printedElements) };
   } catch (err) {
@@ -1637,10 +1881,9 @@ export function resolvePtype(text: string, ctx: DebugEvalContext): EvalOutcome<P
   }
 
   try {
-    const expr = parseDebugExpression(text, ctx, file, pos);
+    const expr = parseDebugExpression(text, ctx, tuFile, file, pos, frame);
     if (expr.kind === 'name') {
-      const sym =
-        lookupOrdinary(ctx.program, expr.name, file, pos) ?? ctx.program.functions.get(expr.name);
+      const sym = lookupOrdinary(ctx.program, expr.name, tuFile, file, pos, frame);
       if (sym?.kind === 'function') {
         return { ok: true, value: formatFunctionPtype(sym, textLimit, printedElements) };
       }
@@ -1648,7 +1891,20 @@ export function resolvePtype(text: string, ctx: DebugEvalContext): EvalOutcome<P
         return { ok: true, value: formatPtype(sym.type, textLimit, printedElements) };
       }
     }
-    const evaluator = new Evaluator(ctx, file, pos);
+    if (expr.kind === 'scoped' && isFileScopeRef(ctx.program, expr.scope, expr.quoted)) {
+      const sym = resolveFileScopeSymbol(ctx.program, expr.scope, expr.name, textLimit);
+      if (sym.kind === 'function') {
+        return { ok: true, value: formatFunctionPtype(sym, textLimit, printedElements) };
+      }
+      if (sym.kind === 'typedef') {
+        return { ok: true, value: formatPtype(sym.type, textLimit, printedElements) };
+      }
+      if (sym.kind === 'enum_constant') {
+        return { ok: true, value: formatPtype(INT_TYPE, textLimit, printedElements) };
+      }
+      return { ok: true, value: formatPtype(sym.type, textLimit, printedElements) };
+    }
+    const evaluator = new Evaluator(ctx, tuFile, file, pos, frame);
     const exprType = evaluator.typeofExpr(expr);
     return { ok: true, value: formatPtype(exprType, textLimit, printedElements) };
   } catch (err) {
@@ -1778,13 +2034,15 @@ export function activeLocalVariables(
   const seen = new Set<VariableSymbol>();
 
   // Walk active scope chain from innermost to function body scope (stopping before file scope).
-  const chain = findActiveScopeChain(program, file, pos);
+  const chain = findActiveScopeChain(program, frame.fn.file, file, pos, frame);
   for (const scope of chain) {
     if (scope.parentId === undefined) break; // file scope
+    const checkPos = pos !== undefined && (file === undefined || scope.range.file === file);
     for (const entry of scope.ordinary) {
       if (entry.symbol.kind !== 'variable') continue;
       const sym = entry.symbol;
-      if (pos !== undefined && comparePos(pos, entry.declaredAfter) < 0) continue;
+      if (sym.linkage !== undefined) continue;
+      if (checkPos && comparePos(pos, entry.declaredAfter) < 0) continue;
       if (sym.storage === 'local') {
         if (sym.slot < paramCount) continue; // parameters belong to `info args`
         if (!frame.blocks[sym.slot]?.alive) continue;

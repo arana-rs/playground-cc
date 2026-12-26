@@ -217,7 +217,7 @@ export class MemoryViewSession {
       if (frames.length === 0) continue;
       const top = frames[0] as DebugFrameView;
       const depth = frames.length;
-      const stopKey = `${depth}:${top.fn.name}:${top.pc}`;
+      const stopKey = `${depth}:${top.fn.file ?? ''}:${top.fn.name}:${top.pc}`;
       const stopRange = top.stops.get(top.pc);
 
       if (this.#skipStopKey !== undefined) {

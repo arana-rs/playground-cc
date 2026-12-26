@@ -31,6 +31,7 @@ export type DebugErrorCode =
   | 'history_truncated'
   | 'no_source_line'
   | 'unknown_function'
+  | 'ambiguous_function'
   | 'unknown_symbol'
   | 'not_in_scope'
   | 'not_lvalue'

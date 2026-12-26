@@ -80,6 +80,7 @@ export type Expression =
       kind: 'scoped';
       scope: string;
       name: string;
+      quoted?: boolean;
       scopeRange: Range;
       nameRange: Range;
       range: Range;
@@ -179,7 +180,7 @@ export interface Declarator {
 
 export interface Declaration {
   kind: 'declaration';
-  storage?: 'static' | 'typedef';
+  storage?: 'static' | 'extern' | 'typedef';
   type: TypeName;
   declarators: Declarator[];
   range: Range;
@@ -201,7 +202,7 @@ export interface StaticAssert {
 
 export interface FunctionDefinition {
   kind: 'function';
-  storage?: 'static';
+  storage?: 'static' | 'extern';
   type: TypeName;
   declarator: Declarator;
   body: Block;
@@ -238,6 +239,7 @@ export type Statement =
   | { kind: 'return'; value?: Expression; range: Range };
 
 export interface TranslationUnit {
+  file: string;
   items: (FunctionDefinition | Declaration | Include | StaticAssert)[];
   range: Range;
 }

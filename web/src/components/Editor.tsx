@@ -1,4 +1,5 @@
-// The code editor: CodeMirror with C highlighting, line numbers, bracket matching and automatic
+// The code editor: one mounted CodeMirror view swapping per-file EditorState (preserving undo
+// history and scroll position) with C highlighting, line numbers, bracket matching and automatic
 // indentation, no autocompletion, read-only during a run, the diagnostic's marker, and the paused
 // line highlight during a debug session (design/frontend-screens.md#editor, design/debugger.md).
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
@@ -24,7 +25,14 @@ import {
 } from '@codemirror/view';
 import { tags } from '@lezer/highlight';
 import type { Position, Range } from 'engine';
-import { type Ref, useEffect, useImperativeHandle, useRef } from 'react';
+import {
+  type Ref,
+  useCallback,
+  useImperativeHandle,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+} from 'react';
 import { codePoint, markOf, marksOf, pieces } from '../visible';
 
 /**
@@ -95,8 +103,8 @@ const pausedLineField = StateField.define<DecorationSet>({
 export interface EditorHandle {
   /** Selects a range, scrolls to it and focuses the editor. */
   reveal(range: Range): void;
-  /** Replaces the entire document text programmatically. */
-  setCode(code: string): void;
+  /** Clears all cached file states and resets the view to a single file's contents. */
+  reset(fileId: string, code: string): void;
 }
 
 /** A diagnostic's lint marker: its range and its message. */
@@ -159,6 +167,8 @@ const theme = EditorView.theme({
 });
 
 export function Editor({
+  fileId: fileIdProp,
+  fileIds: fileIdsProp,
   initial,
   label,
   onChange,
@@ -167,29 +177,44 @@ export function Editor({
   pausedLine,
   ref,
 }: {
-  /** The code it starts with; later changes come from the user. */
+  /** Stable opaque id of the active file. */
+  fileId?: string;
+  /** Stable opaque ids of all open files; removed ids are pruned from cached states. */
+  fileIds?: readonly string[];
+  /** Seed text when a file's state is first created; later changes come from the user. */
   initial: string;
   label: string;
-  onChange: (code: string) => void;
+  onChange: (fileId: string, code: string) => void;
   readOnly: boolean;
   marker: Marker | undefined;
   /** 1-based source line highlighted while paused in the debugger. */
   pausedLine?: number;
   ref?: Ref<EditorHandle>;
 }) {
+  const fileId = fileIdProp ?? 'default';
+  const fileIds = useMemo(() => fileIdsProp ?? [fileId], [fileIdsProp, fileId]);
   const parent = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView>(undefined);
   const readOnlySetting = useRef(new Compartment());
   const labelSetting = useRef(new Compartment());
+  const statesRef = useRef(new Map<string, EditorState>());
+  const scrollRef = useRef(new Map<string, { top: number; left: number }>());
+  const activeFileIdRef = useRef(fileId);
+  const fileIdsRef = useRef(fileIds);
+  fileIdsRef.current = fileIds;
+  const initialRef = useRef(initial);
+  initialRef.current = initial;
+  const labelRef = useRef(label);
+  labelRef.current = label;
+  const readOnlyRef = useRef(readOnly);
+  readOnlyRef.current = readOnly;
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the view is created once; `initial` only seeds it, and the effects below set the rest.
-  useEffect(() => {
-    const created = new EditorView({
-      parent: parent.current as HTMLDivElement,
-      state: EditorState.create({
-        doc: initial,
+  const createState = useCallback(
+    (doc: string, fileLabel: string, isReadOnly: boolean) =>
+      EditorState.create({
+        doc,
         extensions: [
           lineNumbers(),
           highlightActiveLineGutter(),
@@ -204,36 +229,88 @@ export function Editor({
           keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
           cpp(),
           theme,
-          readOnlySetting.current.of(EditorState.readOnly.of(false)),
-          labelSetting.current.of(EditorView.contentAttributes.of({ 'aria-label': label })),
+          readOnlySetting.current.of(EditorState.readOnly.of(isReadOnly)),
+          labelSetting.current.of(EditorView.contentAttributes.of({ 'aria-label': fileLabel })),
           EditorView.updateListener.of((update) => {
-            if (update.docChanged) onChangeRef.current(update.state.doc.toString());
+            if (update.docChanged) {
+              onChangeRef.current(activeFileIdRef.current, update.state.doc.toString());
+            }
           }),
         ],
       }),
+    [],
+  );
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the view is created once; subsequent file switches swap state below.
+  useLayoutEffect(() => {
+    const startState = createState(initialRef.current, labelRef.current, readOnlyRef.current);
+    activeFileIdRef.current = fileId;
+    statesRef.current.set(fileId, startState);
+    const created = new EditorView({
+      parent: parent.current as HTMLDivElement,
+      state: startState,
     });
     view.current = created;
     return () => {
       created.destroy();
       view.current = undefined;
+      statesRef.current.clear();
+      scrollRef.current.clear();
     };
-  }, []);
+  }, [createState]);
 
-  useEffect(() => {
+  // Swap per-file EditorState and scroll position when the active tab changes.
+  useLayoutEffect(() => {
+    const current = view.current;
+    if (current === undefined || activeFileIdRef.current === fileId) return;
+    const prevId = activeFileIdRef.current;
+    if (fileIdsRef.current.includes(prevId)) {
+      statesRef.current.set(prevId, current.state);
+      scrollRef.current.set(prevId, {
+        top: current.scrollDOM.scrollTop,
+        left: current.scrollDOM.scrollLeft,
+      });
+    }
+    activeFileIdRef.current = fileId;
+    const nextState =
+      statesRef.current.get(fileId) ??
+      createState(initialRef.current, labelRef.current, readOnlyRef.current);
+    statesRef.current.set(fileId, nextState);
+    current.setState(nextState);
+    const scroll = scrollRef.current.get(fileId);
+    current.scrollDOM.scrollTop = scroll?.top ?? 0;
+    current.scrollDOM.scrollLeft = scroll?.left ?? 0;
+  }, [fileId, createState]);
+
+  // Prune cached states and scroll positions for deleted files.
+  useLayoutEffect(() => {
+    const keep = new Set(fileIds);
+    for (const id of statesRef.current.keys()) {
+      if (!keep.has(id)) statesRef.current.delete(id);
+    }
+    for (const id of scrollRef.current.keys()) {
+      if (!keep.has(id)) scrollRef.current.delete(id);
+    }
+  }, [fileIds]);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: re-apply readOnly after switching to a cached file state.
+  useLayoutEffect(() => {
     view.current?.dispatch({
       effects: readOnlySetting.current.reconfigure(EditorState.readOnly.of(readOnly)),
     });
-  }, [readOnly]);
+  }, [readOnly, fileId]);
 
-  useEffect(() => {
+  // biome-ignore lint/correctness/useExhaustiveDependencies: re-apply aria-label after switching to a cached file state.
+  useLayoutEffect(() => {
     view.current?.dispatch({
       effects: labelSetting.current.reconfigure(
         EditorView.contentAttributes.of({ 'aria-label': label }),
       ),
     });
-  }, [label]);
+  }, [label, fileId]);
 
-  useEffect(() => {
+  // biome-ignore lint/correctness/useExhaustiveDependencies: re-apply marker after switching to a cached file state.
+  useLayoutEffect(() => {
     const current = view.current;
     if (current === undefined) return;
     const { doc } = current.state;
@@ -250,9 +327,10 @@ export function Editor({
             },
           ];
     current.dispatch(setDiagnostics(current.state, diagnostics));
-  }, [marker]);
+  }, [marker, fileId]);
 
-  useEffect(() => {
+  // biome-ignore lint/correctness/useExhaustiveDependencies: re-apply pausedLine after switching to a cached file state.
+  useLayoutEffect(() => {
     const current = view.current;
     if (current === undefined) return;
     const { doc } = current.state;
@@ -265,7 +343,7 @@ export function Editor({
           ]
         : [setPausedLine.of(undefined)],
     });
-  }, [pausedLine]);
+  }, [pausedLine, fileId]);
 
   useImperativeHandle(
     ref,
@@ -281,15 +359,20 @@ export function Editor({
         });
         current.focus();
       },
-      setCode(next) {
+      reset(nextFileId, nextCode) {
         const current = view.current;
+        statesRef.current.clear();
+        scrollRef.current.clear();
+        activeFileIdRef.current = nextFileId;
         if (current === undefined) return;
-        current.dispatch({
-          changes: { from: 0, to: current.state.doc.length, insert: next },
-        });
+        const nextState = createState(nextCode, labelRef.current, readOnlyRef.current);
+        statesRef.current.set(nextFileId, nextState);
+        current.setState(nextState);
+        current.scrollDOM.scrollTop = 0;
+        current.scrollDOM.scrollLeft = 0;
       },
     }),
-    [],
+    [createState],
   );
 
   return <div ref={parent} className="h-full min-h-0 overflow-hidden" />;

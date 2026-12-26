@@ -684,7 +684,12 @@ export function buildMemorySnapshot(
       staticMoreBlocks += 1;
       continue;
     }
-    const rootLabel = entry.fn !== undefined ? `${entry.fn.name}::${entry.name}` : entry.name;
+    const rootLabel =
+      entry.fn !== undefined
+        ? `${entry.fn.name}::${entry.name}`
+        : entry.linkage === 'internal' && entry.file !== undefined
+          ? `${entry.file}::${entry.name}`
+          : entry.name;
     const maxDataBoxes = Math.min(blockCap, remaining - 1);
     const collector = buildTypedBoxes(
       memory,

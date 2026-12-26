@@ -103,9 +103,12 @@ describe('end of a run', () => {
     act(() => runner.last.ended({ reason: 'diagnostic', diagnostic }));
     const items = [...console.querySelectorAll('li')].map((li) => li.textContent);
     expect(console.querySelector('.end-line p')?.textContent).toBe(
-      '‘%d’ does not take an argument of type ‘char *’. line 2, column 39',
+      '‘%d’ does not take an argument of type ‘char *’. main.c, line 2, column 39',
     );
-    expect(items).toEqual(['in show line 2, column 39', 'in main line 3, column 25']);
+    expect(items).toEqual([
+      'in show main.c, line 2, column 39',
+      'in main main.c, line 3, column 25',
+    ]);
   });
 
   it('counts the frames past the listed ones, with plurals', () => {
@@ -159,7 +162,7 @@ describe('end of a run', () => {
     );
     expect(
       screen.getByRole('region', { name: 'Consola' }).querySelector('.overflow-auto')?.textContent,
-    ).toBe('El programa agotó sus 50.000.000 pasos. línea 4, columna 2');
+    ).toBe('El programa agotó sus 50.000.000 pasos. main.c, línea 4, columna 2');
   });
 });
 
@@ -179,7 +182,9 @@ describe('links, markers and the editor', () => {
       });
     });
     act(() => runner.last.ended({ reason: 'diagnostic', diagnostic: division }));
-    fireEvent.click(screen.getAllByRole('button', { name: 'line 3, column 10' })[1] as HTMLElement);
+    fireEvent.click(
+      screen.getAllByRole('button', { name: 'main.c, line 3, column 10' })[1] as HTMLElement,
+    );
     const { from, to } = view.state.selection.main;
     expect([from, to]).toEqual([6 + 9, 6 + 14]);
   });
@@ -215,7 +220,9 @@ describe('links, markers and the editor', () => {
         changes: { from: 0, to: view.state.doc.length, insert: 'ab\ncdefghijklmn' },
       });
     });
-    fireEvent.click(screen.getAllByRole('button', { name: 'line 3, column 10' })[0] as HTMLElement);
+    fireEvent.click(
+      screen.getAllByRole('button', { name: 'main.c, line 3, column 10' })[0] as HTMLElement,
+    );
     const { from, to } = view.state.selection.main;
     expect([from, to]).toEqual([15, 15]);
   });
@@ -413,9 +420,9 @@ describe('leak reports and 0.5 diagnostics', () => {
     expect(console.textContent).toContain('Program exited with status 0.');
     expect(console.textContent).toContain('Memory leak: 1 block not freed (1 byte).');
     expect([...console.querySelectorAll('li')].map((li) => li.textContent)).toEqual([
-      '1 byte allocated at line 2, column 10',
+      '1 byte allocated at main.c, line 2, column 10',
     ]);
-    fireEvent.click(screen.getByRole('button', { name: 'line 2, column 10' }));
+    fireEvent.click(screen.getByRole('button', { name: 'main.c, line 2, column 10' }));
     const { from, to } = view.state.selection.main;
     expect([from, to]).toEqual([6 + 9, 6 + 18]);
 
@@ -437,7 +444,7 @@ describe('leak reports and 0.5 diagnostics', () => {
     );
     expect(second.console.textContent).toContain('Memory leak: 3 blocks not freed (1,024 bytes).');
     expect([...second.console.querySelectorAll('li')].map((li) => li.textContent)).toEqual([
-      '16 bytes allocated at line 4, column 3',
+      '16 bytes allocated at main.c, line 4, column 3',
       '2 more blocks',
     ]);
   });
@@ -464,9 +471,208 @@ describe('leak reports and 0.5 diagnostics', () => {
     const console = screen.getByRole('region', { name: 'Consola' });
     expect(console.textContent).toContain('Fuga de memoria: 3 bloques sin liberar (1000 bytes).');
     expect([...console.querySelectorAll('li')].map((li) => li.textContent)).toEqual([
-      '1 byte asignado en línea 2, columna 5',
-      '16 bytes asignados en línea 3, columna 5',
+      '1 byte asignado en main.c, línea 2, columna 5',
+      '16 bytes asignados en main.c, línea 3, columna 5',
       '1 bloque más',
     ]);
+  });
+});
+
+describe('multi-file runs and range links', () => {
+  const addTab = (name: string, text: string, container: HTMLElement) => {
+    fireEvent.click(screen.getByRole('button', { name: 'Add file' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'New file name' }), {
+      target: { value: name },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+    const view = EditorView.findFromDOM(container.querySelector('.cm-editor') as HTMLElement);
+    act(() => {
+      view?.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } });
+    });
+  };
+
+  it('passes all open files to Run and switches tabs when clicking cross-file range links', () => {
+    const runner = new FakeRunner();
+    const { container } = render(<App runner={runner} />);
+    addTab('helper.h', 'int helper(void);\n', container);
+    addTab('helper.c', 'int helper(void) {\nreturn 1 / 0;\n}\n', container);
+    fireEvent.click(screen.getByRole('tab', { name: 'main.c' }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Run' }));
+    expect(runner.runs[0]?.files).toEqual([
+      expect.objectContaining({ name: 'main.c' }),
+      { name: 'helper.h', text: 'int helper(void);\n' },
+      { name: 'helper.c', text: 'int helper(void) {\nreturn 1 / 0;\n}\n' },
+    ]);
+
+    act(() =>
+      runner.last.ended({
+        reason: 'diagnostic',
+        diagnostic: {
+          code: 'ub.division_by_zero',
+          args: {},
+          range: {
+            file: 'helper.c',
+            start: { line: 2, column: 8 },
+            end: { line: 2, column: 13 },
+          },
+          stack: {
+            frames: [
+              {
+                function: 'helper',
+                range: {
+                  file: 'helper.c',
+                  start: { line: 2, column: 8 },
+                  end: { line: 2, column: 13 },
+                },
+              },
+              {
+                function: 'main',
+                range: {
+                  file: 'main.c',
+                  start: { line: 1, column: 1 },
+                  end: { line: 1, column: 9 },
+                },
+              },
+            ],
+            total: 2,
+          },
+        },
+      }),
+    );
+
+    // Clicking the stack frame link switches synchronously to helper.c and selects the span.
+    fireEvent.click(
+      screen.getAllByRole('button', { name: 'helper.c, line 2, column 8' })[1] as HTMLElement,
+    );
+    expect(screen.getByRole('tab', { name: 'helper.c' }).getAttribute('aria-selected')).toBe(
+      'true',
+    );
+    const view = EditorView.findFromDOM(
+      container.querySelector('.cm-editor') as HTMLElement,
+    ) as EditorView;
+    expect(view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to)).toBe(
+      '1 / 0',
+    );
+
+    // Clicking a main.c frame link switches back to main.c.
+    fireEvent.click(screen.getByRole('button', { name: 'main.c, line 1, column 1' }));
+    expect(screen.getByRole('tab', { name: 'main.c' }).getAttribute('aria-selected')).toBe('true');
+
+    // Leak report link targeting helper.c also switches tabs and selects the allocation.
+    fireEvent.click(screen.getByRole('button', { name: 'Run' }));
+    act(() =>
+      runner.last.ended({
+        reason: 'exit',
+        status: 0,
+        leaks: {
+          entries: [
+            {
+              size: 8,
+              range: {
+                file: 'helper.c',
+                start: { line: 2, column: 1 },
+                end: { line: 2, column: 7 },
+              },
+            },
+          ],
+          totalBlocks: 1,
+          totalBytes: 8,
+        },
+      }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'helper.c, line 2, column 1' }));
+    expect(screen.getByRole('tab', { name: 'helper.c' }).getAttribute('aria-selected')).toBe(
+      'true',
+    );
+    expect(view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to)).toBe(
+      'return',
+    );
+  });
+
+  it('switches to Code and the target file tab on phones when clicking a cross-file link', async () => {
+    const { setMedia } = await import('./media');
+    const { PHONE } = await import('../src/App');
+    setMedia(PHONE, true);
+    const runner = new FakeRunner();
+    const { container } = render(<App runner={runner} />);
+    addTab('helper.c', 'int f(void) {\nreturn 1 / 0;\n}\n', container);
+    fireEvent.click(screen.getByRole('tab', { name: 'main.c' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Run' }));
+
+    act(() =>
+      runner.last.ended({
+        reason: 'diagnostic',
+        diagnostic: {
+          code: 'ub.division_by_zero',
+          args: {},
+          range: {
+            file: 'helper.c',
+            start: { line: 2, column: 8 },
+            end: { line: 2, column: 13 },
+          },
+        },
+      }),
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'helper.c, line 2, column 8' }));
+    expect(screen.getByRole('tab', { name: 'Code' }).getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByRole('tab', { name: 'helper.c' }).getAttribute('aria-selected')).toBe(
+      'true',
+    );
+    const view = EditorView.findFromDOM(
+      container.querySelector('.cm-editor') as HTMLElement,
+    ) as EditorView;
+    expect(view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to)).toBe(
+      '1 / 0',
+    );
+  });
+
+  it('treats a stale range link for a deleted file as a safe no-op', () => {
+    const runner = new FakeRunner();
+    const { container } = render(<App runner={runner} />);
+    addTab('gone.c', '', container);
+    fireEvent.click(screen.getByRole('button', { name: 'Run' }));
+    act(() =>
+      runner.last.ended({
+        reason: 'diagnostic',
+        diagnostic: {
+          code: 'ub.division_by_zero',
+          args: {},
+          range: {
+            file: 'gone.c',
+            start: { line: 1, column: 1 },
+            end: { line: 1, column: 5 },
+          },
+        },
+      }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Delete gone.c' }));
+    expect(screen.getByRole('tab', { name: 'main.c' }).getAttribute('aria-selected')).toBe('true');
+    fireEvent.click(screen.getByRole('button', { name: 'gone.c, line 1, column 1' }));
+    expect(screen.getByRole('tab', { name: 'main.c' }).getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('renders control, bidi, and HTML-like characters in range.file safely as text marks', () => {
+    const { runner, console } = started();
+    const evilFile = `a${ch(0x202e)}<b>x</b>.c`;
+    act(() =>
+      runner.last.ended({
+        reason: 'diagnostic',
+        diagnostic: {
+          code: 'ub.division_by_zero',
+          args: {},
+          range: {
+            file: evilFile,
+            start: { line: 1, column: 1 },
+            end: { line: 1, column: 2 },
+          },
+        },
+      }),
+    );
+    const link = console.querySelector('.end-line button');
+    expect(link?.textContent).toBe('aU+202E<b>x</b>.c, line 1, column 1');
+    expect(link?.querySelector('b')).toBeNull();
+    expect(link?.querySelector('.special-char')).not.toBeNull();
   });
 });

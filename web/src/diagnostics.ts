@@ -49,9 +49,10 @@ export function messageOf(diagnostic: Diagnostic): string {
   return message(params);
 }
 
-/** A range as its start line and column; the file name shows from 0.9 (design/frontend-screens.md#console). */
+/** A range formatted with its file name, start line, and start column (design/frontend-screens.md#console). */
 export function rangeText(range: Range): string {
   return m.console_range({
+    file: range.file,
     line: formatNumber(range.start.line),
     column: formatNumber(range.start.column),
   });

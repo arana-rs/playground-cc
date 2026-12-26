@@ -1,4 +1,4 @@
-import type { Diagnostic, Range } from 'engine';
+import type { Diagnostic, Range, SourceInput } from 'engine';
 import {
   type ReactNode,
   useCallback,
@@ -13,17 +13,19 @@ import { flushSync } from 'react-dom';
 import { Console } from './components/Console';
 import { Divider, EDITOR_START } from './components/Divider';
 import { Editor, type EditorHandle, type Marker } from './components/Editor';
+import { type FileTabItem, FileTabs } from './components/FileTabs';
 import { MemoryViewModal } from './components/MemoryViewModal';
 import { SameWidth } from './components/SameWidth';
 import { Settings } from './components/Settings';
 import { statusText, TopBar } from './components/TopBar';
 import { chooseDevTemplate, DEV_TEMPLATE, DEV_TOOLS, storedDevTemplate } from './devTemplate';
-import { formatNumber, messageOf } from './diagnostics';
+import { formatNumber, messageOf, rangeText } from './diagnostics';
+import { FILE_LIMIT, validateFileName } from './files';
 import { m } from './paraglide/messages';
 import { getLocale, type Locale } from './paraglide/runtime';
 import { applyTheme, chooseLocale, chooseTheme, storedTheme, type Theme } from './preferences';
 import { isRunShortcut } from './shortcut';
-import { loadSavedCode, SAVE_DELAY_MS, saveCode } from './storage';
+import { loadSavedProgram, SAVE_DELAY_MS, saveProgram } from './storage';
 import { useMediaQuery } from './useMediaQuery';
 import { useMemoryView } from './useMemoryView';
 import { type RunControl, type RunStatus, useRun } from './useRun';
@@ -45,10 +47,7 @@ function announcementOf(status: RunStatus, previous?: RunStatus): string | undef
     case 'paused':
       if (previous?.kind === 'paused') return undefined;
       return status.location !== undefined
-        ? `${m.status_paused()} (${m.console_range({
-            line: formatNumber(status.location.start.line),
-            column: formatNumber(status.location.start.column),
-          })})`
+        ? `${m.status_paused()} (${rangeText(status.location)})`
         : m.status_paused();
     case 'exited': {
       const exited = m.console_exited({ status: formatNumber(status.status) });
@@ -147,10 +146,39 @@ export function App({ runner }: { runner: RunControl }) {
   );
   const devTemplateRef = useRef(devTemplate);
   devTemplateRef.current = devTemplate;
-  const [initial] = useState(() =>
-    DEV_TOOLS && storedDevTemplate() ? { code: DEV_TEMPLATE, persistent: true } : loadSavedCode(),
-  );
-  const code = useRef(initial.code);
+  const [initial] = useState(() => {
+    const loaded =
+      DEV_TOOLS && storedDevTemplate()
+        ? { files: [{ name: 'main.c', text: DEV_TEMPLATE }], active: 'main.c', persistent: true }
+        : loadSavedProgram();
+    const items: FileTabItem[] = loaded.files.map((file, index) => ({
+      id: `file-${index}`,
+      name: file.name,
+    }));
+    const texts = new Map<string, string>();
+    loaded.files.forEach((file, index) => {
+      texts.set((items[index] as FileTabItem).id, file.text);
+    });
+    const activeItem =
+      items.find((item) => item.name === loaded.active) ?? (items[0] as FileTabItem);
+    return {
+      items,
+      texts,
+      activeId: activeItem.id,
+      persistent: loaded.persistent,
+      nextIndex: items.length,
+    };
+  });
+  const nextFileId = useRef(initial.nextIndex);
+  const [files, setFiles] = useState<FileTabItem[]>(initial.items);
+  const [activeId, setActiveId] = useState<string>(initial.activeId);
+  const filesRef = useRef(files);
+  filesRef.current = files;
+  const activeIdRef = useRef(activeId);
+  activeIdRef.current = activeId;
+  const textsRef = useRef<Map<string, string>>(initial.texts);
+  const fileIds = useMemo(() => files.map((file) => file.id), [files]);
+  const activeFile = files.find((file) => file.id === activeId) ?? files[0];
   const [persistent, setPersistent] = useState(initial.persistent);
   const saveTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const dirty = useRef(false);
@@ -189,6 +217,9 @@ export function App({ runner }: { runner: RunControl }) {
     [phone, showDiagnostic],
   );
   const memoryView = useMemoryView(runner, onPreRunDiagnostic);
+  const locked = status.kind === 'running' || status.kind === 'paused' || memoryView.viewing;
+  const lockedRef = useRef(locked);
+  lockedRef.current = locked;
   /** The live region's text; the count makes the same text twice a new announcement. */
   const [announcement, setAnnouncement] = useState({ text: '', count: 0 });
   const prevStatus = useRef<RunStatus>(undefined);
@@ -226,11 +257,50 @@ export function App({ runner }: { runner: RunControl }) {
     prevDebugDiagnostic.current = debugDiagnostic;
   }, [debugDiagnostic, debugging, status.kind]);
 
+  const prevPausedLocationRef = useRef<Range>(undefined);
+  useEffect(() => {
+    if (status.kind !== 'paused' || status.location === undefined) {
+      prevPausedLocationRef.current = undefined;
+      return;
+    }
+    const prev = prevPausedLocationRef.current;
+    const loc = status.location;
+    const changed =
+      prev === undefined ||
+      prev.file !== loc.file ||
+      prev.start.line !== loc.start.line ||
+      prev.start.column !== loc.start.column;
+    prevPausedLocationRef.current = loc;
+    if (changed || status.focusLocation === true) {
+      const target = filesRef.current.find((file) => file.name === loc.file);
+      if (target !== undefined && target.id !== activeIdRef.current) {
+        activeIdRef.current = target.id;
+        setActiveId(target.id);
+      }
+    }
+  }, [status]);
+
+  const activeName = activeFile?.name;
   // biome-ignore lint/correctness/useExhaustiveDependencies: the message is translated, so it follows the language.
   const marker = useMemo<Marker | undefined>(
     () =>
-      marked?.range === undefined ? undefined : { range: marked.range, message: messageOf(marked) },
-    [marked, locale],
+      marked?.range === undefined || marked.range.file !== activeName
+        ? undefined
+        : { range: marked.range, message: messageOf(marked) },
+    [marked, activeName, locale],
+  );
+  const pausedLine =
+    status.kind === 'paused' && status.location !== undefined && status.location.file === activeName
+      ? status.location.start.line
+      : undefined;
+
+  const snapshotFiles = useCallback(
+    (): SourceInput[] =>
+      filesRef.current.map((file) => ({
+        name: file.name,
+        text: textsRef.current.get(file.id) ?? '',
+      })),
+    [],
   );
 
   const flushSave = useCallback(() => {
@@ -238,8 +308,116 @@ export function App({ runner }: { runner: RunControl }) {
     saveTimer.current = undefined;
     if (devTemplateRef.current || !dirty.current) return;
     dirty.current = false;
-    setPersistent(saveCode(code.current));
+    const active =
+      filesRef.current.find((file) => file.id === activeIdRef.current)?.name ??
+      filesRef.current[0]?.name ??
+      'main.c';
+    setPersistent(saveProgram(snapshotFiles(), active));
+  }, [snapshotFiles]);
+
+  const persistNow = useCallback((nextFiles: readonly FileTabItem[], nextActiveId: string) => {
+    clearTimeout(saveTimer.current);
+    saveTimer.current = undefined;
+    dirty.current = false;
+    if (devTemplateRef.current) return;
+    const active =
+      nextFiles.find((file) => file.id === nextActiveId)?.name ?? nextFiles[0]?.name ?? 'main.c';
+    setPersistent(
+      saveProgram(
+        nextFiles.map((file) => ({
+          name: file.name,
+          text: textsRef.current.get(file.id) ?? '',
+        })),
+        active,
+      ),
+    );
   }, []);
+
+  const selectFile = useCallback(
+    (nextId: string) => {
+      if (nextId === activeIdRef.current) return;
+      if (!filesRef.current.some((file) => file.id === nextId)) return;
+      activeIdRef.current = nextId;
+      setActiveId(nextId);
+      persistNow(filesRef.current, nextId);
+    },
+    [persistNow],
+  );
+
+  const addFile = useCallback(
+    (name: string) => {
+      if (lockedRef.current || filesRef.current.length >= FILE_LIMIT) return;
+      if (
+        !validateFileName(
+          name,
+          filesRef.current.map((file) => file.name),
+        ).ok
+      ) {
+        return;
+      }
+      const nextItem: FileTabItem = { id: `file-${nextFileId.current++}`, name };
+      const nextFiles = [...filesRef.current, nextItem];
+      textsRef.current.set(nextItem.id, '');
+      filesRef.current = nextFiles;
+      activeIdRef.current = nextItem.id;
+      setFiles(nextFiles);
+      setActiveId(nextItem.id);
+      setMarked(undefined);
+      persistNow(nextFiles, nextItem.id);
+    },
+    [persistNow],
+  );
+
+  const renameFile = useCallback(
+    (targetId: string, name: string) => {
+      if (lockedRef.current) return;
+      const target = filesRef.current.find((file) => file.id === targetId);
+      if (target === undefined) return;
+      if (
+        !validateFileName(
+          name,
+          filesRef.current.map((file) => file.name),
+          { exclude: target.name },
+        ).ok
+      ) {
+        return;
+      }
+      const nextFiles = filesRef.current.map((file) =>
+        file.id === targetId ? { ...file, name } : file,
+      );
+      filesRef.current = nextFiles;
+      setFiles(nextFiles);
+      setMarked(undefined);
+      persistNow(nextFiles, activeIdRef.current);
+    },
+    [persistNow],
+  );
+
+  const deleteFile = useCallback(
+    (targetId: string) => {
+      if (lockedRef.current || filesRef.current.length <= 1) return;
+      const index = filesRef.current.findIndex((file) => file.id === targetId);
+      if (index === -1) return;
+      const nextFiles = filesRef.current.filter((file) => file.id !== targetId);
+      textsRef.current.delete(targetId);
+      const nextActiveId =
+        activeIdRef.current === targetId
+          ? (nextFiles[Math.min(index, nextFiles.length - 1)] as FileTabItem).id
+          : activeIdRef.current;
+      filesRef.current = nextFiles;
+      activeIdRef.current = nextActiveId;
+      setFiles(nextFiles);
+      setActiveId(nextActiveId);
+      setMarked(undefined);
+      persistNow(nextFiles, nextActiveId);
+    },
+    [persistNow],
+  );
+
+  const isFileNonEmpty = useCallback(
+    (targetId: string) => (textsRef.current.get(targetId) ?? '').length > 0,
+    [],
+  );
 
   const toggleDevTemplate = useCallback((enabled: boolean) => {
     if (!DEV_TOOLS) return;
@@ -250,16 +428,26 @@ export function App({ runner }: { runner: RunControl }) {
     saveTimer.current = undefined;
     dirty.current = false;
     setMarked(undefined);
-    if (enabled) {
-      code.current = DEV_TEMPLATE;
-      setPersistent(true);
-      editor.current?.setCode(DEV_TEMPLATE);
-    } else {
-      const restored = loadSavedCode();
-      code.current = restored.code;
-      setPersistent(restored.persistent);
-      editor.current?.setCode(restored.code);
-    }
+    const loaded = enabled
+      ? { files: [{ name: 'main.c', text: DEV_TEMPLATE }], active: 'main.c', persistent: true }
+      : loadSavedProgram();
+    const nextItems: FileTabItem[] = loaded.files.map((file) => ({
+      id: `file-${nextFileId.current++}`,
+      name: file.name,
+    }));
+    const nextTexts = new Map<string, string>();
+    loaded.files.forEach((file, index) => {
+      nextTexts.set((nextItems[index] as FileTabItem).id, file.text);
+    });
+    const nextActive =
+      nextItems.find((item) => item.name === loaded.active) ?? (nextItems[0] as FileTabItem);
+    filesRef.current = nextItems;
+    activeIdRef.current = nextActive.id;
+    textsRef.current = nextTexts;
+    setFiles(nextItems);
+    setActiveId(nextActive.id);
+    setPersistent(loaded.persistent);
+    editor.current?.reset(nextActive.id, nextTexts.get(nextActive.id) ?? '');
   }, []);
 
   useEffect(() => {
@@ -281,20 +469,33 @@ export function App({ runner }: { runner: RunControl }) {
   const run = () => {
     setMarked(undefined);
     if (phone) setTab('console');
-    start(code.current);
+    start(snapshotFiles());
   };
   const debug = () => {
     setMarked(undefined);
     if (phone) setTab('console');
-    startDebug(code.current);
+    startDebug(snapshotFiles());
   };
   const openMemory = () => {
     setMarked(undefined);
-    memoryView.startView(code.current);
+    memoryView.startView(snapshotFiles());
   };
   const reveal = (range: Range) => {
-    // On phones the editor shows first, so it can take the focus.
-    if (phone) flushSync(() => setTab('code'));
+    const target = filesRef.current.find((file) => file.name === range.file);
+    if (target === undefined) return;
+    const needsTabSwitch = target.id !== activeIdRef.current;
+    // On phones (or when switching files), update state synchronously so the editor holds the
+    // target document and is visible before it selects and takes focus.
+    if (phone || needsTabSwitch) {
+      flushSync(() => {
+        if (phone) setTab('code');
+        if (needsTabSwitch) {
+          activeIdRef.current = target.id;
+          setActiveId(target.id);
+        }
+      });
+      if (needsTabSwitch) persistNow(filesRef.current, target.id);
+    }
     editor.current?.reveal(range);
   };
 
@@ -332,9 +533,7 @@ export function App({ runner }: { runner: RunControl }) {
             locale={locale}
             theme={theme}
             devTemplate={devTemplate}
-            devTemplateDisabled={
-              status.kind === 'running' || status.kind === 'paused' || memoryView.viewing
-            }
+            devTemplateDisabled={locked}
             onLocale={(next) => {
               chooseLocale(next);
               setLocale(next);
@@ -357,25 +556,45 @@ export function App({ runner }: { runner: RunControl }) {
         <div
           {...panel(phone, ids.code)}
           hidden={phone && tab !== 'code'}
-          className={phone ? 'min-w-0 flex-1' : 'min-w-0 shrink-0'}
+          className={
+            phone
+              ? tab === 'code'
+                ? 'flex min-w-0 flex-1 flex-col'
+                : 'hidden'
+              : 'flex min-w-0 shrink-0 flex-col'
+          }
           style={phone ? undefined : { width: `${split}%` }}
         >
-          <Editor
-            ref={editor}
-            initial={initial.code}
-            label={m.editor_label()}
-            readOnly={status.kind === 'running' || status.kind === 'paused' || memoryView.viewing}
-            marker={marker}
-            pausedLine={status.kind === 'paused' ? status.location?.start.line : undefined}
-            onChange={(text) => {
-              code.current = text;
-              setMarked(undefined);
-              if (devTemplateRef.current) return;
-              dirty.current = true;
-              clearTimeout(saveTimer.current);
-              saveTimer.current = setTimeout(flushSave, SAVE_DELAY_MS);
-            }}
+          <FileTabs
+            files={files}
+            activeId={activeId}
+            locked={locked}
+            isNonEmpty={isFileNonEmpty}
+            onSelect={selectFile}
+            onAdd={addFile}
+            onRename={renameFile}
+            onDelete={deleteFile}
           />
+          <div className="min-h-0 flex-1">
+            <Editor
+              ref={editor}
+              fileId={activeId}
+              fileIds={fileIds}
+              initial={textsRef.current.get(activeId) ?? ''}
+              label={m.editor_label()}
+              readOnly={locked}
+              marker={marker}
+              pausedLine={pausedLine}
+              onChange={(changedId, text) => {
+                textsRef.current.set(changedId, text);
+                setMarked(undefined);
+                if (devTemplateRef.current) return;
+                dirty.current = true;
+                clearTimeout(saveTimer.current);
+                saveTimer.current = setTimeout(flushSave, SAVE_DELAY_MS);
+              }}
+            />
+          </div>
         </div>
         {!phone && <Divider percent={split} onChange={setSplit} area={area} />}
         <div
@@ -408,7 +627,7 @@ export function App({ runner }: { runner: RunControl }) {
         memoryView.snapshot !== undefined &&
         memoryView.pauseState !== undefined && (
           <MemoryViewModal
-            code={memoryView.code}
+            files={memoryView.files}
             busy={memoryView.busy}
             longStep={memoryView.longStep}
             playing={memoryView.playing}

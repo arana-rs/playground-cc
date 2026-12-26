@@ -27,7 +27,7 @@ const corpus = ['oracle', 'engine'].flatMap((folder) => {
 
 /** Pieces a mutation inserts: tokens, edge cases of the lexer, and text in other scripts. */
 const PIECES = [
-  ...'int void return if else while do for switch case default break continue goto char static const short long unsigned signed float double _Bool sizeof _Alignof _Static_assert struct union enum typedef'.split(
+  ...'int void return if else while do for switch case default break continue goto char static extern const short long unsigned signed float double _Bool sizeof _Alignof _Static_assert struct union enum typedef'.split(
     ' ',
   ),
   ...'( ) { } [ ] ; , = == + ++ - -- * / % < <= > >= ! && || ? : ... -> . & | ^ ~ << >> &= |= ^= <<= >>= # ##'.split(
@@ -59,6 +59,7 @@ const PIECES = [
   '#include <math.h>\n',
   '#include "a.h"\n',
   '#include "missing.h"\n',
+  'extern int ext_v;\n',
   '#define N 3\n',
   '#define CAT a ## b\n',
   '#define F(x) x\n',

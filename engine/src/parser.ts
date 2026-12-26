@@ -43,7 +43,7 @@ const DECLARATION_KEYWORDS: ReadonlySet<string> = new Set([
 ]);
 
 const UNSUPPORTED_SPECIFIERS: ReadonlySet<string> = new Set([
-  ...['extern', 'auto', 'register', 'inline', '_Noreturn'],
+  ...['auto', 'register', 'inline', '_Noreturn'],
   ...['_Thread_local', '_Alignas', '_Atomic', '_Complex', '_Imaginary', 'volatile', 'restrict'],
 ]);
 
@@ -182,7 +182,13 @@ export class Parser {
       else if (token.kind === 'identifier') throw syntaxError('syntax.expected_type', token.range);
       else throw syntaxError('syntax.expected_declaration', token.range);
     }
-    return { items, range: span(first.range, this.#peek().range) };
+    const eof = this.#peek();
+    const file = eof.range.file;
+    const range =
+      first.range.file === file
+        ? span(first.range, eof.range)
+        : { file, start: { line: 1, column: 1 }, end: eof.range.end };
+    return { file, items, range };
   }
 
   // Tokens and typedef scopes.
@@ -253,10 +259,27 @@ export class Parser {
     return token.kind === 'keyword' && token.keyword === keyword;
   }
 
+  #scopedPrefixTokens(ahead = 0): number {
+    if (!this.#debug) return 0;
+    const first = this.#peek(ahead);
+    if (first.kind === 'debug_scope' && this.#is('::', ahead + 1)) return 1;
+    if (first.kind === 'identifier' && this.#is('::', ahead + 1)) return 1;
+    if (first.kind === 'identifier' || first.kind === 'keyword') {
+      let k = 1;
+      while (this.#is('.', ahead + k)) {
+        const next = this.#peek(ahead + k + 1);
+        if (next.kind !== 'identifier' && next.kind !== 'keyword') break;
+        k += 2;
+      }
+      if (k > 1 && this.#is('::', ahead + k)) return k;
+    }
+    return 0;
+  }
+
   #startsDeclaration(ahead = 0): boolean {
+    if (this.#debug && this.#scopedPrefixTokens(ahead) > 0) return false;
     const token = this.#peek(ahead);
     if (token.kind === 'keyword') return DECLARATION_KEYWORDS.has(token.keyword);
-    if (this.#debug && this.#is('::', ahead + 1)) return false;
     return token.kind === 'identifier' && this.#isTypedef(token.name);
   }
 
@@ -339,12 +362,12 @@ export class Parser {
 
   /**
    * Parses declaration specifiers: scalars, `struct`/`union`/`enum`, `typedef` names, `const`,
-   * and optional storage class (`static` or `typedef`).
+   * and optional storage class (`static`, `extern` or `typedef`).
    */
   *#specifiers(
     allowStorage: boolean,
-  ): Gen<{ typeName: TypeName; storage?: 'static' | 'typedef'; storageRange?: Range }> {
-    let storage: 'static' | 'typedef' | undefined;
+  ): Gen<{ typeName: TypeName; storage?: 'static' | 'extern' | 'typedef'; storageRange?: Range }> {
+    let storage: 'static' | 'extern' | 'typedef' | undefined;
     let storageRange: Range | undefined;
     let isConst = false;
     let baseSpec: 'void' | '_Bool' | 'char' | 'int' | 'float' | 'double' | 'custom' | undefined;
@@ -391,7 +414,7 @@ export class Parser {
       first ??= token.range;
       last = token.range;
 
-      if (kw === 'static' || kw === 'typedef') {
+      if (kw === 'static' || kw === 'extern' || kw === 'typedef') {
         if (!allowStorage || storage !== undefined) {
           throw syntaxError('syntax.invalid_storage_class', token.range);
         }
@@ -677,7 +700,7 @@ export class Parser {
     }
     if (this.#is(';')) {
       const semi = yield* this.#take();
-      if (storage === 'static') {
+      if (storage === 'static' || storage === 'extern') {
         throw syntaxError('syntax.invalid_storage_class', storageRange as Range);
       }
       const spec = typeName.specifier;
@@ -1429,6 +1452,44 @@ export class Parser {
   }
 
   *#primary(): Gen<Expression> {
+    if (this.#debug) {
+      const prefixLen = this.#scopedPrefixTokens(0);
+      if (prefixLen > 0) {
+        const firstTok = yield* this.#take();
+        let lastScopeTok = firstTok;
+        let scope =
+          firstTok.kind === 'debug_scope' || firstTok.kind === 'identifier'
+            ? firstTok.name
+            : firstTok.kind === 'keyword'
+              ? firstTok.keyword
+              : firstTok.kind === 'punctuator'
+                ? firstTok.punctuator
+                : '';
+        for (let i = 1; i < prefixLen; i++) {
+          const part = yield* this.#take();
+          lastScopeTok = part;
+          if (part.kind === 'identifier') scope += part.name;
+          else if (part.kind === 'keyword') scope += part.keyword;
+          else if (part.kind === 'punctuator') scope += part.punctuator;
+        }
+        const quoted = firstTok.kind === 'debug_scope';
+        yield* this.#take(); // '::'
+        const nameTok = this.#peek();
+        if (nameTok.kind !== 'identifier') {
+          throw syntaxError('syntax.expected_identifier', nameTok.range);
+        }
+        yield* this.#take();
+        return yield* this.#node({
+          kind: 'scoped',
+          scope,
+          name: nameTok.name,
+          ...(quoted && { quoted: true }),
+          scopeRange: span(firstTok.range, lastScopeTok.range),
+          nameRange: nameTok.range,
+          range: span(firstTok.range, nameTok.range),
+        });
+      }
+    }
     const token = this.#peek();
     switch (token.kind) {
       case 'history':
@@ -1441,23 +1502,6 @@ export class Parser {
           range: token.range,
         });
       case 'identifier':
-        if (this.#debug && this.#is('::', 1)) {
-          const scopeTok = yield* this.#take();
-          yield* this.#take(); // '::'
-          const nameTok = this.#peek();
-          if (nameTok.kind !== 'identifier') {
-            throw syntaxError('syntax.expected_identifier', nameTok.range);
-          }
-          yield* this.#take();
-          return yield* this.#node({
-            kind: 'scoped',
-            scope: token.name,
-            name: nameTok.name,
-            scopeRange: scopeTok.range,
-            nameRange: nameTok.range,
-            range: span(scopeTok.range, nameTok.range),
-          });
-        }
         if (token.name === 'offsetof' && this.#hasOffsetof && this.#is('(', 1)) {
           return yield* this.#offsetof();
         }

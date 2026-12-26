@@ -751,4 +751,353 @@ int main(void) {
     expect(sliced.steps.used).toBe(whole.steps.used);
     expect(sliced.program.main.locals).toEqual(whole.program.main.locals);
   });
+
+  describe('multi-TU linking and extern', () => {
+    function checkFiles(
+      files: { name: string; text: string }[],
+      limits: Partial<Limits> = {},
+    ): Program {
+      const steps = new Steps(1_000_000);
+      const units = files.map((file) => {
+        const lexer = new Lexer(new SourceFile(file.name, file.text), steps);
+        const parser = new Parser(
+          new TokenStream(new Preprocessor(lexer, steps), steps),
+          steps,
+          256,
+        );
+        parser.pauseAt = Number.POSITIVE_INFINITY;
+        const parsed = parser.parse().next();
+        if (!parsed.done) throw new Error('the parser paused');
+        return parsed.value;
+      });
+      const checker = new Checker(units, steps, { ...LIMITS, ...limits });
+      checker.pauseAt = Number.POSITIVE_INFINITY;
+      const result = checker.check().next();
+      if (!result.done) throw new Error('the checker paused');
+      return result.value;
+    }
+
+    function checkFilesError(
+      files: { name: string; text: string }[],
+      limits: Partial<Limits> = {},
+    ): Diagnostic | undefined {
+      try {
+        checkFiles(files, limits);
+      } catch (caught) {
+        if (caught instanceof DiagnosticError) return caught.diagnostic;
+        throw caught;
+      }
+      return undefined;
+    }
+
+    it('handles file-scope and block-scope extern and linkage rules', () => {
+      expect(
+        checkFilesError([
+          { name: 'a.c', text: 'static int x = 1; extern int x; int main(void) { return x; }' },
+        ]),
+      ).toBeUndefined();
+      expect(
+        checkFilesError([
+          { name: 'a.c', text: 'extern int x; static int x; int main(void) { return 0; }' },
+        ])?.code,
+      ).toBe('syntax.invalid_storage_class');
+      expect(
+        checkFilesError([
+          { name: 'a.c', text: 'int x; static int x; int main(void) { return 0; }' },
+        ])?.code,
+      ).toBe('syntax.invalid_storage_class');
+      expect(
+        checkFilesError([
+          { name: 'a.c', text: 'static int x; int x; int main(void) { return 0; }' },
+        ])?.code,
+      ).toBe('syntax.invalid_storage_class');
+      expect(
+        checkFilesError([{ name: 'a.c', text: 'int main(void) { extern int x = 1; return x; }' }])
+          ?.code,
+      ).toBe('syntax.invalid_storage_class');
+      expect(
+        checkFilesError([
+          { name: 'a.c', text: 'static int x = 2; int main(void) { extern int x; return x; }' },
+        ]),
+      ).toBeUndefined();
+      expect(
+        checkFilesError([
+          {
+            name: 'a.c',
+            text: 'static int x = 2; int main(void) { int x = 1; { extern int x; return x; } }',
+          },
+        ])?.code,
+      ).toBe('syntax.invalid_storage_class');
+      expect(
+        checkFilesError([
+          { name: 'a.c', text: 'int main(void) { extern int x; extern int x; return x; }' },
+          { name: 'b.c', text: 'int x = 3;' },
+        ]),
+      ).toBeUndefined();
+      expect(
+        checkFilesError([
+          { name: 'a.c', text: 'int main(void) { int x = 1; extern int x; return x; }' },
+        ])?.code,
+      ).toBe('name.redefined');
+      expect(
+        checkFilesError([
+          {
+            name: 'a.c',
+            text: 'void f(void) { extern int x; (void)x; } static int x = 1; int main(void) { return x; }',
+          },
+        ])?.code,
+      ).toBe('syntax.invalid_storage_class');
+    });
+
+    it('prunes unused externs and ignores sizeof uses', () => {
+      const program = checkFiles(
+        [
+          {
+            name: 'main.c',
+            text: `
+              struct S;
+              extern struct S unused_s;
+              extern char huge[99999999];
+              extern int sized_only[4];
+              int main(void) {
+                (void)sizeof(sized_only);
+                return 0;
+              }
+            `,
+          },
+        ],
+        { staticData: 16 },
+      );
+      expect(program.statics).toHaveLength(0);
+    });
+
+    it('reports undefined used extern variables at first use', () => {
+      expect(
+        checkFilesError([
+          { name: 'main.c', text: 'extern int missing;\nint main(void) { return missing; }\n' },
+        ]),
+      ).toEqual({
+        code: 'name.undefined_variable',
+        args: { name: 'missing' },
+        range: { file: 'main.c', start: { line: 2, column: 25 }, end: { line: 2, column: 32 } },
+      });
+    });
+
+    it('enforces GCC 14 -fno-common duplicate external definition rules', () => {
+      expect(
+        checkFilesError([
+          { name: 'a.c', text: 'int x = 1; int main(void) { return x; }' },
+          { name: 'b.c', text: 'int x = 2;' },
+        ])?.code,
+      ).toBe('name.redefined');
+      expect(
+        checkFilesError([
+          { name: 'a.c', text: 'int x; int main(void) { return x; }' },
+          { name: 'b.c', text: 'int x;' },
+        ])?.code,
+      ).toBe('name.redefined');
+      expect(
+        checkFilesError([
+          { name: 'a.c', text: 'int x = 1; int main(void) { return x; }' },
+          { name: 'b.c', text: 'int x;' },
+        ])?.code,
+      ).toBe('name.redefined');
+      expect(
+        checkFilesError([
+          { name: 'a.c', text: 'int x; int main(void) { return x; }' },
+          { name: 'b.c', text: 'int x = 2;' },
+        ])?.code,
+      ).toBe('name.redefined');
+      expect(
+        checkFilesError([
+          { name: 'a.c', text: 'int f(void) { return 1; } int main(void) { return f(); }' },
+          { name: 'b.c', text: 'int f(void) { return 2; }' },
+        ])?.code,
+      ).toBe('name.redefined');
+      expect(
+        checkFilesError([
+          { name: 'a.c', text: 'int main(void) { return 0; }' },
+          { name: 'b.c', text: 'int main(void) { return 1; }' },
+        ])?.code,
+      ).toBe('name.redefined');
+    });
+
+    it('completes incomplete extern arrays and checks cross-TU conflicts and const', () => {
+      const program = checkFiles([
+        { name: 'a.c', text: 'extern int arr[]; int main(void) { return arr[2]; }' },
+        { name: 'b.c', text: 'int arr[4] = { 1, 2, 3, 4 };' },
+      ]);
+      expect(program.statics[0]?.type).toMatchObject({ kind: 'array', length: 4n });
+
+      const initArrProgram = checkFiles([
+        { name: 'a.c', text: 'extern int arr[]; int main(void) { return arr[1]; }' },
+        { name: 'b.c', text: 'int arr[] = { 10, 20, 30 };' },
+      ]);
+      expect(initArrProgram.statics[0]?.type).toMatchObject({ kind: 'array', length: 3n });
+
+      expect(
+        checkFilesError([
+          { name: 'a.c', text: 'extern int arr[3]; int main(void) { return arr[0]; }' },
+          { name: 'b.c', text: 'int arr[] = { 1, 2, 3, 4 };' },
+        ])?.code,
+      ).toBe('type.conflicting_types');
+
+      expect(
+        checkFilesError([
+          { name: 'a.c', text: 'extern int val; int main(void) { return val; }' },
+          { name: 'b.c', text: 'const int val = 5;' },
+        ])?.code,
+      ).toBe('type.conflicting_types');
+    });
+
+    it('checks C11 6.2.7 cross-TU structural compatibility for struct, union, and enum', () => {
+      // Compatible struct, self-referential struct, incomplete-vs-complete tagged struct, union, enum.
+      expect(
+        checkFilesError([
+          {
+            name: 'a.c',
+            text: `
+              struct S;
+              extern struct S gs;
+              struct Node { int v; struct Node *next; };
+              extern struct Node gn;
+              union U { int a; double b; };
+              extern union U gu;
+              enum E { E_A = 0, E_B = 2 };
+              extern enum E ge;
+              int main(void) { return (&gs != 0) + gn.v + gu.a + (int)ge; }
+            `,
+          },
+          {
+            name: 'b.c',
+            text: `
+              struct S { int x; };
+              struct S gs = { 1 };
+              struct Node { int v; struct Node *next; };
+              struct Node gn = { 2, 0 };
+              union U { int a; double b; };
+              union U gu = { .a = 3 };
+              enum E { E_A = 0, E_B = 2 };
+              enum E ge = E_B;
+            `,
+          },
+        ]),
+      ).toBeUndefined();
+
+      // Tag mismatch.
+      expect(
+        checkFilesError([
+          {
+            name: 'a.c',
+            text: 'struct A { int x; }; extern struct A v; int main(void) { return v.x; }',
+          },
+          { name: 'b.c', text: 'struct B { int x; }; struct B v = { 1 };' },
+        ])?.code,
+      ).toBe('type.conflicting_types');
+
+      // Untagged vs tagged.
+      expect(
+        checkFilesError([
+          { name: 'a.c', text: 'extern struct { int x; } v; int main(void) { return v.x; }' },
+          { name: 'b.c', text: 'struct A { int x; }; struct A v = { 1 };' },
+        ])?.code,
+      ).toBe('type.conflicting_types');
+
+      // Member name mismatch.
+      expect(
+        checkFilesError([
+          {
+            name: 'a.c',
+            text: 'struct S { int x; }; extern struct S v; int main(void) { return v.x; }',
+          },
+          { name: 'b.c', text: 'struct S { int y; }; struct S v = { 1 };' },
+        ])?.code,
+      ).toBe('type.conflicting_types');
+
+      // Member order mismatch.
+      expect(
+        checkFilesError([
+          {
+            name: 'a.c',
+            text: 'struct S { int a; long b; }; extern struct S v; int main(void) { return v.a; }',
+          },
+          { name: 'b.c', text: 'struct S { long b; int a; }; struct S v = { 1, 2 };' },
+        ])?.code,
+      ).toBe('type.conflicting_types');
+
+      // Member count mismatch.
+      expect(
+        checkFilesError([
+          {
+            name: 'a.c',
+            text: 'struct S { int a; }; extern struct S v; int main(void) { return v.a; }',
+          },
+          { name: 'b.c', text: 'struct S { int a; int b; }; struct S v = { 1, 2 };' },
+        ])?.code,
+      ).toBe('type.conflicting_types');
+
+      // Enum value / name / underlying mismatch.
+      expect(
+        checkFilesError([
+          {
+            name: 'a.c',
+            text: 'enum E { A = 0 }; extern enum E e; int main(void) { return (int)e; }',
+          },
+          { name: 'b.c', text: 'enum E { A = 1 }; enum E e = A;' },
+        ])?.code,
+      ).toBe('type.conflicting_types');
+      expect(
+        checkFilesError([
+          {
+            name: 'a.c',
+            text: 'enum E { A = 0 }; extern enum E e; int main(void) { return (int)e; }',
+          },
+          { name: 'b.c', text: 'enum E { B = 0 }; enum E e = B;' },
+        ])?.code,
+      ).toBe('type.conflicting_types');
+      expect(
+        checkFilesError([
+          {
+            name: 'a.c',
+            text: 'enum E { A = 0 }; extern enum E e; int main(void) { return (int)e; }',
+          },
+          { name: 'b.c', text: 'enum E { A = 0, N = -1 }; enum E e = A;' },
+        ])?.code,
+      ).toBe('type.conflicting_types');
+    });
+
+    it('keeps file-scope static functions isolated and enforces combined staticData limit', () => {
+      // Static function declaration in TU1 cannot link to external definition in TU2.
+      expect(
+        checkFilesError([
+          { name: 'a.c', text: 'static int helper(void); int main(void) { return helper(); }' },
+          { name: 'b.c', text: 'int helper(void) { return 42; }' },
+        ])?.code,
+      ).toBe('name.undefined_function');
+
+      // Same-named static functions in separate TUs are both kept in Program.allFunctions.
+      const program = checkFiles([
+        {
+          name: 'a.c',
+          text: 'static int helper(void) { return 1; } int main(void) { return helper(); }',
+        },
+        {
+          name: 'b.c',
+          text: 'static int helper(void) { return 2; } int use_b(void) { return helper(); }',
+        },
+      ]);
+      expect(program.allFunctions.filter((fn) => fn.name === 'helper')).toHaveLength(2);
+
+      // Combined static data across TUs hits limit.static_data.
+      expect(
+        checkFilesError(
+          [
+            { name: 'a.c', text: 'int a[3] = { 1, 2, 3 }; int main(void) { return a[0]; }' },
+            { name: 'b.c', text: 'int b[3] = { 4, 5, 6 };' },
+          ],
+          { staticData: 20 },
+        )?.code,
+      ).toBe('limit.static_data');
+    });
+  });
 });

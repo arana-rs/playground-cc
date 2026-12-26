@@ -635,8 +635,23 @@ describe('Parser', () => {
     );
   });
 
+  it('parses extern declarations and rejects invalid placements', () => {
+    expect(parseError('extern int x;')).toBeUndefined();
+    expect(parseError('extern int x = 1;')).toBeUndefined();
+    expect(parseError('extern int f(void);')).toBeUndefined();
+    expect(parseError('extern int f(void) { return 0; }')).toBeUndefined();
+    expect(parseError('int main(void) { extern int x; return x; }')).toBeUndefined();
+    expect(construct('extern static int x;')).toBe('syntax.invalid_storage_class');
+    expect(construct('static extern int x;')).toBe('syntax.invalid_storage_class');
+    expect(construct('extern extern int x;')).toBe('syntax.invalid_storage_class');
+    expect(construct('extern struct S { int x; };')).toBe('syntax.invalid_storage_class');
+    expect(construct('void f(extern int x);')).toBe('syntax.invalid_storage_class');
+    expect(inMain('for (extern int i = 0; i < 1; i++) ;')).toBe('syntax.invalid_storage_class');
+    expect(construct('struct S { extern int x; };')).toBe('syntax.invalid_storage_class');
+    expect(inMain('return (extern int)1;')).toBe('syntax.invalid_storage_class');
+  });
+
   it('answers constructs of later phases with their keys', () => {
-    expect(construct('extern int x;')).toBe('extern');
     expect(inMain('int (*f)(int);')).toBe('function_pointer');
     expect(construct('int g(int f(int));')).toBe('function_pointer');
     expect(inMain('int * restrict p;')).toBe('restrict');

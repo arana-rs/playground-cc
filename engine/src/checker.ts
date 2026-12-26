@@ -108,6 +108,7 @@ export interface VariableSymbol {
   name: string;
   type: Type;
   storage: 'local' | 'static';
+  linkage?: 'external' | 'internal';
   /** Index in `fn.locals` when `local`, or in `Program.statics` when `static`. */
   slot: number;
   /** Built-in immutable stream object such as `stdin`. */
@@ -140,6 +141,8 @@ export interface StaticVariable {
   name: string;
   type: Type;
   writes: StaticInitWrite[];
+  linkage?: 'external' | 'internal';
+  file?: string;
   range?: Range;
   fn?: FunctionSymbol;
 }
@@ -169,6 +172,7 @@ export interface FunctionSymbol {
   name: string;
   type: FunctionType;
   storage?: 'static';
+  file?: string;
   /** Where it was first declared. */
   range: Range;
   definition?: FunctionDefinition;
@@ -241,6 +245,7 @@ export interface StringLiteral {
 /** A checked program: names, expression types, static storage, members, and `case`/`offsetof` values. */
 export interface Program {
   unit: TranslationUnit;
+  units: readonly TranslationUnit[];
   main: FunctionSymbol;
   mainHasArgs: boolean;
   symbols: Map<object, Symbol>;
@@ -255,8 +260,10 @@ export interface Program {
   members: Map<Expression, MemberInfo>;
   offsetofs: Map<Expression, bigint>;
   functions: ReadonlyMap<string, FunctionSymbol>;
+  allFunctions: readonly FunctionSymbol[];
   scopes: readonly LexicalScope[];
   hasOffsetof: boolean;
+  hasOffsetofByFile: ReadonlyMap<string, boolean>;
 }
 
 const BITWISE_OR_MOD_BINARY = new Set(['%', '&', '|', '^', '<<', '>>']);
@@ -286,21 +293,49 @@ function decodeBytes(bytes: Uint8Array): string {
   }
 }
 
+interface ExternalVarEntry {
+  slot: number;
+  type: Type;
+  defined: boolean;
+  definedRange?: Range;
+  firstUse?: Range;
+}
+
+interface TuGlobalEntry {
+  symbol: VariableSymbol;
+  linkage: 'external' | 'internal';
+  initialized: boolean;
+  tentative: boolean;
+  defRange: Range;
+}
+
+interface TuFuncEntry {
+  symbol: FunctionSymbol;
+  linkage: 'external' | 'internal';
+  canonical: FunctionSymbol;
+}
+
 export class Checker {
   /** The step count at which the checker pauses until the next slice. */
   pauseAt = 0;
-  readonly #unit: TranslationUnit;
+  readonly #units: TranslationUnit[];
+  readonly #checkedUnits: TranslationUnit[] = [];
   readonly #steps: Steps;
   readonly #limits: Readonly<Limits>;
   readonly #scopes: Map<string, Symbol>[] = [];
   readonly #tagScopes: Map<string, TagDef>[] = [];
   readonly #lexicalScopes: (MutableLexicalScope | undefined)[] = [];
   readonly #allScopes: MutableLexicalScope[] = [];
-  readonly #functions = new Map<string, FunctionSymbol>();
-  readonly #globals = new Map<
-    string,
-    { symbol: VariableSymbol; initialized: boolean; storage: 'static' | undefined }
-  >();
+  readonly #externalVars = new Map<string, ExternalVarEntry>();
+  readonly #externalFuncs = new Map<string, FunctionSymbol>();
+  readonly #canonicalFn = new WeakMap<FunctionSymbol, FunctionSymbol>();
+  readonly #allFunctions: FunctionSymbol[] = [];
+  readonly #allStaticSymbols: VariableSymbol[] = [];
+  readonly #tuGlobals = new Map<string, TuGlobalEntry>();
+  readonly #tuFunctions = new Map<string, TuFuncEntry>();
+  readonly #tuLinkage = new Map<string, 'external' | 'internal'>();
+  readonly #tuExternVarTypes = new Map<string, Type>();
+  readonly #tuExternFuncTypes = new Map<string, FunctionType>();
   readonly #statics: StaticVariable[] = [];
   /** Functions in the order of their first call, with where that call is. */
   readonly #called = new Map<FunctionSymbol, Range>();
@@ -315,60 +350,183 @@ export class Checker {
   readonly #members = new Map<Expression, MemberInfo>();
   readonly #offsetofs = new Map<Expression, bigint>();
   readonly #switches: SwitchContext[] = [];
+  #currentFile = '';
   #nextTagId = 1;
   #function: FunctionSymbol | undefined;
   #returns: Type = INT_TYPE;
   #mainHasArgs = false;
   #hasOffsetof = false;
+  readonly #hasOffsetofByFile = new Map<string, boolean>();
   #loops = 0;
+  #unevaluatedDepth = 0;
 
-  constructor(unit: TranslationUnit, steps: Steps, limits: Readonly<Limits>) {
-    this.#unit = unit;
+  constructor(
+    unitOrUnits: TranslationUnit | readonly TranslationUnit[],
+    steps: Steps,
+    limits: Readonly<Limits>,
+  ) {
+    this.#units = Array.isArray(unitOrUnits) ? [...unitOrUnits] : [unitOrUnits];
     this.#steps = steps;
     this.#limits = limits;
   }
 
   *check(): Gen<Program> {
-    this.#pushScope(this.#unit.range);
-    for (const item of this.#unit.items) {
+    for (const unit of this.#units) {
+      yield* this.checkUnit(unit);
+    }
+    return this.link();
+  }
+
+  *checkUnit(unit: TranslationUnit): Gen<void> {
+    this.#currentFile = unit.file;
+    this.#scopes.length = 0;
+    this.#tagScopes.length = 0;
+    this.#lexicalScopes.length = 0;
+    this.#tuGlobals.clear();
+    this.#tuFunctions.clear();
+    this.#tuLinkage.clear();
+    this.#tuExternVarTypes.clear();
+    this.#tuExternFuncTypes.clear();
+    this.#switches.length = 0;
+    this.#function = undefined;
+    this.#returns = INT_TYPE;
+    this.#loops = 0;
+    this.#unevaluatedDepth = 0;
+
+    this.#pushScope(unit.range);
+    for (const item of unit.items) {
       if (item.kind === 'include') yield* this.#include(item);
       else if (item.kind === 'static_assert') yield* this.#staticAssert(item);
       else if (item.kind === 'declaration') yield* this.#declaration(item);
       else yield* this.#definition(item);
     }
-    // Tentative incomplete global arrays: complete external ones to size 1, reject static ones.
-    for (const global of this.#globals.values()) {
+
+    // Finalize tentative definitions and incomplete arrays within this translation unit.
+    for (const [name, global] of this.#tuGlobals) {
+      if (!global.initialized && !global.tentative) continue;
       if (!isComplete(global.symbol.type)) {
-        if (global.storage === 'static' || global.symbol.type.kind !== 'array') {
-          throw error('type.incomplete_type', global.symbol.range, {
+        if (global.linkage === 'internal' || global.symbol.type.kind !== 'array') {
+          throw error('type.incomplete_type', global.defRange, {
             type: formatType(global.symbol.type),
           });
         }
         const completed = arrayType(global.symbol.type.element, 1n);
         global.symbol.type = completed;
-        (this.#statics[global.symbol.slot] as StaticVariable).type = completed;
+        const ext = this.#externalVars.get(name) as ExternalVarEntry;
+        const combined = compositeType(ext.type, completed, this.#steps, global.defRange, true);
+        if (combined === undefined) {
+          throw error('type.conflicting_types', global.defRange, { name });
+        }
+        ext.type = combined;
+        (this.#statics[ext.slot] as StaticVariable).type = combined;
+      }
+      if (global.linkage === 'external') {
+        const ext = this.#externalVars.get(name) as ExternalVarEntry;
+        if (ext.defined) {
+          throw error('name.redefined', global.defRange, { name });
+        }
+        ext.defined = true;
+        ext.definedRange = global.defRange;
+        const entry = this.#statics[ext.slot] as StaticVariable;
+        entry.range = global.defRange;
+        entry.file = this.#currentFile;
       }
     }
+
+    this.#popScope();
+    this.#checkedUnits.push(unit);
+  }
+
+  link(): Program {
+    // Check external variables for function collisions and undefined uses, and prune unused externs.
+    const unusedSlots = new Set<number>();
+    for (const [name, ext] of this.#externalVars) {
+      if (ext.defined || ext.firstUse !== undefined) {
+        const fn = this.#externalFuncs.get(name);
+        if (fn !== undefined && (fn.definition !== undefined || this.#called.has(fn))) {
+          if (ext.defined && fn.definition !== undefined) {
+            throw error('name.redefined', ext.definedRange ?? fn.definition.declarator.nameRange, {
+              name,
+            });
+          }
+          throw error('type.conflicting_types', ext.firstUse ?? ext.definedRange ?? fn.range, {
+            name,
+          });
+        }
+      }
+      if (!ext.defined) {
+        if (ext.firstUse !== undefined) {
+          throw error('name.undefined_variable', ext.firstUse, { name });
+        }
+        unusedSlots.add(ext.slot);
+      }
+    }
+
+    if (unusedSlots.size > 0) {
+      const slotMap = new Map<number, number>();
+      const kept: StaticVariable[] = [];
+      for (const entry of this.#statics) {
+        if (unusedSlots.has(entry.slot)) continue;
+        const newSlot = kept.length;
+        slotMap.set(entry.slot, newSlot);
+        entry.slot = newSlot;
+        kept.push(entry);
+      }
+      for (const symbol of this.#allStaticSymbols) {
+        const mapped = slotMap.get(symbol.slot);
+        symbol.slot = mapped !== undefined ? mapped : -1;
+      }
+      for (const entry of kept) {
+        for (let i = 0; i < entry.writes.length; i++) {
+          const write = entry.writes[i] as StaticInitWrite;
+          if (
+            write.kind === 'scalar' &&
+            write.value.kind === 'address' &&
+            write.value.target === 'static'
+          ) {
+            const mapped = slotMap.get(write.value.slot);
+            if (mapped !== undefined) {
+              entry.writes[i] = { ...write, value: { ...write.value, slot: mapped } };
+            }
+          }
+        }
+      }
+      this.#statics.length = 0;
+      this.#statics.push(...kept);
+    }
+
     // What a linker would find: each function called must be defined or be the library's.
     for (const [fn, call] of this.#called) {
       if (fn.definition !== undefined || fn.library !== undefined) continue;
+      if (fn.storage === 'static') {
+        throw error('name.undefined_function', call, { name: fn.name });
+      }
       const library = SUBSET_FUNCTIONS.get(fn.name);
-      if (library !== undefined && this.#sameFunctionType(fn.type, library, call)) {
+      if (library !== undefined && this.#sameFunctionType(fn.type, library, call, true)) {
         fn.library = library;
       } else if (isUnsupportedFunction(fn.name)) {
         throw error('unsupported.function', call, { name: fn.name });
       } else throw error('name.undefined_function', call, { name: fn.name });
     }
-    const main = this.#functions.get('main');
+
+    const main = this.#externalFuncs.get('main');
     if (main?.definition === undefined) throw error('name.missing_main', undefined);
+
     let totalStatic = 0n;
     for (const entry of this.#statics) totalStatic += sizeOfBig(entry.type);
     for (const entry of this.#stringLiterals) totalStatic += BigInt(entry.bytes.length + 1);
     if (totalStatic > BigInt(this.#limits.staticData)) {
       throw error('limit.static_data', undefined, { limit: this.#limits.staticData });
     }
+
+    const functions = new Map<string, FunctionSymbol>(this.#externalFuncs);
+    for (const fn of this.#allFunctions) {
+      if (!functions.has(fn.name)) functions.set(fn.name, fn);
+    }
+
     return {
-      unit: this.#unit,
+      unit: this.#checkedUnits[0] as TranslationUnit,
+      units: this.#checkedUnits,
       main,
       mainHasArgs: this.#mainHasArgs,
       symbols: this.#symbols,
@@ -382,9 +540,11 @@ export class Checker {
       cases: this.#cases,
       members: this.#members,
       offsetofs: this.#offsetofs,
-      functions: this.#functions,
+      functions,
+      allFunctions: this.#allFunctions,
       scopes: this.#allScopes,
       hasOffsetof: this.#hasOffsetof,
+      hasOffsetofByFile: this.#hasOffsetofByFile,
     };
   }
 
@@ -473,15 +633,59 @@ export class Checker {
     throw error('name.undeclared', range, { name });
   }
 
-  #sameFunctionType(a: FunctionType, b: FunctionType, range: Range): boolean {
+  #sameFunctionType(a: FunctionType, b: FunctionType, range: Range, crossTU = false): boolean {
     return (
-      compatibleTypes(a.returns, b.returns, false, this.#steps, range) &&
+      compatibleTypes(a.returns, b.returns, false, this.#steps, range, crossTU) &&
       a.variadic === b.variadic &&
       a.params.length === b.params.length &&
       a.params.every((param, i) =>
-        compatibleTypes(param, b.params[i] as LibraryParameter, false, this.#steps, range),
+        compatibleTypes(param, b.params[i] as LibraryParameter, false, this.#steps, range, crossTU),
       )
     );
+  }
+
+  #compositeFunctionType(
+    a: FunctionType,
+    b: FunctionType,
+    range: Range,
+    crossTU = false,
+  ): FunctionType | undefined {
+    if (a.variadic !== b.variadic || a.params.length !== b.params.length) return undefined;
+    const returns = compositeType(
+      unqualify(a.returns),
+      unqualify(b.returns),
+      this.#steps,
+      range,
+      crossTU,
+    );
+    if (returns === undefined) return undefined;
+    const params: LibraryParameter[] = [];
+    for (let i = 0; i < a.params.length; i++) {
+      const merged = compositeType(
+        unqualify(a.params[i] as LibraryParameter),
+        unqualify(b.params[i] as LibraryParameter),
+        this.#steps,
+        range,
+        crossTU,
+      );
+      if (merged === undefined) return undefined;
+      params.push(merged);
+    }
+    return { returns, params, variadic: a.variadic };
+  }
+
+  #lookupVisible(name: string): Symbol | undefined {
+    for (let i = this.#scopes.length - 1; i >= 0; i--) {
+      const symbol = this.#scopes[i]?.get(name);
+      if (symbol !== undefined) return symbol;
+    }
+    return undefined;
+  }
+
+  #recordExternalVarUse(symbol: VariableSymbol, range: Range): void {
+    if (this.#unevaluatedDepth > 0 || symbol.linkage !== 'external') return;
+    const ext = this.#externalVars.get(symbol.name);
+    if (ext !== undefined && ext.firstUse === undefined) ext.firstUse = range;
   }
 
   /**
@@ -504,37 +708,127 @@ export class Checker {
   #declareFunction(
     name: string,
     type: FunctionType,
-    storage: 'static' | undefined,
+    storage: 'static' | 'extern' | undefined,
     range: Range,
+    inBlock = false,
   ): FunctionSymbol {
     if (name === 'main' && storage === 'static') {
       throw error('syntax.invalid_storage_class', range);
     }
-    let symbol = this.#functions.get(name);
-    if (symbol === undefined) {
-      symbol = {
+    const existingInScope = this.#scope.get(name);
+    if (existingInScope !== undefined && existingInScope.kind !== 'function') {
+      throw error('name.redefined', range, { name });
+    }
+    const tuFunc = this.#tuFunctions.get(name);
+    const prevLinkage = this.#tuLinkage.get(name);
+    let linkage: 'external' | 'internal';
+    if (inBlock) {
+      const visible = this.#lookupVisible(name);
+      if (visible !== undefined && visible.kind === 'function' && visible.storage === 'static') {
+        linkage = 'internal';
+      } else if (
+        visible !== undefined &&
+        visible.kind === 'variable' &&
+        visible.linkage !== undefined
+      ) {
+        throw error('name.redefined', range, { name });
+      } else {
+        if (prevLinkage === 'internal') {
+          throw error('syntax.invalid_storage_class', range);
+        }
+        linkage = 'external';
+      }
+    } else if (storage === 'static') {
+      if (prevLinkage === 'external') {
+        throw error('syntax.invalid_storage_class', range);
+      }
+      linkage = 'internal';
+    } else if (tuFunc?.linkage === 'internal') {
+      linkage = 'internal';
+    } else {
+      if (prevLinkage === 'internal' && tuFunc === undefined) {
+        throw error('name.redefined', range, { name });
+      }
+      linkage = 'external';
+    }
+
+    if (linkage === 'internal') {
+      if (tuFunc !== undefined) {
+        if (!this.#sameFunctionType(tuFunc.symbol.type, type, range, false)) {
+          throw error('type.conflicting_types', range, { name });
+        }
+        tuFunc.symbol.type =
+          this.#compositeFunctionType(tuFunc.symbol.type, type, range, false) ?? type;
+        this.#setOrdinary(name, tuFunc.symbol, range.start);
+        return tuFunc.symbol;
+      }
+      const fn: FunctionSymbol = {
         kind: 'function',
         name,
         type,
-        ...(storage !== undefined && { storage }),
+        storage: 'static',
+        file: this.#currentFile,
         range,
         locals: [],
       };
-      this.#functions.set(name, symbol);
+      this.#tuFunctions.set(name, { symbol: fn, linkage: 'internal', canonical: fn });
+      this.#tuLinkage.set(name, 'internal');
+      this.#setOrdinary(name, fn, range.start);
+      return fn;
+    }
+
+    const prevTuType = this.#tuExternFuncTypes.get(name);
+    if (prevTuType !== undefined && !this.#sameFunctionType(prevTuType, type, range, false)) {
+      throw error('type.conflicting_types', range, { name });
+    }
+    let canonical = this.#externalFuncs.get(name);
+    if (canonical === undefined) {
+      canonical = {
+        kind: 'function',
+        name,
+        type,
+        file: this.#currentFile,
+        range,
+        locals: [],
+      };
+      this.#externalFuncs.set(name, canonical);
     } else {
-      if (storage === 'static' && symbol.storage !== 'static') {
-        throw error('syntax.invalid_storage_class', range);
-      }
-      if (!this.#sameFunctionType(symbol.type, type, range)) {
+      if (!this.#sameFunctionType(canonical.type, type, range, true)) {
         throw error('type.conflicting_types', range, { name });
       }
+      if (canonical.definition === undefined) {
+        canonical.type =
+          this.#compositeFunctionType(canonical.type, type, range, true) ?? canonical.type;
+      }
     }
-    const existing = this.#scope.get(name);
-    if (existing !== undefined && existing.kind !== 'function') {
-      throw error('name.redefined', range, { name });
+
+    let tuSymbol: FunctionSymbol;
+    if (tuFunc !== undefined) {
+      tuFunc.symbol.type =
+        this.#compositeFunctionType(tuFunc.symbol.type, type, range, false) ?? type;
+      tuSymbol = tuFunc.symbol;
+    } else {
+      const tuType =
+        prevTuType !== undefined
+          ? (this.#compositeFunctionType(prevTuType, type, range, false) ?? type)
+          : type;
+      tuSymbol = {
+        kind: 'function',
+        name,
+        type: tuType,
+        file: this.#currentFile,
+        range,
+        locals: [],
+      };
+      this.#canonicalFn.set(tuSymbol, canonical);
+      if (!inBlock) {
+        this.#tuFunctions.set(name, { symbol: tuSymbol, linkage: 'external', canonical });
+      }
     }
-    this.#setOrdinary(name, symbol, range.start);
-    return symbol;
+    this.#tuLinkage.set(name, 'external');
+    this.#tuExternFuncTypes.set(name, tuSymbol.type);
+    this.#setOrdinary(name, tuSymbol, range.start);
+    return tuSymbol;
   }
 
   #declareLocal(
@@ -558,13 +852,22 @@ export class Checker {
     return symbol;
   }
 
-  #allocateStatic(name: string, type: Type, range?: Range, fn?: FunctionSymbol): StaticVariable {
+  #allocateStatic(
+    name: string,
+    type: Type,
+    range?: Range,
+    fn?: FunctionSymbol,
+    linkage?: 'external' | 'internal',
+    file?: string,
+  ): StaticVariable {
     const slot = this.#statics.length;
     const entry: StaticVariable = {
       slot,
       name,
       type,
       writes: [],
+      ...(linkage !== undefined && { linkage }),
+      ...(file !== undefined && { file }),
       ...(range !== undefined && { range }),
       ...(fn !== undefined && { fn }),
     };
@@ -574,7 +877,14 @@ export class Checker {
 
   #declareStaticLocal(name: string, type: Type, range: Range): VariableSymbol {
     if (this.#scope.has(name)) throw error('name.redefined', range, { name });
-    const entry = this.#allocateStatic(name, type, range, this.#function);
+    const entry = this.#allocateStatic(
+      name,
+      type,
+      range,
+      this.#function,
+      undefined,
+      this.#currentFile,
+    );
     const symbol: VariableSymbol = {
       kind: 'variable',
       name,
@@ -583,14 +893,114 @@ export class Checker {
       slot: entry.slot,
       range,
     };
+    this.#allStaticSymbols.push(symbol);
     this.#setOrdinary(name, symbol, range.end);
+    return symbol;
+  }
+
+  #declareBlockExtern(name: string, type: Type, range: Range): VariableSymbol {
+    const existingInScope = this.#scope.get(name);
+    if (
+      existingInScope !== undefined &&
+      (existingInScope.kind !== 'variable' ||
+        existingInScope.linkage === undefined ||
+        existingInScope.builtin !== undefined)
+    ) {
+      throw error('name.redefined', range, { name });
+    }
+    const visible = this.#lookupVisible(name);
+    if (visible !== undefined && visible.kind === 'variable' && visible.linkage === 'internal') {
+      if (!compatibleTypes(visible.type, type, true, this.#steps, range, false)) {
+        throw error('type.conflicting_types', range, { name });
+      }
+      const combined = compositeType(visible.type, type, this.#steps, range, false) ?? type;
+      visible.type = combined;
+      (this.#statics[visible.slot] as StaticVariable).type = combined;
+      if (existingInScope !== undefined && existingInScope.kind === 'variable') {
+        existingInScope.type = combined;
+        return existingInScope;
+      }
+      const symbol: VariableSymbol = {
+        kind: 'variable',
+        name,
+        type: combined,
+        storage: 'static',
+        linkage: 'internal',
+        slot: visible.slot,
+        range,
+      };
+      this.#allStaticSymbols.push(symbol);
+      this.#setOrdinary(name, symbol, range.start);
+      return symbol;
+    }
+    if (visible !== undefined && visible.kind === 'function') {
+      throw error('name.redefined', range, { name });
+    }
+
+    const prevLinkage = this.#tuLinkage.get(name);
+    if (prevLinkage === 'internal') {
+      throw error('syntax.invalid_storage_class', range);
+    }
+    if (this.#tuFunctions.get(name)?.linkage === 'external') {
+      throw error('name.redefined', range, { name });
+    }
+    const prevTuType = this.#tuExternVarTypes.get(name);
+    if (
+      prevTuType !== undefined &&
+      !compatibleTypes(prevTuType, type, true, this.#steps, range, false)
+    ) {
+      throw error('type.conflicting_types', range, { name });
+    }
+
+    let ext = this.#externalVars.get(name);
+    if (ext === undefined) {
+      const entry = this.#allocateStatic(
+        name,
+        type,
+        range,
+        undefined,
+        'external',
+        this.#currentFile,
+      );
+      ext = { slot: entry.slot, type, defined: false };
+      this.#externalVars.set(name, ext);
+    } else {
+      const combinedExt = compositeType(ext.type, type, this.#steps, range, true);
+      if (combinedExt === undefined) {
+        throw error('type.conflicting_types', range, { name });
+      }
+      ext.type = combinedExt;
+      (this.#statics[ext.slot] as StaticVariable).type = combinedExt;
+    }
+
+    const tuType =
+      prevTuType !== undefined
+        ? (compositeType(prevTuType, type, this.#steps, range, false) ?? type)
+        : type;
+    this.#tuLinkage.set(name, 'external');
+    this.#tuExternVarTypes.set(name, tuType);
+    if (existingInScope !== undefined && existingInScope.kind === 'variable') {
+      existingInScope.type = tuType;
+      return existingInScope;
+    }
+    const symbol: VariableSymbol = {
+      kind: 'variable',
+      name,
+      type: tuType,
+      storage: 'static',
+      linkage: 'external',
+      slot: ext.slot,
+      range,
+    };
+    this.#allStaticSymbols.push(symbol);
+    this.#setOrdinary(name, symbol, range.start);
     return symbol;
   }
 
   #declareGlobal(
     name: string,
     type: Type,
-    storage: 'static' | undefined,
+    storage: 'static' | 'extern' | undefined,
     hasInit: boolean,
     range: Range,
   ): { symbol: VariableSymbol; entry: StaticVariable } {
@@ -601,36 +1011,156 @@ export class Checker {
     ) {
       throw error('name.redefined', range, { name });
     }
-    const existing = this.#globals.get(name);
-    if (existing !== undefined) {
-      const existingEntry = this.#statics[existing.symbol.slot] as StaticVariable;
-      if (!compatibleTypes(existing.symbol.type, type, true, this.#steps, range)) {
-        throw error('type.conflicting_types', range, { name });
-      }
-      if (existing.storage !== storage) {
+    const tuExisting = this.#tuGlobals.get(name);
+    const prevLinkage = this.#tuLinkage.get(name);
+    let linkage: 'external' | 'internal';
+    if (storage === 'static') {
+      if (prevLinkage === 'external') {
         throw error('syntax.invalid_storage_class', range);
       }
-      if (hasInit && existing.initialized) {
+      linkage = 'internal';
+    } else if (storage === 'extern') {
+      linkage =
+        tuExisting !== undefined
+          ? tuExisting.linkage
+          : prevLinkage === 'internal'
+            ? 'internal'
+            : 'external';
+    } else {
+      if (prevLinkage === 'internal') {
+        throw error('syntax.invalid_storage_class', range);
+      }
+      linkage = 'external';
+    }
+
+    if (tuExisting !== undefined) {
+      const existingEntry = this.#statics[tuExisting.symbol.slot] as StaticVariable;
+      if (!compatibleTypes(tuExisting.symbol.type, type, true, this.#steps, range, false)) {
+        throw error('type.conflicting_types', range, { name });
+      }
+      if (hasInit && tuExisting.initialized) {
         throw error('name.redefined', range, { name });
       }
-      const combined = compositeType(existing.symbol.type, type, this.#steps, range);
-      if (combined !== undefined) {
-        existing.symbol.type = combined;
-        existingEntry.type = combined;
+      if (linkage === 'external' && hasInit) {
+        const ext = this.#externalVars.get(name) as ExternalVarEntry;
+        if (ext.defined) {
+          throw error('name.redefined', range, { name });
+        }
       }
-      if (hasInit) existing.initialized = true;
-      return { symbol: existing.symbol, entry: existingEntry };
+      const combinedTu = compositeType(tuExisting.symbol.type, type, this.#steps, range, false);
+      if (combinedTu !== undefined) {
+        tuExisting.symbol.type = combinedTu;
+      }
+      if (linkage === 'external') {
+        const ext = this.#externalVars.get(name) as ExternalVarEntry;
+        const combinedExt = compositeType(ext.type, type, this.#steps, range, true);
+        if (combinedExt === undefined) {
+          throw error('type.conflicting_types', range, { name });
+        }
+        ext.type = combinedExt;
+        existingEntry.type = combinedExt;
+        if (hasInit) {
+          existingEntry.range = range;
+          existingEntry.file = this.#currentFile;
+        }
+        this.#tuExternVarTypes.set(name, tuExisting.symbol.type);
+      } else {
+        existingEntry.type = tuExisting.symbol.type;
+      }
+      if (hasInit) {
+        tuExisting.initialized = true;
+        tuExisting.defRange = range;
+      } else if (storage !== 'extern') {
+        if (!tuExisting.tentative && !tuExisting.initialized) tuExisting.defRange = range;
+        tuExisting.tentative = true;
+      }
+      return { symbol: tuExisting.symbol, entry: existingEntry };
     }
-    const entry = this.#allocateStatic(name, type, range);
+
+    if (linkage === 'internal') {
+      const entry = this.#allocateStatic(
+        name,
+        type,
+        range,
+        undefined,
+        'internal',
+        this.#currentFile,
+      );
+      const symbol: VariableSymbol = {
+        kind: 'variable',
+        name,
+        type,
+        storage: 'static',
+        linkage: 'internal',
+        slot: entry.slot,
+        range,
+      };
+      this.#allStaticSymbols.push(symbol);
+      this.#tuGlobals.set(name, {
+        symbol,
+        linkage: 'internal',
+        initialized: hasInit,
+        tentative: storage !== 'extern' && !hasInit,
+        defRange: range,
+      });
+      this.#tuLinkage.set(name, 'internal');
+      this.#setOrdinary(name, symbol, range.start);
+      return { symbol, entry };
+    }
+
+    const sameTuType = this.#tuExternVarTypes.get(name);
+    if (
+      sameTuType !== undefined &&
+      !compatibleTypes(sameTuType, type, true, this.#steps, range, false)
+    ) {
+      throw error('type.conflicting_types', range, { name });
+    }
+    let ext = this.#externalVars.get(name);
+    let entry: StaticVariable;
+    if (ext === undefined) {
+      entry = this.#allocateStatic(name, type, range, undefined, 'external', this.#currentFile);
+      ext = { slot: entry.slot, type, defined: false };
+      this.#externalVars.set(name, ext);
+    } else {
+      const combinedExt = compositeType(ext.type, type, this.#steps, range, true);
+      if (combinedExt === undefined) {
+        throw error('type.conflicting_types', range, { name });
+      }
+      if (hasInit && ext.defined) {
+        throw error('name.redefined', range, { name });
+      }
+      entry = this.#statics[ext.slot] as StaticVariable;
+      ext.type = combinedExt;
+      entry.type = combinedExt;
+      if (hasInit) {
+        entry.range = range;
+        entry.file = this.#currentFile;
+      }
+    }
+
+    const tuType =
+      sameTuType !== undefined
+        ? (compositeType(sameTuType, type, this.#steps, range, false) ?? type)
+        : type;
     const symbol: VariableSymbol = {
       kind: 'variable',
       name,
-      type,
+      type: tuType,
       storage: 'static',
-      slot: entry.slot,
+      linkage: 'external',
+      slot: ext.slot,
       range,
     };
-    this.#globals.set(name, { symbol, initialized: hasInit, storage });
+    this.#allStaticSymbols.push(symbol);
+    this.#tuGlobals.set(name, {
+      symbol,
+      linkage: 'external',
+      initialized: hasInit,
+      tentative: storage !== 'extern' && !hasInit,
+      defRange: range,
+    });
+    this.#tuLinkage.set(name, 'external');
+    this.#tuExternVarTypes.set(name, tuType);
     this.#setOrdinary(name, symbol, range.start);
     return { symbol, entry };
   }
@@ -940,7 +1470,10 @@ export class Checker {
 
   *#include(include: Include): Gen<void> {
     yield* this.#visit(include.range);
-    if (include.header === 'stddef.h') this.#hasOffsetof = true;
+    if (include.header === 'stddef.h') {
+      this.#hasOffsetof = true;
+      this.#hasOffsetofByFile.set(this.#currentFile, true);
+    }
     const types = HEADER_TYPES.get(include.header);
     if (types !== undefined) {
       for (const [name, type] of Object.entries(types)) {
@@ -965,9 +1498,10 @@ export class Checker {
       );
     }
     for (const library of HEADER_FUNCTIONS.get(include.header) ?? []) {
-      const symbol = this.#declareFunction(library.name, library, undefined, include.range);
+      const symbol = this.#declareFunction(library.name, library, undefined, include.range, false);
+      const canonical = this.#canonicalFn.get(symbol) ?? symbol;
       // A function the program defines is its own, whatever its name.
-      if (symbol.definition === undefined) symbol.library = library;
+      if (canonical.definition === undefined) canonical.library = library;
     }
   }
 
@@ -987,7 +1521,7 @@ export class Checker {
   *#functionType(
     type: TypeName,
     baseReturn: Type,
-    storage: 'static' | undefined,
+    storage: 'static' | 'extern' | undefined,
     declarator: Declarator,
     keepParamScope = false,
   ): Gen<FunctionType> {
@@ -1125,10 +1659,26 @@ export class Checker {
           declaration.storage,
           declarator,
         );
-        this.#declareFunction(declarator.name, type, declaration.storage, declarator.nameRange);
+        this.#declareFunction(
+          declarator.name,
+          type,
+          declaration.storage,
+          declarator.nameRange,
+          this.#function !== undefined,
+        );
         continue;
       }
-      const isStatic = this.#function === undefined || declaration.storage === 'static';
+      if (
+        this.#function !== undefined &&
+        declaration.storage === 'extern' &&
+        declarator.init !== undefined
+      ) {
+        throw error('syntax.invalid_storage_class', declarator.range);
+      }
+      const isStatic =
+        this.#function === undefined ||
+        declaration.storage === 'static' ||
+        declaration.storage === 'extern';
       const rawVarType = yield* this.#resolveParts(
         baseType,
         declarator.parts,
@@ -1144,34 +1694,92 @@ export class Checker {
         varType = qualifyConst(unqualify(rawVarType));
       }
 
+      const isExternDeclOnly = declaration.storage === 'extern' && declarator.init === undefined;
       if (
         !isComplete(varType) &&
+        !isExternDeclOnly &&
         (declarator.init !== undefined ? varType.kind !== 'array' : this.#function !== undefined)
       ) {
         throw error('type.incomplete_type', declarator.nameRange, { type: formatType(varType) });
       }
 
       if (isStatic) {
-        let entry: StaticVariable;
-        let symbol: VariableSymbol;
         if (this.#function === undefined) {
-          ({ symbol, entry } = this.#declareGlobal(
+          const { symbol, entry } = this.#declareGlobal(
             declarator.name,
             varType,
             declaration.storage,
             declarator.init !== undefined,
             declarator.nameRange,
-          ));
+          );
+          this.#symbols.set(declarator, symbol);
+          if (declarator.init !== undefined) {
+            const { finalType, plan } = yield* this.#checkInitializer(symbol.type, declarator.init);
+            symbol.type = finalType;
+            if (symbol.linkage === 'external') {
+              const prevTuType = this.#tuExternVarTypes.get(declarator.name);
+              if (
+                prevTuType !== undefined &&
+                !compatibleTypes(
+                  prevTuType,
+                  finalType,
+                  true,
+                  this.#steps,
+                  declarator.nameRange,
+                  false,
+                )
+              ) {
+                throw error('type.conflicting_types', declarator.nameRange, {
+                  name: declarator.name,
+                });
+              }
+              const ext = this.#externalVars.get(declarator.name) as ExternalVarEntry;
+              const combined = compositeType(
+                ext.type,
+                finalType,
+                this.#steps,
+                declarator.nameRange,
+                true,
+              );
+              if (combined === undefined) {
+                throw error('type.conflicting_types', declarator.nameRange, {
+                  name: declarator.name,
+                });
+              }
+              ext.type = combined;
+              entry.type = combined;
+              entry.range = declarator.nameRange;
+              entry.file = this.#currentFile;
+              this.#tuExternVarTypes.set(
+                declarator.name,
+                prevTuType !== undefined
+                  ? (compositeType(
+                      prevTuType,
+                      finalType,
+                      this.#steps,
+                      declarator.nameRange,
+                      false,
+                    ) ?? finalType)
+                  : finalType,
+              );
+            } else {
+              entry.type = finalType;
+            }
+            this.#materializeStaticInit(plan, entry);
+          }
+        } else if (declaration.storage === 'extern') {
+          const symbol = this.#declareBlockExtern(declarator.name, varType, declarator.nameRange);
+          this.#symbols.set(declarator, symbol);
         } else {
-          symbol = this.#declareStaticLocal(declarator.name, varType, declarator.nameRange);
-          entry = this.#statics[symbol.slot] as StaticVariable;
-        }
-        this.#symbols.set(declarator, symbol);
-        if (declarator.init !== undefined) {
-          const { finalType, plan } = yield* this.#checkInitializer(symbol.type, declarator.init);
-          symbol.type = finalType;
-          entry.type = finalType;
-          this.#materializeStaticInit(plan, entry);
+          const symbol = this.#declareStaticLocal(declarator.name, varType, declarator.nameRange);
+          const entry = this.#statics[symbol.slot] as StaticVariable;
+          this.#symbols.set(declarator, symbol);
+          if (declarator.init !== undefined) {
+            const { finalType, plan } = yield* this.#checkInitializer(symbol.type, declarator.init);
+            symbol.type = finalType;
+            entry.type = finalType;
+            this.#materializeStaticInit(plan, entry);
+          }
         }
       } else {
         // The scope of a local starts at the end of its declarator, before its initializer.
@@ -1629,17 +2237,22 @@ export class Checker {
     const innerScope = this.#scopes.pop() as Map<string, Symbol>;
     const innerTags = this.#tagScopes.pop() as Map<string, TagDef>;
     const innerLexical = this.#lexicalScopes.pop();
-    const symbol = this.#declareFunction(
+    const tuSymbol = this.#declareFunction(
       declarator.name,
       type,
       definition.storage,
       declarator.nameRange,
+      false,
     );
+    const symbol = this.#canonicalFn.get(tuSymbol) ?? tuSymbol;
     if (symbol.definition !== undefined) {
       throw error('name.redefined', declarator.nameRange, { name: declarator.name });
     }
     symbol.definition = definition;
     symbol.library = undefined;
+    symbol.type = type;
+    symbol.file = this.#currentFile;
+    this.#allFunctions.push(symbol);
     if (!isVoid(type.returns) && !isComplete(type.returns)) {
       throw error('type.incomplete_type', declarator.nameRange, { type: formatType(type.returns) });
     }
@@ -1929,6 +2542,10 @@ export class Checker {
           return this.#record(expression, INT_TYPE);
         }
         if (symbol.kind !== 'variable') throw new Error('unexpected symbol kind');
+        if (!isComplete(symbol.type) && symbol.type.kind !== 'array') {
+          throw error('type.incomplete_type', expression.range, { type: formatType(symbol.type) });
+        }
+        this.#recordExternalVarUse(symbol, expression.range);
         this.#rawTypes.set(expression, symbol.type);
         return this.#record(expression, decay(symbol.type));
       }
@@ -2296,8 +2913,13 @@ export class Checker {
         } else {
           // `sizeof` never evaluates its operand, so string literals inside it allocate no storage.
           const savedStrings = this.#stringLiterals.length;
-          yield* this.#visitSizeofOperand(expression.operand);
-          this.#stringLiterals.length = savedStrings;
+          this.#unevaluatedDepth++;
+          try {
+            yield* this.#visitSizeofOperand(expression.operand);
+          } finally {
+            this.#unevaluatedDepth--;
+            this.#stringLiterals.length = savedStrings;
+          }
         }
         return this.#record(expression, SIZE_T_TYPE);
       }
@@ -2411,6 +3033,7 @@ export class Checker {
         if (symbol.kind !== 'variable' || symbol.builtin === 'stdin') {
           throw error('type.not_addressable', expression.range);
         }
+        this.#recordExternalVarUse(symbol, expression.range);
         this.#symbols.set(expression, symbol);
         this.#rawTypes.set(expression, symbol.type);
         this.#record(expression, decay(symbol.type));
@@ -2469,6 +3092,10 @@ export class Checker {
       if (symbol.kind !== 'variable' || symbol.builtin !== undefined) {
         throw error('type.not_assignable', expression.range);
       }
+      if (!isComplete(symbol.type) && symbol.type.kind !== 'array') {
+        throw error('type.incomplete_type', expression.range, { type: formatType(symbol.type) });
+      }
+      this.#recordExternalVarUse(symbol, expression.range);
       this.#symbols.set(expression, symbol);
       this.#rawTypes.set(expression, symbol.type);
       this.#record(expression, decay(symbol.type));
@@ -2500,8 +3127,11 @@ export class Checker {
     yield* this.#visit(callee.range);
     const symbol = this.#lookup(callee.name, callee.range, true);
     if (symbol.kind !== 'function') throw error('type.not_callable', callee.range);
-    this.#symbols.set(callee, symbol);
-    if (!this.#called.has(symbol)) this.#called.set(symbol, callee.range);
+    const canonical = this.#canonicalFn.get(symbol) ?? symbol;
+    this.#symbols.set(callee, canonical);
+    if (this.#unevaluatedDepth === 0 && !this.#called.has(canonical)) {
+      this.#called.set(canonical, callee.range);
+    }
     const { params, variadic } = symbol.type;
     for (const [i, arg] of call.args.entries()) {
       if (i >= params.length && !variadic) {

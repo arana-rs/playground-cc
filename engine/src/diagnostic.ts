@@ -52,6 +52,7 @@ export type CheckCode =
   | 'name.redefined'
   | 'name.unnamed_parameter'
   | 'name.undefined_function'
+  | 'name.undefined_variable'
   | 'name.missing_main'
   | 'type.void_object'
   | 'type.void_value'

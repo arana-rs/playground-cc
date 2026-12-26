@@ -36,6 +36,7 @@ export interface CompiledProgram {
   readonly files: SourceFile[];
   readonly program: Program;
   readonly macros: ReadonlyMap<string, MacroDef>;
+  readonly macrosByFile: ReadonlyMap<string, ReadonlyMap<string, MacroDef>>;
   readonly steps: Steps;
 }
 
@@ -63,23 +64,38 @@ export function createCompilation(
     if (size > limits.source) {
       throw new DiagnosticError({ code: 'limit.source', args: { limit: limits.source } });
     }
-    // Pick the `.c` file (single-TU until 0.8.4; folder cases pass headers before `.c` alphabetically).
-    const file = files.find((f) => f.name.endsWith('.c')) ?? files[0];
-    if (file === undefined) throw new Error('a run needs a file');
-    const lexer = new Lexer(file, steps);
-    const preprocessor = new Preprocessor(lexer, steps, {
-      nesting: limits.nesting,
-      files,
-      includeDepth: limits.includeDepth,
-    });
-    const tokens = new TokenStream(preprocessor, steps);
-    parser = new Parser(tokens, steps, limits.nesting);
-    parser.pauseAt = currentPauseAt;
-    const unit = yield* parser.parse();
-    checker = new Checker(unit, steps, limits);
+    const cFiles = files.filter((f) => f.name.endsWith('.c'));
+    if (cFiles.length === 0) {
+      throw new DiagnosticError({ code: 'name.missing_main', args: {} });
+    }
+    checker = new Checker([], steps, limits);
     checker.pauseAt = currentPauseAt;
-    const program = yield* checker.check();
-    return { files, program, macros: preprocessor.macros(), steps };
+    const macrosByFile = new Map<string, ReadonlyMap<string, MacroDef>>();
+    for (const file of cFiles) {
+      const lexer = new Lexer(file, steps);
+      const preprocessor = new Preprocessor(lexer, steps, {
+        nesting: limits.nesting,
+        files,
+        includeDepth: limits.includeDepth,
+      });
+      const tokens = new TokenStream(preprocessor, steps);
+      parser = new Parser(tokens, steps, limits.nesting);
+      parser.pauseAt = currentPauseAt;
+      const unit = yield* parser.parse();
+      parser = undefined;
+      macrosByFile.set(file.name, preprocessor.macros());
+      checker.pauseAt = currentPauseAt;
+      yield* checker.checkUnit(unit);
+    }
+    const program = checker.link();
+    const firstFile = cFiles[0] as SourceFile;
+    return {
+      files,
+      program,
+      macros: macrosByFile.get(firstFile.name) ?? new Map(),
+      macrosByFile,
+      steps,
+    };
   }
 
   return {

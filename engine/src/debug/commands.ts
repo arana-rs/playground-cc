@@ -3,7 +3,7 @@ import type { DebugError, ExamineUnit, HelpTopic, PrintFormat } from './types';
 
 export type LocationSpec =
   | { readonly kind: 'line'; readonly line: number; readonly file?: string }
-  | { readonly kind: 'function'; readonly name: string };
+  | { readonly kind: 'function'; readonly name: string; readonly file?: string };
 
 export type ListSpec =
   | { readonly kind: 'default' }
@@ -244,11 +244,18 @@ function parseLocation(
 
   const colon = arg.lastIndexOf(':');
   if (colon > 0) {
-    const file = arg.slice(0, colon).trim();
-    const lineStr = arg.slice(colon + 1).trim();
-    const line = parsePositiveInt(lineStr);
+    const rawFile = arg.slice(0, colon).trim();
+    const file =
+      rawFile.length > 2 && rawFile.startsWith("'") && rawFile.endsWith("'")
+        ? rawFile.slice(1, -1)
+        : rawFile;
+    const target = arg.slice(colon + 1).trim();
+    const line = parsePositiveInt(target);
     if (file.length > 0 && line !== undefined) {
       return { ok: true, location: { kind: 'line', line, file } };
+    }
+    if (file.length > 0 && /^[A-Za-z_][A-Za-z0-9_]*$/.test(target)) {
+      return { ok: true, location: { kind: 'function', name: target, file } };
     }
   }
 

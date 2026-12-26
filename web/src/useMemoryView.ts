@@ -25,7 +25,7 @@ export function useMemoryView(
   onPreRunDiagnostic: (diagnostic: Diagnostic) => void,
 ) {
   const [phase, setPhase] = useState<ViewPhase>('closed');
-  const [code, setCode] = useState('');
+  const [files, setFiles] = useState<readonly SourceInput[]>([]);
   const [busy, setBusy] = useState(false);
   const [longStep, setLongStep] = useState(false);
   const [playing, setPlaying] = useState(false);
@@ -137,7 +137,12 @@ export function useMemoryView(
 
   const launchSession = useCallback(
     (options: MemoryViewOptions, keepOpen: boolean) => {
-      filesRef.current = options.files;
+      const sessionFiles: SourceInput[] = options.files.map((file) => ({
+        name: file.name,
+        text: file.text,
+      }));
+      filesRef.current = sessionFiles;
+      setFiles(sessionFiles);
       ioRef.current = options.io;
       setIo(options.io);
       stopPlaying();
@@ -151,7 +156,6 @@ export function useMemoryView(
       setPreviousSnapshot(undefined);
       if (!keepOpen) {
         setViewPhase('opening');
-        setCode(options.files[0]?.text ?? '');
         setLocation(undefined);
         setSnapshot(undefined);
         pauseStateRef.current = undefined;
@@ -159,81 +163,85 @@ export function useMemoryView(
       }
       setViewBusy(true);
 
-      runner.view(options, {
-        output: (text) => {
-          if (pendingRestartRef.current !== undefined) return;
-          setSessionOutput((prev) => prev + text);
-        },
-        waitingInput: () => {
-          if (
-            phaseRef.current === 'closing' ||
-            phaseRef.current === 'closed' ||
-            pendingRestartRef.current !== undefined
-          ) {
-            return;
-          }
-          stopPlaying();
-          clearTimeout(longStepTimerRef.current);
-          longStepTimerRef.current = undefined;
-          setLongStep(false);
-          setViewWaitingInput(true);
-        },
-        paused: (pause) => {
-          if (
-            phaseRef.current === 'closing' ||
-            phaseRef.current === 'closed' ||
-            pendingRestartRef.current !== undefined
-          ) {
-            return;
-          }
-          setViewWaitingInput(false);
-          setViewKilling(false);
-          setViewPhase('open');
-          setViewBusy(false);
-          setCanStepBackState(pause.canStepBack);
-          setOutputLength(pause.outputLength);
-          setLocation(pause.location);
-          setPreviousSnapshot(snapshotRef.current);
-          snapshotRef.current = pause.memory;
-          setSnapshot(pause.memory);
-          setStepOrigin(pendingOriginRef.current);
-          setPauseSeq((n) => n + 1);
-          pauseStateRef.current = pause.state;
-          setPauseState(pause.state);
-          if (pause.state.kind !== 'running') {
+      runner.view(
+        { ...options, files: sessionFiles },
+        {
+          output: (text) => {
+            if (pendingRestartRef.current !== undefined) return;
+            setSessionOutput((prev) => prev + text);
+          },
+          waitingInput: () => {
+            if (
+              phaseRef.current === 'closing' ||
+              phaseRef.current === 'closed' ||
+              pendingRestartRef.current !== undefined
+            ) {
+              return;
+            }
             stopPlaying();
-          } else if (playingRef.current) {
-            scheduleNextPlayStep();
-          }
+            clearTimeout(longStepTimerRef.current);
+            longStepTimerRef.current = undefined;
+            setLongStep(false);
+            setViewWaitingInput(true);
+          },
+          paused: (pause) => {
+            if (
+              phaseRef.current === 'closing' ||
+              phaseRef.current === 'closed' ||
+              pendingRestartRef.current !== undefined
+            ) {
+              return;
+            }
+            setViewWaitingInput(false);
+            setViewKilling(false);
+            setViewPhase('open');
+            setViewBusy(false);
+            setCanStepBackState(pause.canStepBack);
+            setOutputLength(pause.outputLength);
+            setLocation(pause.location);
+            setPreviousSnapshot(snapshotRef.current);
+            snapshotRef.current = pause.memory;
+            setSnapshot(pause.memory);
+            setStepOrigin(pendingOriginRef.current);
+            setPauseSeq((n) => n + 1);
+            pauseStateRef.current = pause.state;
+            setPauseState(pause.state);
+            if (pause.state.kind !== 'running') {
+              stopPlaying();
+            } else if (playingRef.current) {
+              scheduleNextPlayStep();
+            }
+          },
+          ended: (end) => {
+            const restart = pendingRestartRef.current;
+            if (restart !== undefined) {
+              pendingRestartRef.current = undefined;
+              launchSession(restart, true);
+              return;
+            }
+            const wasOpening = phaseRef.current === 'opening';
+            stopPlaying();
+            setViewKilling(false);
+            setViewWaitingInput(false);
+            setSessionOutput('');
+            setOutputLength(0);
+            setCanStepBackState(false);
+            setViewPhase('closed');
+            setViewBusy(false);
+            setFiles([]);
+            setLocation(undefined);
+            pendingOriginRef.current = 'init';
+            snapshotRef.current = undefined;
+            setPreviousSnapshot(undefined);
+            setSnapshot(undefined);
+            pauseStateRef.current = undefined;
+            setPauseState(undefined);
+            if (wasOpening && end.reason === 'diagnostic') {
+              onPreRunRef.current(end.diagnostic);
+            }
+          },
         },
-        ended: (end) => {
-          const restart = pendingRestartRef.current;
-          if (restart !== undefined) {
-            pendingRestartRef.current = undefined;
-            launchSession(restart, true);
-            return;
-          }
-          const wasOpening = phaseRef.current === 'opening';
-          stopPlaying();
-          setViewKilling(false);
-          setViewWaitingInput(false);
-          setSessionOutput('');
-          setOutputLength(0);
-          setCanStepBackState(false);
-          setViewPhase('closed');
-          setViewBusy(false);
-          setLocation(undefined);
-          pendingOriginRef.current = 'init';
-          snapshotRef.current = undefined;
-          setPreviousSnapshot(undefined);
-          setSnapshot(undefined);
-          pauseStateRef.current = undefined;
-          setPauseState(undefined);
-          if (wasOpening && end.reason === 'diagnostic') {
-            onPreRunRef.current(end.diagnostic);
-          }
-        },
-      });
+      );
     },
     [
       runner,
@@ -247,11 +255,11 @@ export function useMemoryView(
   );
 
   const startView = useCallback(
-    (source: string) => {
+    (sourceFiles: readonly SourceInput[]) => {
       if (phaseRef.current !== 'closed') return;
       launchSession(
         {
-          files: [{ name: 'main.c', text: source }],
+          files: sourceFiles.map((file) => ({ name: file.name, text: file.text })),
           io: storedMemoryIo(),
           input: [],
           endInput: false,
@@ -269,7 +277,7 @@ export function useMemoryView(
       const nextIo = replay.readInput || storedMemoryIo();
       launchSession(
         {
-          files: [...replay.files],
+          files: replay.files.map((file) => ({ name: file.name, text: file.text })),
           io: nextIo,
           input: [...replay.input],
           endInput: replay.endInput,
@@ -406,7 +414,7 @@ export function useMemoryView(
   return {
     open: phase === 'open',
     viewing: phase !== 'closed',
-    code,
+    files,
     busy,
     longStep,
     playing,

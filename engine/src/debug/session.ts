@@ -63,6 +63,7 @@ interface BreakpointEntry {
   readonly line: number;
   readonly range: Range;
   readonly function?: string;
+  readonly targetFn?: FunctionSymbol;
 }
 
 interface WatchpointEntry {
@@ -71,6 +72,7 @@ interface WatchpointEntry {
   enabled: boolean;
   readonly expr: string;
   readonly isGlobal: boolean;
+  readonly tuFile?: string;
   block?: Block;
   offset: bigint;
   size: number;
@@ -143,7 +145,8 @@ export class DebugSession {
   #compilation: CompilationTask | undefined;
   #compiledSteps: Steps;
   #program: Program | undefined;
-  #macros: ReadonlyMap<string, MacroDef> = new Map();
+  #macrosByFile: ReadonlyMap<string, ReadonlyMap<string, MacroDef>> = new Map();
+  #defaultFile: string | undefined;
   #beforeRunSteps = 0;
   #lineStops: readonly LineStop[] = [];
   #funcFirstStop = new Map<FunctionSymbol, LineStop>();
@@ -299,7 +302,12 @@ export class DebugSession {
       const result = this.#compilation.generator.next();
       if (!result.done) return { state: 'loading' };
       this.#program = result.value.program;
-      this.#macros = result.value.macros;
+      this.#macrosByFile = result.value.macrosByFile;
+      this.#defaultFile =
+        result.value.program.main.file ??
+        result.value.program.main.definition?.declarator.nameRange.file ??
+        this.#files[0]?.name;
+      this.#listFile = this.#defaultFile;
       this.#beforeRunSteps = result.value.steps.used;
       this.#indexLineStops(result.value.program);
       this.#phase = 'paused';
@@ -318,7 +326,7 @@ export class DebugSession {
 
   #indexLineStops(program: Program): void {
     const stops: LineStop[] = [];
-    for (const fn of program.functions.values()) {
+    for (const fn of program.allFunctions) {
       if (fn.definition === undefined) continue;
       const compiled = compileWithStops(program, fn);
       let first: LineStop | undefined;
@@ -466,7 +474,7 @@ export class DebugSession {
       if (frames.length === 0) continue;
       const top = frames[0] as DebugFrameView;
       const depth = frames.length;
-      const stopKey = `${depth}:${top.fn.name}:${top.pc}`;
+      const stopKey = `${depth}:${top.fn.file ?? ''}:${top.fn.name}:${top.pc}`;
       const stopRange = top.stops.get(top.pc);
 
       if (this.#skipStopKey !== undefined) {
@@ -477,7 +485,7 @@ export class DebugSession {
       // Track leaving a line where a breakpoint already fired so one line with multiple statements
       // fires once per visit (still re-firing on a loop jumping backward to the same line).
       if (stopRange !== undefined && this.#lastBpLineKey !== undefined) {
-        const lineKey = `${depth}:${top.fn.name}:${stopRange.file}:${stopRange.start.line}`;
+        const lineKey = `${depth}:${top.fn.file ?? ''}:${top.fn.name}:${stopRange.file}:${stopRange.start.line}`;
         if (lineKey !== this.#lastBpLineKey || top.pc < this.#lastBpPc) {
           this.#lastBpLineKey = undefined;
           this.#lastBpPc = -1;
@@ -507,9 +515,9 @@ export class DebugSession {
 
       // Check enabled line breakpoints.
       if (stopRange !== undefined) {
-        const lineKey = `${depth}:${top.fn.name}:${stopRange.file}:${stopRange.start.line}`;
+        const lineKey = `${depth}:${top.fn.file ?? ''}:${top.fn.name}:${stopRange.file}:${stopRange.start.line}`;
         if (lineKey !== this.#lastBpLineKey) {
-          const bp = this.#findMatchingBreakpoint(stopRange.file, stopRange.start.line);
+          const bp = this.#findMatchingBreakpoint(stopRange.file, stopRange.start.line, top.fn);
           if (bp !== undefined) {
             this.#lastBpLineKey = lineKey;
             this.#lastBpPc = top.pc;
@@ -825,24 +833,106 @@ export class DebugSession {
     return this.#resume({ kind: 'finish', targetDepth });
   }
 
+  #resolveFunction(
+    name: string,
+    file?: string,
+  ): { ok: true; fn: FunctionSymbol } | { ok: false; error: DebugError } {
+    const program = this.#program;
+    if (program === undefined) return { ok: false, error: { code: 'no_program', args: {} } };
+    if (file !== undefined) {
+      if (!this.#sourceLines.has(file)) {
+        return {
+          ok: false,
+          error: { code: 'no_source_line', args: { file: cutText(file, this.#limits.text) } },
+        };
+      }
+      const inFile = program.allFunctions.filter(
+        (fn) => fn.name === name && fn.definition !== undefined && fn.file === file,
+      );
+      const matches =
+        inFile.length > 0
+          ? inFile
+          : program.allFunctions.filter(
+              (fn) =>
+                fn.name === name &&
+                fn.definition !== undefined &&
+                fn.definition.declarator.nameRange.file === file,
+            );
+      if (matches.length === 0) {
+        return {
+          ok: false,
+          error: {
+            code: 'unknown_function',
+            args: { name: cutText(`${file}:${name}`, this.#limits.text) },
+          },
+        };
+      }
+      if (matches.length > 1) {
+        return {
+          ok: false,
+          error: {
+            code: 'ambiguous_function',
+            args: {
+              name: cutText(name, this.#limits.text),
+              files: cutText(matches.map((fn) => fn.file ?? '').join(', '), this.#limits.text),
+            },
+          },
+        };
+      }
+      return { ok: true, fn: matches[0] as FunctionSymbol };
+    }
+    const defined = program.allFunctions.filter(
+      (fn) => fn.name === name && fn.definition !== undefined,
+    );
+    if (defined.length === 0) {
+      return {
+        ok: false,
+        error: { code: 'unknown_function', args: { name: cutText(name, this.#limits.text) } },
+      };
+    }
+    const ext = defined.find((fn) => fn.storage !== 'static');
+    if (ext !== undefined) return { ok: true, fn: ext };
+    const currentTu = this.#currentTuFile();
+    if (currentTu !== undefined) {
+      const local = defined.find((fn) => fn.file === currentTu);
+      if (local !== undefined) return { ok: true, fn: local };
+    }
+    const currentFile = this.#currentFile();
+    if (currentFile !== undefined) {
+      const byRangeFile = defined.find(
+        (fn) => fn.definition?.declarator.nameRange.file === currentFile,
+      );
+      if (byRangeFile !== undefined) return { ok: true, fn: byRangeFile };
+    }
+    if (defined.length === 1) return { ok: true, fn: defined[0] as FunctionSymbol };
+    return {
+      ok: false,
+      error: {
+        code: 'ambiguous_function',
+        args: {
+          name: cutText(name, this.#limits.text),
+          files: cutText(defined.map((fn) => fn.file ?? '').join(', '), this.#limits.text),
+        },
+      },
+    };
+  }
+
   #execBreak(location?: LocationSpec): DebugCommandResult {
     if (this.#program === undefined) return this.#errorResult('no_program');
     let targetStop: LineStop | undefined;
     let fnName: string | undefined;
+    let targetFn: FunctionSymbol | undefined;
 
     if (location === undefined) {
       const current = this.#interpreter?.currentStopLocation(this.#selectedFrame);
       if (current === undefined) return this.#errorResult('not_running');
       targetStop = this.#resolveLineStop(current.file, current.start.line);
     } else if (location.kind === 'function') {
-      const fn = this.#program.functions.get(location.name);
-      if (fn?.definition === undefined) {
-        return this.#errorResult('unknown_function', {
-          name: cutText(location.name, this.#limits.text),
-        });
-      }
-      targetStop = this.#funcFirstStop.get(fn);
-      fnName = cutText(fn.name, this.#limits.text);
+      const resolved = this.#resolveFunction(location.name, location.file);
+      if (!resolved.ok) return this.#pausedResult([{ kind: 'error', error: resolved.error }]);
+      targetFn = resolved.fn;
+      targetStop = this.#funcFirstStop.get(resolved.fn);
+      fnName = cutText(resolved.fn.name, this.#limits.text);
     } else {
       const fileName = location.file ?? this.#currentFile();
       if (fileName === undefined || !this.#sourceLines.has(fileName)) {
@@ -852,6 +942,12 @@ export class DebugSession {
         });
       }
       targetStop = this.#resolveLineStop(fileName, location.line);
+      if (targetStop === undefined) {
+        return this.#errorResult('no_source_line', {
+          file: cutText(fileName, this.#limits.text),
+          line: location.line,
+        });
+      }
     }
 
     if (targetStop === undefined) {
@@ -866,6 +962,7 @@ export class DebugSession {
       line: targetStop.line,
       range: targetStop.range,
       ...(fnName !== undefined && { function: fnName }),
+      ...(targetFn !== undefined && { targetFn }),
     };
     this.#breaks.push(bp);
     return this.#pausedResult([
@@ -897,12 +994,14 @@ export class DebugSession {
         offset: Number(lv.offset),
       });
     }
+    const tuFile = this.#currentTuFile();
     const wp: WatchpointEntry = {
       id: this.#nextBreakId++,
       kind: 'watchpoint',
       enabled: true,
       expr,
       isGlobal: lv.kind === 'global',
+      ...(tuFile !== undefined && { tuFile }),
       block: lv.block,
       offset: lv.offset,
       size,
@@ -1299,20 +1398,18 @@ export class DebugSession {
     readonly end?: number;
     readonly file?: string;
   }): DebugCommandResult {
-    let file = this.#listFile ?? this.#files[0]?.name;
+    let file = this.#listFile ?? this.#defaultFile ?? this.#files[0]?.name;
     let start = 1;
     let end = 1;
 
     if (spec.kind === 'location' && spec.location !== undefined) {
       if (spec.location.kind === 'function') {
-        const fn = this.#program?.functions.get(spec.location.name);
-        if (fn?.definition === undefined) {
-          return this.#errorResult('unknown_function', {
-            name: cutText(spec.location.name, this.#limits.text),
-          });
-        }
-        file = fn.definition.declarator.nameRange.file;
-        const center = fn.definition.declarator.nameRange.start.line;
+        const resolved = this.#resolveFunction(spec.location.name, spec.location.file);
+        if (!resolved.ok) return this.#pausedResult([{ kind: 'error', error: resolved.error }]);
+        const fn = resolved.fn;
+        file = (fn.definition as NonNullable<typeof fn.definition>).declarator.nameRange.file;
+        const center = (fn.definition as NonNullable<typeof fn.definition>).declarator.nameRange
+          .start.line;
         start = Math.max(1, center - 4);
         end = start + LIST_WINDOW - 1;
       } else {
@@ -1362,14 +1459,26 @@ export class DebugSession {
     return this.#pausedResult([{ kind: 'list', lines }]);
   }
 
-  #evalContext(): DebugEvalContext | undefined {
+  #currentTuFile(): string | undefined {
+    if (this.#interpreter !== undefined) {
+      return this.#interpreter.debugFrames()[this.#selectedFrame]?.fn.file ?? this.#defaultFile;
+    }
+    if (this.#listFile !== undefined && this.#macrosByFile.has(this.#listFile)) {
+      return this.#listFile;
+    }
+    return this.#defaultFile;
+  }
+
+  #evalContext(overrideTuFile?: string): DebugEvalContext | undefined {
     if (this.#program === undefined) return undefined;
+    const tuFile = overrideTuFile ?? this.#currentTuFile();
     return {
       program: this.#program,
       ...(this.#interpreter !== undefined && { interpreter: this.#interpreter }),
       frameIndex: this.#selectedFrame,
+      ...(tuFile !== undefined && { tuFile }),
       history: this.#history,
-      macros: this.#macros,
+      macros: (tuFile !== undefined ? this.#macrosByFile.get(tuFile) : undefined) ?? new Map(),
       limits: this.#limits,
     };
   }
@@ -1609,11 +1718,12 @@ export class DebugSession {
   }
 
   #rebindGlobalWatchpoints(): void {
-    const ctx = this.#evalContext();
-    if (ctx === undefined || ctx.interpreter === undefined) return;
+    if (this.#program === undefined || this.#interpreter === undefined) return;
     for (let i = this.#breaks.length - 1; i >= 0; i--) {
       const entry = this.#breaks[i] as BreakEntry;
       if (entry.kind !== 'watchpoint' || !entry.isGlobal) continue;
+      const ctx = this.#evalContext(entry.tuFile);
+      if (ctx === undefined || ctx.interpreter === undefined) return;
       const lv = evaluateLValue(entry.expr, ctx);
       if (!lv.ok || !isScalar(lv.value.type)) {
         this.#breaks.splice(i, 1);
@@ -1697,13 +1807,14 @@ export class DebugSession {
     const frames = this.#interpreter?.debugFrames();
     const top = frames?.[0];
     if (frames === undefined || top === undefined) return undefined;
-    return `${frames.length}:${top.fn.name}:${top.pc}`;
+    return `${frames.length}:${top.fn.file ?? ''}:${top.fn.name}:${top.pc}`;
   }
 
   #currentFile(): string | undefined {
     return (
       this.#interpreter?.currentStopLocation(this.#selectedFrame)?.file ??
       this.#listFile ??
+      this.#defaultFile ??
       this.#files[0]?.name
     );
   }
@@ -1721,7 +1832,11 @@ export class DebugSession {
     return next;
   }
 
-  #findMatchingBreakpoint(file: string, line: number): BreakpointEntry | undefined {
+  #findMatchingBreakpoint(
+    file: string,
+    line: number,
+    fn?: FunctionSymbol,
+  ): BreakpointEntry | undefined {
     for (const entry of this.#breaks) {
       if (
         entry.kind === 'breakpoint' &&
@@ -1729,6 +1844,7 @@ export class DebugSession {
         entry.file === file &&
         entry.line === line
       ) {
+        if (entry.targetFn !== undefined && fn !== undefined && entry.targetFn !== fn) continue;
         return entry;
       }
     }

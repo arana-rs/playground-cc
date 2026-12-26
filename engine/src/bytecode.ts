@@ -316,7 +316,7 @@ class Compiler {
     if (explicitRange === undefined) {
       if (isRecord(from) && isRecord(target)) return;
       if (from.kind === 'scalar' && target.kind === 'scalar' && from.base === target.base) return;
-      if (isEnum(from) && isEnum(target) && from.def.id === target.def.id) return;
+      if (isEnum(from) && isEnum(target) && from.def.underlying === target.def.underlying) return;
       if (from.kind === 'pointer' && target.kind === 'pointer') return;
     }
     this.#emit({

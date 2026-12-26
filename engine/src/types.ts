@@ -576,6 +576,8 @@ export function compatibleTypes(
   checkConst = true,
   steps?: Steps,
   range?: Range,
+  crossTU = false,
+  seen?: Set<string>,
 ): boolean {
   chargeTypeStep(steps, range);
   if (checkConst && Boolean(a.const) !== Boolean(b.const)) return false;
@@ -588,20 +590,57 @@ export function compatibleTypes(
   if (a.kind !== b.kind) return false;
   if (a.kind === 'scalar' && b.kind === 'scalar') return a.base === b.base;
   if (a.kind === 'opaque' && b.kind === 'opaque') return a.name === b.name;
-  if (isRecord(a) && isRecord(b)) return a.def.id === b.def.id;
-  if (a.kind === 'enum' && b.kind === 'enum') return a.def.id === b.def.id;
+  if (isRecord(a) && isRecord(b)) {
+    if (a.def.id === b.def.id) return true;
+    if (!crossTU) return false;
+    if (a.def.tag !== b.def.tag) return false;
+    if (!a.def.complete || !b.def.complete) return true;
+    const key = `${a.def.id}:${b.def.id}`;
+    const visited = seen ?? new Set<string>();
+    if (visited.has(key)) return true;
+    if (a.def.members.length !== b.def.members.length) return false;
+    visited.add(key);
+    for (let i = 0; i < a.def.members.length; i++) {
+      const ma = a.def.members[i] as MemberInfo;
+      const mb = b.def.members[i] as MemberInfo;
+      if (ma.name !== mb.name) return false;
+      if (!compatibleTypes(ma.type, mb.type, true, steps, range, true, visited)) return false;
+    }
+    return true;
+  }
+  if (a.kind === 'enum' && b.kind === 'enum') {
+    if (a.def.id === b.def.id) return true;
+    if (!crossTU) return false;
+    if (a.def.tag !== b.def.tag) return false;
+    if (!a.def.complete || !b.def.complete) return true;
+    if (a.def.underlying !== b.def.underlying) return false;
+    if (a.def.enumerators.length !== b.def.enumerators.length) return false;
+    for (let i = 0; i < a.def.enumerators.length; i++) {
+      const ea = a.def.enumerators[i] as EnumeratorInfo;
+      const eb = b.def.enumerators[i] as EnumeratorInfo;
+      if (ea.name !== eb.name || ea.value !== eb.value) return false;
+    }
+    return true;
+  }
   if (a.kind === 'pointer' && b.kind === 'pointer') {
-    return compatibleTypes(a.target, b.target, true, steps, range);
+    return compatibleTypes(a.target, b.target, true, steps, range, crossTU, seen);
   }
   if (a.kind === 'array' && b.kind === 'array') {
     if (a.length !== undefined && b.length !== undefined && a.length !== b.length) return false;
-    return compatibleTypes(a.element, b.element, true, steps, range);
+    return compatibleTypes(a.element, b.element, true, steps, range, crossTU, seen);
   }
   return false;
 }
 
 /** Combines two compatible types (completing array lengths) per C11 6.2.7. */
-export function compositeType(a: Type, b: Type, steps?: Steps, range?: Range): Type | undefined {
+export function compositeType(
+  a: Type,
+  b: Type,
+  steps?: Steps,
+  range?: Range,
+  crossTU = false,
+  seen?: Set<string>,
+): Type | undefined {
   chargeTypeStep(steps, range);
   if (Boolean(a.const) !== Boolean(b.const)) return undefined;
   if (a.kind === 'enum' && b.kind === 'scalar') {
@@ -620,15 +659,31 @@ export function compositeType(a: Type, b: Type, steps?: Steps, range?: Range): T
     return a.alias !== undefined ? a : b;
   }
   if (isRecord(a) && isRecord(b)) {
-    if (a.def.id !== b.def.id) return undefined;
+    if (a.def.id === b.def.id) return a.alias !== undefined ? a : b;
+    if (!crossTU) return undefined;
+    if (!compatibleTypes(a, b, true, steps, range, true, seen)) return undefined;
+    if (!a.def.complete && b.def.complete) {
+      return b.alias !== undefined || a.alias === undefined ? b : withAlias(b, a.alias);
+    }
+    if (a.def.complete && !b.def.complete) {
+      return a.alias !== undefined || b.alias === undefined ? a : withAlias(a, b.alias);
+    }
     return a.alias !== undefined ? a : b;
   }
   if (a.kind === 'enum' && b.kind === 'enum') {
-    if (a.def.id !== b.def.id) return undefined;
+    if (a.def.id === b.def.id) return a.alias !== undefined ? a : b;
+    if (!crossTU) return undefined;
+    if (!compatibleTypes(a, b, true, steps, range, true, seen)) return undefined;
+    if (!a.def.complete && b.def.complete) {
+      return b.alias !== undefined || a.alias === undefined ? b : withAlias(b, a.alias);
+    }
+    if (a.def.complete && !b.def.complete) {
+      return a.alias !== undefined || b.alias === undefined ? a : withAlias(a, b.alias);
+    }
     return a.alias !== undefined ? a : b;
   }
   if (a.kind === 'pointer' && b.kind === 'pointer') {
-    const target = compositeType(a.target, b.target, steps, range);
+    const target = compositeType(a.target, b.target, steps, range, crossTU, seen);
     if (target === undefined) return undefined;
     return pointerType(target, {
       ...(a.const && { const: true }),
@@ -637,7 +692,7 @@ export function compositeType(a: Type, b: Type, steps?: Steps, range?: Range): T
   }
   if (a.kind === 'array' && b.kind === 'array') {
     if (a.length !== undefined && b.length !== undefined && a.length !== b.length) return undefined;
-    const element = compositeType(a.element, b.element, steps, range);
+    const element = compositeType(a.element, b.element, steps, range, crossTU, seen);
     if (element === undefined) return undefined;
     const length = a.length ?? b.length;
     return arrayType(element, length, {
