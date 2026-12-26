@@ -5,7 +5,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type { Range } from 'engine';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App, PHONE } from '../src/App';
-import { formatDebugError } from '../src/debugFormat';
+import { formatDebugError, formatDebugValue } from '../src/debugFormat';
 import { FakeRunner } from './fake-runner';
 import { setMedia } from './media';
 
@@ -785,5 +785,78 @@ describe('Multi-file debugging', () => {
     expect(
       formatDebugError({ code: 'no_source_line', args: { file: 'helper.c', line: 1234 } }),
     ).toBe('No line 1,234 in file "helper.c".');
+  });
+
+  it('formats and highlights function pointers as gdb does', () => {
+    expect(
+      formatDebugValue({
+        kind: 'pointer',
+        type: 'int (*)(int, int)',
+        address: '0x200000',
+        fn: 'add',
+      }),
+    ).toBe('(int (*)(int, int)) 0x200000 <add>');
+    expect(
+      formatDebugValue({
+        kind: 'pointer',
+        type: 'int (*)(int, int)',
+        address: '0x0',
+        null: true,
+      }),
+    ).toBe('(int (*)(int, int)) 0x0');
+    expect(
+      formatDebugValue({
+        kind: 'pointer',
+        type: 'int (*)(int, int)',
+        address: '0x200001',
+        invalid: true,
+      }),
+    ).toBe('(int (*)(int, int)) 0x200001');
+
+    const { runner, consoleEl, startDebug, submitCommand } = setup({ locale: 'en' });
+    startDebug();
+    submitCommand('print fp');
+    act(() => {
+      runner.lastDebug.answers?.([
+        {
+          kind: 'value',
+          historyIndex: 1,
+          value: {
+            kind: 'pointer',
+            type: 'int (*)(int, int)',
+            address: '0x200000',
+            fn: 'add',
+          },
+        },
+        {
+          kind: 'value',
+          historyIndex: 2,
+          value: {
+            kind: 'pointer',
+            type: 'int (*)(int, int)',
+            address: '0x0',
+            null: true,
+          },
+        },
+        {
+          kind: 'value',
+          historyIndex: 3,
+          value: {
+            kind: 'pointer',
+            type: 'int (*)(int, int)',
+            address: '0x200001',
+            invalid: true,
+          },
+        },
+      ]);
+    });
+
+    const answers = [...consoleEl().querySelectorAll('.console-debug-answer')];
+    expect(answers[0]?.textContent).toBe('$1 = (int (*)(int, int)) 0x200000 <add>');
+    expect(answers[0]?.querySelector('.dbg-syn-function')?.textContent).toBe('add');
+    expect(answers[1]?.textContent).toBe('$2 = (int (*)(int, int)) 0x0');
+    expect(answers[1]?.querySelector('.dbg-syn-function')).toBeNull();
+    expect(answers[2]?.textContent).toBe('$3 = (int (*)(int, int)) 0x200001');
+    expect(answers[2]?.querySelector('.dbg-syn-function')).toBeNull();
   });
 });

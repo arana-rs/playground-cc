@@ -11,6 +11,7 @@ import type {
   FunctionDefinition,
   Include,
   Initializer,
+  Parameters,
   Statement,
   StaticAssert,
   TranslationUnit,
@@ -21,7 +22,6 @@ import {
   HEADER_FUNCTIONS,
   isUnsupportedFunction,
   type LibraryFunction,
-  type LibraryParameter,
   SUBSET_FUNCTIONS,
 } from './library';
 import type { Limits } from './limits';
@@ -49,7 +49,9 @@ import {
   type EnumDef,
   enumType,
   FILE_PTR_TYPE,
+  type FunctionType,
   formatType,
+  functionType,
   HEADER_TYPES,
   INT_TYPE,
   type IntegerBaseType,
@@ -60,6 +62,8 @@ import {
   isCharType,
   isComplete,
   isFloating,
+  isFunction,
+  isFunctionPointer,
   isInteger,
   isOpaque,
   isPointer,
@@ -97,10 +101,10 @@ function hasDirectConst(type: Type): boolean {
 
 type Gen<T> = Generator<void, T, void>;
 
-export interface FunctionType {
-  returns: Type;
-  params: LibraryParameter[];
-  variadic: boolean;
+export type { FunctionType } from './types';
+
+function toFunctionType(lib: LibraryFunction): FunctionType {
+  return functionType(lib.returns, lib.params, lib.variadic);
 }
 
 export interface VariableSymbol {
@@ -124,7 +128,8 @@ export type ConstantValue =
       readonly target: 'static' | 'string';
       readonly slot: number;
       readonly offset: bigint;
-    };
+    }
+  | { readonly kind: 'function'; readonly fn: FunctionSymbol };
 
 export type StaticInitWrite =
   | {
@@ -261,6 +266,7 @@ export interface Program {
   offsetofs: Map<Expression, bigint>;
   functions: ReadonlyMap<string, FunctionSymbol>;
   allFunctions: readonly FunctionSymbol[];
+  codeFunctions: readonly FunctionSymbol[];
   scopes: readonly LexicalScope[];
   hasOffsetof: boolean;
   hasOffsetofByFile: ReadonlyMap<string, boolean>;
@@ -557,7 +563,10 @@ export class Checker {
         throw error('name.undefined_function', call, { name: fn.name });
       }
       const library = SUBSET_FUNCTIONS.get(fn.name);
-      if (library !== undefined && this.#sameFunctionType(fn.type, library, call, true)) {
+      if (
+        library !== undefined &&
+        this.#sameFunctionType(fn.type, toFunctionType(library), call, true)
+      ) {
         fn.library = library;
       } else if (isUnsupportedFunction(fn.name)) {
         throw error('unsupported.function', call, { name: fn.name });
@@ -579,6 +588,32 @@ export class Checker {
       if (!functions.has(fn.name)) functions.set(fn.name, fn);
     }
 
+    const codeFunctions: FunctionSymbol[] = [];
+    const seenCode = new Set<FunctionSymbol>();
+    for (const fn of this.#allFunctions) {
+      if (!seenCode.has(fn)) {
+        seenCode.add(fn);
+        codeFunctions.push(fn);
+      }
+    }
+    const libOrder = new Map<string, number>();
+    let libIndex = 0;
+    for (const name of SUBSET_FUNCTIONS.keys()) libOrder.set(name, libIndex++);
+    const calledLibs: FunctionSymbol[] = [];
+    for (const fn of this.#called.keys()) {
+      if (fn.definition === undefined && fn.library !== undefined && !fn.library.variadic) {
+        if (!seenCode.has(fn)) {
+          seenCode.add(fn);
+          calledLibs.push(fn);
+        }
+      }
+    }
+    calledLibs.sort(
+      (a, b) =>
+        (libOrder.get(a.library?.name ?? '') ?? 0) - (libOrder.get(b.library?.name ?? '') ?? 0),
+    );
+    codeFunctions.push(...calledLibs);
+
     return {
       unit: this.#checkedUnits[0] as TranslationUnit,
       units: this.#checkedUnits,
@@ -597,6 +632,7 @@ export class Checker {
       offsetofs: this.#offsetofs,
       functions,
       allFunctions: this.#allFunctions,
+      codeFunctions,
       scopes: this.#allScopes,
       hasOffsetof: this.#hasOffsetof,
       hasOffsetofByFile: this.#hasOffsetofByFile,
@@ -689,14 +725,7 @@ export class Checker {
   }
 
   #sameFunctionType(a: FunctionType, b: FunctionType, range: Range, crossTU = false): boolean {
-    return (
-      compatibleTypes(a.returns, b.returns, false, this.#steps, range, crossTU) &&
-      a.variadic === b.variadic &&
-      a.params.length === b.params.length &&
-      a.params.every((param, i) =>
-        compatibleTypes(param, b.params[i] as LibraryParameter, false, this.#steps, range, crossTU),
-      )
-    );
+    return compatibleTypes(a, b, false, this.#steps, range, crossTU);
   }
 
   #compositeFunctionType(
@@ -705,28 +734,16 @@ export class Checker {
     range: Range,
     crossTU = false,
   ): FunctionType | undefined {
-    if (a.variadic !== b.variadic || a.params.length !== b.params.length) return undefined;
-    const returns = compositeType(
-      unqualify(a.returns),
-      unqualify(b.returns),
-      this.#steps,
-      range,
-      crossTU,
-    );
-    if (returns === undefined) return undefined;
-    const params: LibraryParameter[] = [];
-    for (let i = 0; i < a.params.length; i++) {
-      const merged = compositeType(
-        unqualify(a.params[i] as LibraryParameter),
-        unqualify(b.params[i] as LibraryParameter),
-        this.#steps,
-        range,
-        crossTU,
-      );
-      if (merged === undefined) return undefined;
-      params.push(merged);
+    const merged = compositeType(a, b, this.#steps, range, crossTU);
+    return merged !== undefined && isFunction(merged) ? merged : undefined;
+  }
+
+  #recordFunctionUse(symbol: FunctionSymbol, range: Range): FunctionSymbol {
+    const canonical = this.#canonicalFn.get(symbol) ?? symbol;
+    if (this.#unevaluatedDepth === 0 && !this.#called.has(canonical)) {
+      this.#called.set(canonical, range);
     }
-    return { returns, params, variadic: a.variadic };
+    return canonical;
   }
 
   #lookupVisible(name: string): Symbol | undefined {
@@ -1321,6 +1338,9 @@ export class Checker {
                 });
               }
               if (isVoid(rawMemberType) || !isComplete(rawMemberType)) {
+                if (rawMemberType.kind === 'function') {
+                  throw error('type.function_member', decl.nameRange, { name: decl.name });
+                }
                 throw error('type.incomplete_type', decl.nameRange, {
                   type: formatType(rawMemberType),
                 });
@@ -1511,13 +1531,65 @@ export class Checker {
         }
         cur = arrayType(cur, len);
       } else {
-        throw error('type.function_returning_function', range, { name: '' });
+        if (part.params.variadic) {
+          throw unsupported('variadic_function', part.range);
+        }
+        if (cur.kind === 'array') {
+          throw error('type.function_returning_array', range, { name: '' });
+        }
+        if (cur.kind === 'function') {
+          throw error('type.function_returning_function', range, { name: '' });
+        }
+        const { params } = yield* this.#resolveParamTypes(part.params, false);
+        cur = functionType(unqualify(cur), params, false);
       }
       if (typeDepth(cur) > this.#limits.nesting) {
         throw error('limit.nesting', part.range, { limit: this.#limits.nesting });
       }
     }
     return cur;
+  }
+
+  *#resolveParamTypes(
+    parameters: Parameters,
+    keepParamScope: boolean,
+  ): Gen<{ params: Type[]; names: Set<string> }> {
+    this.#pushScope(parameters.range, keepParamScope);
+    const params: Type[] = [];
+    const names = new Set<string>();
+    for (const param of parameters.params) {
+      const paramBase = yield* this.#resolveBaseSpecifier(param.type.specifier, false);
+      if (isVoid(paramBase) && param.type.parts.length === 0) {
+        if (!keepParamScope) this.#popScope();
+        throw error('type.invalid_void_parameter', param.range);
+      }
+      const rawParamType = yield* this.#resolveParts(
+        paramBase,
+        param.type.parts,
+        true,
+        param.type.range,
+      );
+      if (isVoid(rawParamType)) {
+        if (!keepParamScope) this.#popScope();
+        throw error('type.invalid_void_parameter', param.range);
+      }
+      const localParamType =
+        rawParamType.kind === 'array'
+          ? pointerType(rawParamType.element)
+          : rawParamType.kind === 'function'
+            ? pointerType(rawParamType)
+            : rawParamType;
+      this.#resolvedTypes.set(param.type, localParamType);
+      params.push(adjustParam(rawParamType));
+      if (param.name === undefined) continue;
+      if (names.has(param.name)) {
+        if (!keepParamScope) this.#popScope();
+        throw error('name.redefined', param.range, { name: param.name });
+      }
+      names.add(param.name);
+    }
+    if (!keepParamScope) this.#popScope();
+    return { params, names };
   }
 
   *#resolveTypeName(typeName: TypeName, allowVla = true): Gen<Type> {
@@ -1559,7 +1631,13 @@ export class Checker {
       );
     }
     for (const library of HEADER_FUNCTIONS.get(include.header) ?? []) {
-      const symbol = this.#declareFunction(library.name, library, undefined, include.range, false);
+      const symbol = this.#declareFunction(
+        library.name,
+        toFunctionType(library),
+        undefined,
+        include.range,
+        false,
+      );
       const canonical = this.#canonicalFn.get(symbol) ?? symbol;
       // A function the program defines is its own, whatever its name.
       if (canonical.definition === undefined) canonical.library = library;
@@ -1578,6 +1656,31 @@ export class Checker {
     }
   }
 
+  #validateMainType(
+    name: string,
+    type: FunctionType,
+    storage: 'static' | 'extern' | undefined,
+    nameRange: Range,
+    fullRange: Range,
+  ): void {
+    if (name !== 'main') return;
+    if (storage === 'static') throw error('syntax.invalid_storage_class', nameRange);
+    const validZero = type.params.length === 0;
+    const validTwo =
+      type.params.length === 2 &&
+      sameType(type.params[0] as Type, INT_TYPE, false) &&
+      sameType(type.params[1] as Type, pointerType(CHAR_PTR_TYPE), false);
+    if (
+      type.returns.kind !== 'scalar' ||
+      type.returns.base !== 'int' ||
+      type.returns.const === true ||
+      type.variadic ||
+      (!validZero && !validTwo)
+    ) {
+      throw error('type.invalid_main', fullRange);
+    }
+  }
+
   /** The type a function declarator gives, checked. When `keepParamScope` is true, pushes the function's scope and leaves it open for `#definition`. */
   *#functionType(
     type: TypeName,
@@ -1589,71 +1692,23 @@ export class Checker {
     const [first, ...rest] = declarator.parts;
     if (first?.kind !== 'function') throw new Error('not a function declarator');
     const parameters = first.params;
-    for (const part of rest) {
-      if (part.kind === 'function') {
-        throw error('type.function_returning_function', declarator.range, {
-          name: declarator.name,
-        });
-      }
-    }
     const returnType = yield* this.#resolveParts(baseReturn, rest, false, declarator.range);
     if (returnType.kind === 'array') {
       throw error('type.function_returning_array', declarator.range, { name: declarator.name });
     }
-    this.#pushScope(parameters.range, keepParamScope);
-    const params: Type[] = [];
-    const names = new Set<string>();
-    for (const param of parameters.params) {
-      const paramBase = yield* this.#resolveBaseSpecifier(param.type.specifier, false);
-      if (isVoid(paramBase) && param.type.parts.length === 0) {
-        if (!keepParamScope) this.#popScope();
-        throw error('type.invalid_void_parameter', param.range);
-      }
-      const rawParamType = yield* this.#resolveParts(
-        paramBase,
-        param.type.parts,
-        true,
-        param.type.range,
-      );
-      if (isVoid(rawParamType)) {
-        if (!keepParamScope) this.#popScope();
-        throw error('type.invalid_void_parameter', param.range);
-      }
-      const localParamType =
-        rawParamType.kind === 'array' ? pointerType(rawParamType.element) : rawParamType;
-      this.#resolvedTypes.set(param.type, localParamType);
-      params.push(adjustParam(rawParamType));
-      if (param.name === undefined) continue;
-      if (names.has(param.name)) {
-        if (!keepParamScope) this.#popScope();
-        throw error('name.redefined', param.range, { name: param.name });
-      }
-      names.add(param.name);
+    if (returnType.kind === 'function') {
+      throw error('type.function_returning_function', declarator.range, { name: declarator.name });
     }
-    if (!keepParamScope) this.#popScope();
-    if (declarator.name === 'main') {
-      if (storage === 'static') throw error('syntax.invalid_storage_class', declarator.nameRange);
-      const validZero = params.length === 0;
-      const validTwo =
-        params.length === 2 &&
-        sameType(params[0] as Type, INT_TYPE, false) &&
-        sameType(params[1] as Type, pointerType(CHAR_PTR_TYPE), false);
-      if (
-        returnType.kind !== 'scalar' ||
-        returnType.base !== 'int' ||
-        returnType.const === true ||
-        rest.length > 0 ||
-        parameters.variadic ||
-        (!validZero && !validTwo)
-      ) {
-        throw error('type.invalid_main', span(type.range, declarator.range));
-      }
-    }
-    return {
-      returns: unqualify(returnType),
-      params,
-      variadic: parameters.variadic,
-    };
+    const { params } = yield* this.#resolveParamTypes(parameters, keepParamScope);
+    const fnType = functionType(unqualify(returnType), params, parameters.variadic);
+    this.#validateMainType(
+      declarator.name,
+      fnType,
+      storage,
+      declarator.nameRange,
+      span(type.range, declarator.range),
+    );
+    return fnType;
   }
 
   #declareTypedef(name: string, type: Type, range: Range): void {
@@ -1680,9 +1735,6 @@ export class Checker {
         yield* this.#visit(declarator.range);
         if (declarator.init !== undefined) {
           throw error('type.invalid_initializer', declarator.init.range);
-        }
-        if (declarator.parts[0]?.kind === 'function') {
-          throw unsupported('function_pointer', declarator.range);
         }
         const resolved = yield* this.#resolveParts(
           baseType,
@@ -1746,11 +1798,35 @@ export class Checker {
         !isStatic,
         declarator.range,
       );
+      if (rawVarType.kind === 'function') {
+        if (inFor) throw error('syntax.for_declaration', declarator.range);
+        if (this.#function !== undefined && declaration.storage === 'static') {
+          throw error('syntax.invalid_storage_class', declarator.range);
+        }
+        if (declarator.init !== undefined) {
+          throw error('type.invalid_initializer', declarator.init.range);
+        }
+        this.#validateMainType(
+          declarator.name,
+          rawVarType,
+          declaration.storage,
+          declarator.nameRange,
+          span(declaration.type.range, declarator.range),
+        );
+        this.#declareFunction(
+          declarator.name,
+          rawVarType,
+          declaration.storage,
+          declarator.nameRange,
+          this.#function !== undefined,
+        );
+        continue;
+      }
       if (isVoid(rawVarType)) {
         throw error('type.void_object', declarator.nameRange, { name: declarator.name });
       }
       // C11 6.7.3p9: `const` on an array declaration qualifies its element type.
-      let varType = rawVarType;
+      let varType: Type = rawVarType;
       if (rawVarType.kind === 'array' && hasDirectConst(baseType)) {
         varType = qualifyConst(unqualify(rawVarType));
       }
@@ -1903,7 +1979,7 @@ export class Checker {
   #evalStaticLeaf(expr: Expression, target: Type): ConstantValue {
     const val = this.#evalConstant(expr, false);
     if (isPointer(target)) {
-      if (val.kind === 'null' || val.kind === 'address') return val;
+      if (val.kind === 'null' || val.kind === 'address' || val.kind === 'function') return val;
       if (val.value === 0n && this.#isNullConstant(expr)) return { kind: 'null' };
       throw error('type.not_constant', expr.range);
     }
@@ -2529,12 +2605,28 @@ export class Checker {
 
   #isNullConstant(expression: Expression): boolean {
     const t = this.#typeOf(expression);
-    if (!isInteger(t)) return false;
-    try {
-      return this.#evalConstantInt(expression) === 0n;
-    } catch {
-      return false;
+    if (isInteger(t)) {
+      try {
+        return this.#evalConstantInt(expression) === 0n;
+      } catch {
+        return false;
+      }
     }
+    if (
+      expression.kind === 'cast' &&
+      isPointer(t) &&
+      !t.const &&
+      isVoid(t.target) &&
+      !t.target.const &&
+      isInteger(this.#typeOf(expression.operand))
+    ) {
+      try {
+        return this.#evalConstantInt(expression.operand) === 0n;
+      } catch {
+        return false;
+      }
+    }
+    return false;
   }
 
   #checkAssignCompat(targetType: Type, expr: Expression, exprType: Type, range: Range): void {
@@ -2596,8 +2688,15 @@ export class Checker {
       case 'name': {
         yield* this.#visit(expression.range);
         const symbol = this.#lookup(expression.name, expression.range);
-        // A function's name used as a value is a pointer to it (0.10).
-        if (symbol.kind === 'function') throw unsupported('function_pointer', expression.range);
+        if (symbol.kind === 'function') {
+          if (symbol.type.variadic) {
+            throw unsupported('variadic_function', expression.range);
+          }
+          const canonical = this.#recordFunctionUse(symbol, expression.range);
+          this.#symbols.set(expression, canonical);
+          this.#rawTypes.set(expression, symbol.type);
+          return this.#record(expression, decay(symbol.type));
+        }
         this.#symbols.set(expression, symbol);
         if (symbol.kind === 'enum_constant') {
           this.#rawTypes.set(expression, INT_TYPE);
@@ -2656,6 +2755,9 @@ export class Checker {
         }
         if (!isInteger(idxType)) {
           throw error('type.expected_integer', idxExpr.range, { type: formatType(idxType) });
+        }
+        if (isFunctionPointer(ptrType)) {
+          throw error('type.invalid_operands', expression.range, { operator: '[]' });
         }
         if (!isComplete((ptrType as Type & { kind: 'pointer' }).target)) {
           const target = (ptrType as Type & { kind: 'pointer' }).target;
@@ -2738,6 +2840,11 @@ export class Checker {
           });
         }
         if (isPointer(targetType) && !isComplete(targetType.target)) {
+          if (isFunction(targetType.target)) {
+            throw error('type.invalid_operands', expression.range, {
+              operator: expression.operator,
+            });
+          }
           throw error('type.incomplete_type', expression.operand.range, {
             type: formatType(targetType.target),
           });
@@ -2800,6 +2907,9 @@ export class Checker {
         }
         if (operator === '<' || operator === '<=' || operator === '>' || operator === '>=') {
           if (isPointer(leftType) || isPointer(rightType)) {
+            if (isFunctionPointer(leftType) || isFunctionPointer(rightType)) {
+              throw error('type.invalid_operands', expression.range, { operator });
+            }
             if (!canCompareRelationalPointers(leftType, rightType, this.#steps, expression.range)) {
               throw error('type.incompatible_types', expression.range, {
                 from: formatType(leftType),
@@ -2813,6 +2923,9 @@ export class Checker {
         }
         if (operator === '+') {
           if (isPointer(leftType) && isInteger(rightType)) {
+            if (isFunction(leftType.target)) {
+              throw error('type.invalid_operands', expression.range, { operator });
+            }
             if (!isComplete(leftType.target)) {
               throw error('type.incomplete_type', expression.range, {
                 type: formatType(leftType.target),
@@ -2821,6 +2934,9 @@ export class Checker {
             return this.#record(expression, leftType);
           }
           if (isInteger(leftType) && isPointer(rightType)) {
+            if (isFunction(rightType.target)) {
+              throw error('type.invalid_operands', expression.range, { operator });
+            }
             if (!isComplete(rightType.target)) {
               throw error('type.incomplete_type', expression.range, {
                 type: formatType(rightType.target),
@@ -2835,6 +2951,9 @@ export class Checker {
         }
         if (operator === '-') {
           if (isPointer(leftType) && isInteger(rightType)) {
+            if (isFunction(leftType.target)) {
+              throw error('type.invalid_operands', expression.range, { operator });
+            }
             if (!isComplete(leftType.target)) {
               throw error('type.incomplete_type', expression.range, {
                 type: formatType(leftType.target),
@@ -2843,6 +2962,9 @@ export class Checker {
             return this.#record(expression, leftType);
           }
           if (isPointer(leftType) && isPointer(rightType)) {
+            if (isFunction(leftType.target) || isFunction(rightType.target)) {
+              throw error('type.invalid_operands', expression.range, { operator });
+            }
             if (!isComplete(leftType.target) || !isComplete(rightType.target)) {
               const bad = !isComplete(leftType.target) ? leftType.target : rightType.target;
               throw error('type.incomplete_type', expression.range, { type: formatType(bad) });
@@ -2874,6 +2996,9 @@ export class Checker {
           this.#checkAssignCompat(targetType, expression.value, valueType, expression.range);
         } else if (operator === '+=' || operator === '-=') {
           if (isPointer(targetType)) {
+            if (isFunction(targetType.target)) {
+              throw error('type.invalid_operands', expression.range, { operator });
+            }
             if (!isInteger(valueType)) {
               throw error('type.invalid_operands', expression.range, { operator });
             }
@@ -3045,6 +3170,9 @@ export class Checker {
         this.#offsetofs.set(expression, totalOffset);
         return this.#record(expression, SIZE_T_TYPE);
       }
+      case 'assert_fail':
+        yield* this.#visit(expression.range);
+        return this.#record(expression, VOID_TYPE);
       case 'call':
         return yield* this.#call(expression);
     }
@@ -3091,7 +3219,16 @@ export class Checker {
       case 'name': {
         yield* this.#visit(expression.range);
         const symbol = this.#lookup(expression.name, expression.range);
-        if (symbol.kind === 'function') throw unsupported('function_pointer', expression.range);
+        if (symbol.kind === 'function') {
+          if (symbol.type.variadic) {
+            throw unsupported('variadic_function', expression.range);
+          }
+          const canonical = this.#recordFunctionUse(symbol, expression.range);
+          this.#symbols.set(expression, canonical);
+          this.#rawTypes.set(expression, symbol.type);
+          this.#record(expression, decay(symbol.type));
+          return symbol.type;
+        }
         if (symbol.kind !== 'variable' || symbol.builtin === 'stdin') {
           throw error('type.not_addressable', expression.range);
         }
@@ -3174,7 +3311,9 @@ export class Checker {
     yield* this.#expression(expression);
     if (!this.#isLvalue(expression)) throw error('type.not_assignable', expression.range);
     const raw = this.#rawTypeOf(expression);
-    if (raw.kind === 'array') throw error('type.not_assignable', expression.range);
+    if (raw.kind === 'array' || raw.kind === 'function') {
+      throw error('type.not_assignable', expression.range);
+    }
     if (containsConst(raw)) throw error('type.const_assign', expression.range, {});
     return unqualify(raw);
   }
@@ -3182,22 +3321,50 @@ export class Checker {
   *#call(call: Expression & { kind: 'call' }): Gen<Type> {
     yield* this.#visit(call.range);
     const { callee } = call;
-    if (callee.kind !== 'name') {
-      yield* this.#expression(callee);
-      throw error('type.not_callable', callee.range);
+    let fnType: FunctionType;
+    let callLabel: string;
+    if (callee.kind === 'name') {
+      yield* this.#visit(callee.range);
+      const symbol = this.#lookup(callee.name, callee.range, true);
+      if (symbol.kind === 'function') {
+        const canonical = this.#recordFunctionUse(symbol, callee.range);
+        this.#symbols.set(callee, canonical);
+        fnType = symbol.type;
+        callLabel = symbol.name;
+      } else {
+        if (
+          symbol.kind === 'variable' &&
+          !isComplete(symbol.type) &&
+          symbol.type.kind !== 'array'
+        ) {
+          throw error('type.incomplete_type', callee.range, { type: formatType(symbol.type) });
+        }
+        this.#symbols.set(callee, symbol);
+        if (symbol.kind === 'variable') this.#recordExternalVarUse(symbol, callee.range);
+        const rawCalleeType = symbol.kind === 'variable' ? symbol.type : INT_TYPE;
+        this.#rawTypes.set(callee, rawCalleeType);
+        const calleeType = this.#record(callee, decay(rawCalleeType));
+        if (!isFunctionPointer(calleeType)) {
+          throw error('type.not_callable', callee.range);
+        }
+        fnType = calleeType.target;
+        callLabel = callee.name;
+      }
+    } else {
+      const calleeType = yield* this.#value(callee);
+      if (!isFunctionPointer(calleeType)) {
+        throw error('type.not_callable', callee.range);
+      }
+      fnType = calleeType.target;
+      callLabel = formatType(calleeType);
     }
-    yield* this.#visit(callee.range);
-    const symbol = this.#lookup(callee.name, callee.range, true);
-    if (symbol.kind !== 'function') throw error('type.not_callable', callee.range);
-    const canonical = this.#canonicalFn.get(symbol) ?? symbol;
-    this.#symbols.set(callee, canonical);
-    if (this.#unevaluatedDepth === 0 && !this.#called.has(canonical)) {
-      this.#called.set(canonical, callee.range);
+    if (!isVoid(fnType.returns) && !isComplete(fnType.returns)) {
+      throw error('type.incomplete_type', call.range, { type: formatType(fnType.returns) });
     }
-    const { params, variadic } = symbol.type;
+    const { params, variadic } = fnType;
     for (const [i, arg] of call.args.entries()) {
       if (i >= params.length && !variadic) {
-        throw error('type.too_many_arguments', arg.range, { function: symbol.name });
+        throw error('type.too_many_arguments', arg.range, { function: callLabel });
       }
       const argType = yield* this.#value(arg);
       const param = params[i];
@@ -3209,16 +3376,16 @@ export class Checker {
             : isArithmetic(param) && isArithmetic(argType);
         if (!ok) {
           throw error('type.argument_type', arg.range, {
-            function: symbol.name,
+            function: callLabel,
             position: i + 1,
           });
         }
       }
     }
     if (call.args.length < params.length) {
-      throw error('type.too_few_arguments', call.range, { function: symbol.name });
+      throw error('type.too_few_arguments', call.range, { function: callLabel });
     }
-    return this.#record(call, symbol.type.returns);
+    return this.#record(call, fnType.returns);
   }
 
   // Constant expressions (C11 6.6).
@@ -3252,6 +3419,7 @@ export class Checker {
       }
       case 'name': {
         const symbol = this.#symbols.get(expression);
+        if (symbol?.kind === 'function') return { kind: 'function', fn: symbol };
         if (symbol?.kind !== 'variable' || symbol.storage !== 'static') throw notConstant();
         return { kind: 'address', target: 'static', slot: symbol.slot, offset: 0n };
       }
@@ -3278,7 +3446,7 @@ export class Checker {
         return this.#evalConstant(expression.operand, false);
       case 'cast': {
         const val = this.#evalConstant(expression.operand, false);
-        if (val.kind === 'address' || val.kind === 'null') return val;
+        if (val.kind === 'address' || val.kind === 'null' || val.kind === 'function') return val;
         if (val.value === 0n && this.#isNullConstant(expression.operand)) return { kind: 'null' };
         throw notConstant();
       }
@@ -3323,12 +3491,20 @@ export class Checker {
         const symbol = this.#symbols.get(expression);
         if (symbol?.kind === 'enum_constant') return scalar(symbol.value);
         if (integerOnly) throw notConstant();
+        if (symbol?.kind === 'function') return { kind: 'function', fn: symbol };
         if (
           symbol?.kind === 'variable' &&
           symbol.storage === 'static' &&
           symbol.type.kind === 'array'
         ) {
           return { kind: 'address', target: 'static', slot: symbol.slot, offset: 0n };
+        }
+        throw notConstant();
+      }
+      case 'deref': {
+        if (integerOnly) throw notConstant();
+        if (isFunction(this.#rawTypeOf(expression))) {
+          return this.#evalConstant(expression.operand, false);
         }
         throw notConstant();
       }
@@ -3343,6 +3519,7 @@ export class Checker {
         if (integerOnly) throw notConstant();
         if (expression.operand.kind === 'name') {
           const symbol = this.#symbols.get(expression.operand);
+          if (symbol?.kind === 'function') return { kind: 'function', fn: symbol };
           if (symbol?.kind !== 'variable' || symbol.storage !== 'static') throw notConstant();
           return { kind: 'address', target: 'static', slot: symbol.slot, offset: 0n };
         }
@@ -3380,12 +3557,14 @@ export class Checker {
         if (val === undefined) throw notConstant();
         return scalar(val);
       }
+      case 'assert_fail':
+        throw notConstant();
       case 'cast': {
         const to = unqualify(this.#resolvedTypes.get(expression.type) as Type);
         if (isPointer(to)) {
           if (integerOnly) throw notConstant();
           const val = this.#evalConstant(expression.operand, false);
-          if (val.kind === 'null' || val.kind === 'address') return val;
+          if (val.kind === 'null' || val.kind === 'address' || val.kind === 'function') return val;
           if (val.value === 0n && this.#isNullConstant(expression.operand)) return { kind: 'null' };
           throw notConstant();
         }
@@ -3408,7 +3587,7 @@ export class Checker {
         const raw = this.#evalConstant(expression.operand, integerOnly);
         if (expression.operator === '!') {
           if (raw.kind === 'null') return scalar(1n);
-          if (raw.kind === 'address') return scalar(0n);
+          if (raw.kind === 'address' || raw.kind === 'function') return scalar(0n);
           return scalar(
             (typeof raw.value === 'bigint' ? raw.value === 0n : raw.value === 0) ? 1n : 0n,
           );
@@ -3440,7 +3619,7 @@ export class Checker {
       case 'conditional': {
         const test = this.#evalConstant(expression.test, integerOnly);
         const truthy =
-          test.kind === 'address'
+          test.kind === 'address' || test.kind === 'function'
             ? true
             : test.kind === 'null'
               ? false
@@ -3451,7 +3630,7 @@ export class Checker {
         const res = this.#evalConstant(branch, integerOnly);
         const targetType = this.#typeOf(expression);
         if (isPointer(targetType)) {
-          if (res.kind === 'null' || res.kind === 'address') return res;
+          if (res.kind === 'null' || res.kind === 'address' || res.kind === 'function') return res;
           if (res.value === 0n && this.#isNullConstant(branch)) return { kind: 'null' };
           throw notConstant();
         }
@@ -3464,7 +3643,7 @@ export class Checker {
         if (operator === ',') throw notConstant();
         const rawLeft = this.#evalConstant(expression.left, integerOnly);
         const truthy = (v: ConstantValue) =>
-          v.kind === 'address'
+          v.kind === 'address' || v.kind === 'function'
             ? true
             : v.kind === 'null'
               ? false
@@ -3506,8 +3685,28 @@ export class Checker {
           (operator === '==' || operator === '!=') &&
           (isPointer(leftType) || isPointer(rightType))
         ) {
-          if (rawLeft.kind === 'null' && rawRight.kind === 'null') {
+          const leftNull =
+            rawLeft.kind === 'null' ||
+            (rawLeft.kind === 'scalar' &&
+              rawLeft.value === 0n &&
+              this.#isNullConstant(expression.left));
+          const rightNull =
+            rawRight.kind === 'null' ||
+            (rawRight.kind === 'scalar' &&
+              rawRight.value === 0n &&
+              this.#isNullConstant(expression.right));
+          if (leftNull && rightNull) {
             return scalar(operator === '==' ? 1n : 0n);
+          }
+          if (rawLeft.kind === 'function' && rawRight.kind === 'function') {
+            const eq = rawLeft.fn === rawRight.fn;
+            return scalar(operator === '==' ? BigInt(Number(eq)) : BigInt(Number(!eq)));
+          }
+          if (
+            (leftNull && rawRight.kind === 'function') ||
+            (rightNull && rawLeft.kind === 'function')
+          ) {
+            return scalar(operator === '==' ? 0n : 1n);
           }
           if (
             rawLeft.kind === 'address' &&
@@ -3519,8 +3718,8 @@ export class Checker {
             return scalar(operator === '==' ? BigInt(Number(eq)) : BigInt(Number(!eq)));
           }
           if (
-            (rawLeft.kind === 'null' && rawRight.kind === 'address') ||
-            (rawRight.kind === 'null' && rawLeft.kind === 'address')
+            (leftNull && rawRight.kind === 'address') ||
+            (rightNull && rawLeft.kind === 'address')
           ) {
             return scalar(operator === '==' ? 0n : 1n);
           }

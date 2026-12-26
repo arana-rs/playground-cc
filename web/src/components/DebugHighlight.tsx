@@ -140,6 +140,15 @@ export function DebugValueView({ value }: { value: DebugValue }): ReactNode {
           <span className="dbg-syn-preprocessor">
             <Visible text={value.address} />
           </span>
+          {value.fn !== undefined && (
+            <>
+              {' <'}
+              <span className="dbg-syn-function">
+                <Visible text={value.fn} />
+              </span>
+              {'>'}
+            </>
+          )}
         </>
       );
     case 'string':

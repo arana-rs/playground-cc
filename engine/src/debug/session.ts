@@ -17,7 +17,7 @@ import {
 } from '../run';
 import { SourceFile } from '../source';
 import { Steps } from '../steps';
-import { isRecord, isScalar, isVoid, sizeOf, type Type } from '../types';
+import { isRecord, isScalar, isVoid, pointerType, sizeOf, type Type } from '../types';
 import { HELP_TOPICS, type LocationSpec, type ParsedCommand, parseCommand } from './commands';
 import {
   activeLocalVariables,
@@ -34,6 +34,7 @@ import {
   createPrintBudget,
   cutText,
   examineMemory,
+  formatPointerValue,
   formatRuntimeValue,
   formatSliceFromMemory,
   formatValueFromMemory,
@@ -1230,10 +1231,22 @@ export class DebugSession {
     let ptrOffset = 0n;
     let ptrInvalid = false;
     let ptrAddr = 0n;
+    let ptrFn: FunctionSymbol | undefined;
     if (ev.type.kind === 'array' && ev.lvalue !== undefined) {
       ptrBlock = ev.lvalue.block;
       ptrOffset = ev.lvalue.offset;
       ptrAddr = ev.lvalue.block.address + ev.lvalue.offset;
+    } else if (ev.type.kind === 'function') {
+      const ptr =
+        ev.value !== undefined && typeof ev.value === 'object' && ev.value.kind === 'pointer'
+          ? ev.value
+          : undefined;
+      if (ptr === undefined) return this.#errorResult('unwritten_value');
+      ptrBlock = ptr.block;
+      ptrOffset = ptr.offset;
+      ptrInvalid = Boolean(ptr.invalid);
+      ptrAddr = ptr.address;
+      ptrFn = ptr.fn;
     } else if (ev.type.kind === 'pointer') {
       const ptr =
         ev.value !== undefined && typeof ev.value === 'object' && ev.value.kind === 'pointer'
@@ -1258,6 +1271,7 @@ export class DebugSession {
       ptrOffset = ptr.offset;
       ptrInvalid = Boolean(ptr.invalid);
       ptrAddr = ptr.address;
+      ptrFn = ptr.fn;
     } else {
       return this.#errorResult('not_pointer', {});
     }
@@ -1268,6 +1282,7 @@ export class DebugSession {
       offset: ptrOffset,
       address: ptrAddr,
       ...(ptrInvalid && { invalid: true }),
+      ...(ptrFn !== undefined && { fn: ptrFn }),
     };
     const dumped = examineMemory(
       ctx.interpreter.memory,
@@ -1497,15 +1512,18 @@ export class DebugSession {
     error?: DebugError;
   } {
     const memory = this.#interpreter?.memory;
-    if (ev.functionSymbol !== undefined) {
-      return {
-        value: { kind: 'void' },
-        truncated: false,
-        error: {
-          code: 'type_error',
-          args: { name: cutText(ev.functionSymbol.name, this.#limits.text) },
-        },
-      };
+    if (ev.type.kind === 'function') {
+      const ptr =
+        ev.value !== undefined && typeof ev.value === 'object' && ev.value.kind === 'pointer'
+          ? ev.value
+          : undefined;
+      if (ptr === undefined) {
+        if (budget.remaining <= 0) return { value: { kind: 'truncated' }, truncated: true };
+        budget.remaining--;
+        return { value: { kind: 'unwritten' }, truncated: false };
+      }
+      const dummyMem = (memory ?? new InterpreterMemoryFallback()) as NonNullable<typeof memory>;
+      return formatPointerValue(ptr, pointerType(ev.type), dummyMem, budget, this.#limits, format);
     }
     if (ev.unwritten) {
       if (budget.remaining <= 0) return { value: { kind: 'truncated' }, truncated: true };

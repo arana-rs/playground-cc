@@ -26,6 +26,7 @@ import {
   enumType,
   FLOAT_TYPE,
   formatType,
+  functionType,
   INT_TYPE,
   integerPromote,
   isConstType,
@@ -254,5 +255,71 @@ describe('types', () => {
     expect(compositeType(UNSIGNED_INT_TYPE, uEnum)).toEqual(uEnum);
     expect(formatType(uEnum)).toBe('enum Color');
     expect(convertValue(-1n, INT_TYPE, uEnum, RANGE)).toBe(0xffffffffn);
+  });
+
+  it('handles function types, formatting, compatibility, composites, and pointer casts', () => {
+    const intToInt = functionType(INT_TYPE, [INT_TYPE]);
+    const intToIntConstParam = functionType(INT_TYPE, [scalarType('int', { const: true })]);
+    const intPtrParam = functionType(INT_TYPE, [pointerType(INT_TYPE)]);
+    const constIntPtrParam = functionType(INT_TYPE, [
+      pointerType(scalarType('int', { const: true })),
+    ]);
+    const voidFn = functionType(VOID_TYPE, []);
+    const fp = pointerType(intToInt);
+    const constFp = pointerType(intToInt, { const: true });
+    const fpArray = arrayType(fp, 4n);
+    const higher = pointerType(functionType(fp, [INT_TYPE]));
+    const retPtr = functionType(pointerType(INT_TYPE), []);
+
+    expect(formatType(fp)).toBe('int (*)(int)');
+    expect(formatType(constFp)).toBe('int (* const)(int)');
+    expect(formatType(fpArray)).toBe('int (*[4])(int)');
+    expect(formatType(higher)).toBe('int (*(*)(int))(int)');
+    expect(formatType(retPtr)).toBe('int *(void)');
+    expect(formatType(pointerType(voidFn))).toBe('void (*)(void)');
+
+    expect(sizeOf(fp)).toBe(8);
+    expect(alignOf(fp)).toBe(8);
+    expect(sizeOf(intToInt)).toBe(0);
+    expect(alignOf(intToInt)).toBe(0);
+    expect(typeDepth(higher)).toBe(5);
+    expect(qualifyConst(intToInt)).toBe(intToInt);
+    expect(formatType(decay(intToInt))).toBe('int (*)(int)');
+    expect(formatType(adjustParam(intToInt))).toBe('int (*)(int)');
+
+    expect(sameType(intToInt, intToIntConstParam)).toBe(true);
+    expect(compatibleTypes(intToInt, intToIntConstParam)).toBe(true);
+    expect(compatibleTypes(intPtrParam, constIntPtrParam)).toBe(false);
+    expect(compatibleTypes(functionType(INT_TYPE, [arrayType(INT_TYPE)]), intToInt)).toBe(false);
+    const arrParamFn = functionType(INT_TYPE, [arrayType(INT_TYPE)]);
+    const arr4ParamFn = functionType(INT_TYPE, [arrayType(INT_TYPE, 4n)]);
+    expect(compatibleTypes(arrParamFn, arr4ParamFn)).toBe(true);
+    expect(formatType(compositeType(arrParamFn, arr4ParamFn) as typeof intToInt)).toBe(
+      'int (int[4])',
+    );
+
+    expect(canAssignPointer(fp, pointerType(intToIntConstParam), false)).toBe(true);
+    expect(canAssignPointer(fp, VOID_PTR_TYPE, false)).toBe(false);
+    expect(canAssignPointer(VOID_PTR_TYPE, fp, false)).toBe(false);
+    expect(canAssignPointer(fp, INT_TYPE, true)).toBe(true);
+    expect(canCompareEqualityPointers(fp, false, VOID_PTR_TYPE, false)).toBe(false);
+    expect(canCompareEqualityPointers(fp, false, pointerType(intToIntConstParam), false)).toBe(
+      true,
+    );
+    expect(canCompareEqualityPointers(fp, false, INT_TYPE, true)).toBe(true);
+    expect(canCompareRelationalPointers(fp, fp)).toBe(false);
+    expect(commonPointerType(fp, false, VOID_PTR_TYPE, false)).toBeUndefined();
+    expect(formatType(commonPointerType(fp, false, VOID_PTR_TYPE, true) as typeof fp)).toBe(
+      'int (*)(int)',
+    );
+
+    expect(canCast(fp, pointerType(voidFn), false)).toBe('ok');
+    expect(canCast(fp, VOID_PTR_TYPE, false)).toBe('incompatible');
+    expect(canCast(VOID_PTR_TYPE, fp, false)).toBe('incompatible');
+    expect(canCast(VOID_PTR_TYPE, fp, true)).toBe('ok');
+    expect(canCast(INT_TYPE, fp, true)).toBe('ok');
+    expect(canCast(INT_TYPE, fp, false)).toBe('integer_to_pointer');
+    expect(canCast(fp, UNSIGNED_LONG_TYPE, false)).toBe('ok');
+    expect(canCast(fp, DOUBLE_TYPE, false)).toBe('incompatible');
   });
 });

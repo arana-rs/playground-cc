@@ -150,6 +150,14 @@ function formatScalarValue(
     if (ptr.invalid) {
       return { value: formatAddress(ptr.address), pointer: { kind: 'invalid' } };
     }
+    if (ptr.fn !== undefined) {
+      const rawName =
+        ptr.fn.storage === 'static' && ptr.fn.file !== undefined
+          ? `${ptr.fn.file}::${ptr.fn.name}`
+          : ptr.fn.name;
+      const name = cutText(rawName, textLimit);
+      return { value: name, pointer: { kind: 'function', name } };
+    }
     if (ptr.block === null) {
       return { value: 'NULL', pointer: { kind: 'null' } };
     }

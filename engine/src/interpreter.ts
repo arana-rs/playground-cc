@@ -16,9 +16,22 @@ import { InputStream } from './input';
 import {
   type Argument,
   calloc,
+  clock,
+  difftime,
   fgets,
   free,
   getchar,
+  isalnum,
+  isalpha,
+  iscntrl,
+  isdigit,
+  isgraph,
+  islower,
+  isprint,
+  ispunct,
+  isspace,
+  isupper,
+  isxdigit,
   type LibraryCall,
   malloc,
   memcmp,
@@ -41,6 +54,9 @@ import {
   strrchr,
   strstr,
   type Task,
+  time,
+  tolower,
+  toupper,
 } from './libc';
 import type { Limits } from './limits';
 import {
@@ -62,6 +78,7 @@ import {
   alignOf,
   bitsOf,
   CHAR_PTR_TYPE,
+  compatibleTypes,
   convertValue,
   formatType,
   INT_TYPE,
@@ -130,6 +147,9 @@ interface Frame {
 /** The return address and the saved frame pointer, as on x86-64 (design/memory.md). */
 const FRAME_OVERHEAD = 16;
 
+/** Base of deterministic function code addresses, below static data (design/memory.md#pointers). */
+const CODE_BASE = 0x200000n;
+
 const LIBRARY: Readonly<Record<string, (call: LibraryCall) => Task>> = {
   printf,
   scanf,
@@ -155,6 +175,22 @@ const LIBRARY: Readonly<Record<string, (call: LibraryCall) => Task>> = {
   calloc,
   realloc,
   free,
+  isalpha,
+  isdigit,
+  isalnum,
+  isspace,
+  isupper,
+  islower,
+  ispunct,
+  isxdigit,
+  iscntrl,
+  isprint,
+  isgraph,
+  toupper,
+  tolower,
+  time,
+  clock,
+  difftime,
 };
 
 function fail(
@@ -222,6 +258,7 @@ export class Interpreter {
   readonly #frames: Frame[];
   readonly #stringBlocks: Block[];
   readonly #staticBlocks: Block[];
+  readonly #functionAddresses = new Map<FunctionSymbol, bigint>();
   readonly #argvBlock: Block | undefined;
   readonly #values: StackEntry[] = [];
   #stackBytes = 0;
@@ -233,6 +270,8 @@ export class Interpreter {
   #taskReturnBytes = 0;
   /** The byte-by-byte local array initialization task in progress, if any. */
   #initTask: Generator<void, void, void> | undefined;
+  /** Steps already used (pre-run + startup) when `main` was entered, for `clock()`. */
+  #clockStartSteps: number | undefined;
   /** The output written since the last `takeOutput`, and the run's total in bytes. */
   #output: number[] = [];
   #outputBytes = 0;
@@ -248,6 +287,13 @@ export class Interpreter {
     this.#limits = limits;
     this.#input = input;
     this.#memory = new Memory(limits.heap, limits.heapOverhead);
+
+    for (let i = 0; i < program.codeFunctions.length; i++) {
+      this.#functionAddresses.set(
+        program.codeFunctions[i] as FunctionSymbol,
+        CODE_BASE + BigInt(i) * 16n,
+      );
+    }
 
     this.#stringBlocks = program.stringLiterals.map((lit) =>
       this.#memory.allocString(lit.bytes, lit.range),
@@ -275,6 +321,7 @@ export class Interpreter {
         let runtimeVal: RuntimeValue;
         if (write.value.kind === 'scalar') runtimeVal = write.value.value;
         else if (write.value.kind === 'null') runtimeVal = NULL_POINTER;
+        else if (write.value.kind === 'function') runtimeVal = this.functionPointer(write.value.fn);
         else {
           const targetBlock =
             write.value.target === 'static'
@@ -346,6 +393,18 @@ export class Interpreter {
 
   stringBlock(index: number): Block | undefined {
     return this.#stringBlocks[index];
+  }
+
+  functionAddress(fn: FunctionSymbol): bigint | undefined {
+    return this.#functionAddresses.get(fn);
+  }
+
+  functionPointer(fn: FunctionSymbol): PointerValue {
+    const address = this.#functionAddresses.get(fn);
+    if (address === undefined) {
+      throw new Error(`missing code address for function: ${fn.name}`);
+    }
+    return this.#memory.functionPointer(fn, address);
   }
 
   /** The program's call frames, excluding startup frame 0, with index 0 as the innermost frame. */
@@ -544,6 +603,9 @@ export class Interpreter {
         this.#push(this.#memory.pointerTo(block), POINTER_SIZE, instruction.range);
         return;
       }
+      case 'addr_func':
+        this.#push(this.functionPointer(instruction.fn), POINTER_SIZE, instruction.range);
+        return;
       case 'check_addr': {
         const ptr = this.#pointer(this.#values[this.#values.length - 1]?.value);
         this.#memory.checkAccess(ptr, instruction.size, false, instruction.range);
@@ -1036,6 +1098,9 @@ export class Interpreter {
       case 'call':
         this.#call(instruction);
         return;
+      case 'call_indirect':
+        this.#callIndirect(instruction);
+        return;
       case 'return': {
         const entry = instruction.value ? this.#pop() : { value: undefined, bytes: 0 };
         this.#return(entry.value, entry.bytes);
@@ -1056,6 +1121,8 @@ export class Interpreter {
           this.#unboxScalar(this.#pop().value, this.#lastRange(frame)) as bigint,
         );
         return;
+      case 'assert_fail':
+        fail('assert.failed', instruction.range, { expression: instruction.expression });
     }
   }
 
@@ -1269,12 +1336,39 @@ export class Interpreter {
     const count = call.argTypes.length;
     const entries = this.#values.splice(this.#values.length - count, count);
     for (const entry of entries) this.#valueBytes -= entry.bytes;
+    this.#invoke(fn, entries, call.argTypes, call.args, call.range, call.used);
+  }
+
+  #callIndirect(call: Instruction & { op: 'call_indirect' }): void {
+    const count = call.argTypes.length;
+    const entries = this.#values.splice(this.#values.length - count, count);
+    for (const entry of entries) this.#valueBytes -= entry.bytes;
+    const ptr = this.#pointer(this.#pop().value);
+    if (ptr.invalid || ptr.block !== null) fail('ub.invalid_pointer', call.range);
+    if (ptr.fn === undefined) fail('ub.null_dereference', call.range);
+    if (!compatibleTypes(ptr.fn.type, call.fnType, false, undefined, undefined, true)) {
+      fail('ub.incompatible_call', call.range, {
+        expected: formatType(call.fnType),
+        actual: formatType(ptr.fn.type),
+      });
+    }
+    this.#invoke(ptr.fn, entries, call.argTypes, call.args, call.range, call.used);
+  }
+
+  #invoke(
+    fn: FunctionSymbol,
+    entries: StackEntry[],
+    argTypes: Type[],
+    argRanges: Range[],
+    range: Range,
+    used: boolean,
+  ): void {
     if (fn.definition === undefined) {
       const args: Argument[] = entries.map((entry, i) => ({
         value: entry.value,
-        type: call.argTypes[i] as Type,
+        type: argTypes[i] as Type,
       }));
-      this.#library(fn, args, call);
+      this.#library(fn, args, argRanges, range);
       return;
     }
     let compiled = this.#code.get(fn);
@@ -1287,7 +1381,7 @@ export class Interpreter {
     for (const local of fn.locals) localsSize += sizeOfBig(local.type);
     const totalNeeded = BigInt(FRAME_OVERHEAD) + localsSize;
     if (totalNeeded > BigInt(this.#limits.stack - this.#stackBytes - this.#valueBytes)) {
-      fail('limit.stack', call.range, { limit: this.#limits.stack });
+      fail('limit.stack', range, { limit: this.#limits.stack });
     }
     const bytes = Number(totalNeeded);
     this.#stackBytes += bytes;
@@ -1309,7 +1403,7 @@ export class Interpreter {
       const val = (entries[i] as StackEntry).value;
       if (isAggregateValue(val)) {
         const size = sizeOf(local.type);
-        if (size > 1) this.#steps.charge(size - 1, call.range);
+        if (size > 1) this.#steps.charge(size - 1, range);
         this.#memory.initAggregateValue(block, 0, val);
       } else {
         this.#memory.initScalar(block, 0, local.type, val);
@@ -1319,16 +1413,19 @@ export class Interpreter {
     this.#frames.push(
       frame(
         fn,
-        call.range,
+        range,
         compiled.code,
         compiled.stops,
         templates,
         blocks,
         previousCursor,
         bytes,
-        call.used,
+        used,
       ),
     );
+    if (this.#clockStartSteps === undefined && this.#frames.length === 2) {
+      this.#clockStartSteps = this.#steps.used;
+    }
   }
 
   #return(value: RuntimeValue, bytes: number): void {
@@ -1341,23 +1438,24 @@ export class Interpreter {
   }
 
   /** A library call: `exit` ends the run, the others run as a task over the next steps. */
-  #library(fn: FunctionSymbol, args: Argument[], call: Instruction & { op: 'call' }): void {
+  #library(fn: FunctionSymbol, args: Argument[], argRanges: Range[], range: Range): void {
     const name = fn.library?.name as string;
     if (name === 'exit') {
       this.#status = exitStatus(
-        this.#unboxScalar((args[0] as Argument).value, call.args[0] ?? call.range) as bigint,
+        this.#unboxScalar((args[0] as Argument).value, argRanges[0] ?? range) as bigint,
       );
       return;
     }
     this.#taskReturnBytes = sizeOf(fn.type.returns);
     this.#task = (LIBRARY[name] as (call: LibraryCall) => Task)({
       args,
-      ranges: call.args,
-      range: call.range,
+      ranges: argRanges,
+      range,
       steps: this.#steps,
       memory: this.#memory,
       input: this.#input,
-      write: (byte, range) => this.#write(byte, range),
+      write: (byte, writeRange) => this.#write(byte, writeRange),
+      programSteps: () => this.#steps.used - (this.#clockStartSteps ?? this.#steps.used),
     });
   }
 

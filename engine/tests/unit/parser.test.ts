@@ -652,11 +652,24 @@ describe('Parser', () => {
   });
 
   it('answers constructs of later phases with their keys', () => {
-    expect(inMain('int (*f)(int);')).toBe('function_pointer');
-    expect(construct('int g(int f(int));')).toBe('function_pointer');
     expect(inMain('int * restrict p;')).toBe('restrict');
     expect(inMain('int * volatile p;')).toBe('volatile');
     expect(construct('void f(int a[*]);')).toBe('vla');
+  });
+
+  it('parses function pointer declarators, parameters, typedefs, members, arrays, and casts', () => {
+    expect(parseError('int main(void) { int (*f)(int); return f == 0; }')).toBeUndefined();
+    expect(parseError('int g(int f(int));')).toBeUndefined();
+    expect(parseError('int g(int (int));')).toBeUndefined();
+    expect(parseError('typedef int (*Op)(int, int);')).toBeUndefined();
+    expect(parseError('typedef int Fn(int);')).toBeUndefined();
+    expect(parseError('struct S { int (*cb)(int); };')).toBeUndefined();
+    expect(parseError('int (*ops[4])(int, int);')).toBeUndefined();
+    expect(parseError('int (*choose(int k))(int, int) { return 0; }')).toBeUndefined();
+    expect(parseError('void (*(*f)(void))(int);')).toBeUndefined();
+    expect(
+      parseError('int main(void) { return (int (*)(int))0 == 0 && sizeof(int (*)(int)) == 8; }'),
+    ).toBeUndefined();
   });
 
   it('answers constructs not supported at all with their keys', () => {

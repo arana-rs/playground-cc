@@ -36,9 +36,11 @@ import { SourceFile } from '../source';
 import { Steps } from '../steps';
 import { TokenStream } from '../tokens';
 import {
+  adjustParam,
   alignOf,
   arrayType,
   bitsOf,
+  canAssignPointer,
   canCast,
   canCompareEqualityPointers,
   canCompareRelationalPointers,
@@ -49,7 +51,9 @@ import {
   convertValue,
   decay,
   enumType,
+  type FunctionType,
   formatType,
+  functionType,
   INT_TYPE,
   integerBase,
   integerPromote,
@@ -58,12 +62,14 @@ import {
   isConstType,
   isEnum,
   isFloating,
+  isFunction,
   isInteger,
   isPointer,
   isRecord,
   isScalar,
   isSigned,
   isVoid,
+  isVoidPointer,
   maxOf,
   minOf,
   PTRDIFF_T_TYPE,
@@ -80,6 +86,7 @@ import {
   unqualify,
   unwrapOuterAlias,
   usualArithmetic,
+  VOID_TYPE,
 } from '../types';
 import { createEphemeralBlock, cutText, debugMemoryErrorToDebugError } from './format';
 import type { DebugError, PtypeBody, PtypeEnumerator, PtypeMember } from './types';
@@ -256,6 +263,13 @@ function resolveFileScopeSymbol(
   return entry.symbol.kind === 'variable'
     ? completeStaticVariable(program, entry.symbol)
     : entry.symbol;
+}
+
+function canonicalFunctionSymbol(program: Program, sym: FunctionSymbol): FunctionSymbol {
+  if (sym.storage !== 'static') {
+    return program.functions.get(sym.name) ?? sym;
+  }
+  return sym;
 }
 
 function resolveScopedFunction(
@@ -497,14 +511,6 @@ function makePointerToBlock(block: Block, offset = 0n): PointerValue {
   return { kind: 'pointer', block, offset, address: block.address + offset };
 }
 
-function isZeroIntegerLiteral(expr: Expression): boolean {
-  if (expr.kind === 'constant') {
-    return typeof expr.value === 'bigint' && expr.value === 0n;
-  }
-  if (expr.kind === 'cast' && isPointer(expr.operand as unknown as Type)) return false;
-  return false;
-}
-
 function comparisonOp(operator: BinaryOperator): boolean {
   return ['==', '!=', '<', '>', '<=', '>='].includes(operator);
 }
@@ -568,6 +574,22 @@ class Evaluator {
             len = big;
           }
           cur = arrayType(cur, len);
+        } else if (part.kind === 'function') {
+          if (part.params.variadic) {
+            fail('type_error', {});
+          }
+          if (cur.kind === 'array' || cur.kind === 'function') {
+            fail('type_error', { type: cutText(formatType(cur), this.#ctx.limits.text) });
+          }
+          const params: Type[] = [];
+          for (const param of part.params.params) {
+            const rawParam = this.resolveTypeName(param.type);
+            if (isVoid(rawParam)) {
+              fail('type_error', {});
+            }
+            params.push(adjustParam(rawParam));
+          }
+          cur = functionType(unqualify(cur), params, false);
         } else {
           fail('type_error', {});
         }
@@ -650,7 +672,9 @@ class Evaluator {
 
   evalRValue(expr: Expression): EvalResult {
     const res = this.eval(expr);
-    if (res.functionSymbol !== undefined) fail('type_error', {});
+    if (res.type.kind === 'function') {
+      return { type: pointerType(res.type), value: res.value };
+    }
     if (res.isSlice !== undefined) fail('type_error', {});
     if (res.unwritten) fail('unwritten_value', {});
     if (res.lvalue !== undefined) {
@@ -677,6 +701,77 @@ class Evaluator {
       return { type: unqualify(res.type), value: val };
     }
     return res;
+  }
+
+  #evalFunctionSymbol(sym: FunctionSymbol): EvalResult {
+    const canonical = canonicalFunctionSymbol(this.#ctx.program, sym);
+    if (canonical.type.variadic) {
+      fail('type_error', { name: cutText(canonical.name, this.#ctx.limits.text) });
+    }
+    const interp = this.#requireInterpreter();
+    if (interp.functionAddress(canonical) === undefined) {
+      fail('not_in_scope', { name: cutText(canonical.name, this.#ctx.limits.text) });
+    }
+    return {
+      type: canonical.type,
+      value: interp.functionPointer(canonical),
+      functionSymbol: canonical,
+    };
+  }
+
+  #isNullConstantUnevaluated(expr: Expression): boolean {
+    if (expr.kind === 'constant') {
+      return typeof expr.value === 'bigint' && expr.value === 0n && isInteger(expr.type);
+    }
+    if (expr.kind === 'name') {
+      const sym = lookupOrdinary(
+        this.#ctx.program,
+        expr.name,
+        this.#tuFile,
+        this.#file,
+        this.#pos,
+        this.#frame,
+      );
+      return sym?.kind === 'enum_constant' && sym.value === 0n;
+    }
+    if (expr.kind === 'scoped') {
+      if (isFileScopeRef(this.#ctx.program, expr.scope, expr.quoted)) {
+        const sym = resolveFileScopeSymbol(
+          this.#ctx.program,
+          expr.scope,
+          expr.name,
+          this.#ctx.limits.text,
+        );
+        return sym.kind === 'enum_constant' && sym.value === 0n;
+      }
+      const fn = resolveScopedFunction(
+        this.#ctx.program,
+        expr.scope,
+        this.#tuFile,
+        this.#ctx.limits.text,
+      );
+      for (let i = this.#ctx.program.scopes.length - 1; i >= 0; i--) {
+        const scope = this.#ctx.program.scopes[i] as LexicalScope;
+        if (!scopeBelongsToFunction(this.#ctx.program, scope, fn)) continue;
+        for (const entry of scope.ordinary) {
+          if (entry.name !== expr.name) continue;
+          return entry.symbol.kind === 'enum_constant' && entry.symbol.value === 0n;
+        }
+      }
+      return false;
+    }
+    if (expr.kind === 'cast') {
+      const target = this.resolveTypeName(expr.type);
+      return (
+        target.kind === 'pointer' &&
+        isVoidPointer(target) &&
+        !target.const &&
+        !target.target.const &&
+        isInteger(this.#typeofUnevaluated(expr.operand)) &&
+        this.#isNullConstantUnevaluated(expr.operand)
+      );
+    }
+    return false;
   }
 
   #requireInterpreter(): Interpreter {
@@ -885,7 +980,7 @@ class Evaluator {
           };
         }
         if (sym.kind === 'function') {
-          return { type: pointerType(scalarType('void')), functionSymbol: sym };
+          return this.#evalFunctionSymbol(sym);
         }
         if (sym.kind === 'typedef') {
           fail('type_error', { name: cutText(expr.name, this.#ctx.limits.text) });
@@ -909,7 +1004,7 @@ class Evaluator {
             };
           }
           if (sym.kind === 'function') {
-            return { type: pointerType(scalarType('void')), functionSymbol: sym };
+            return this.#evalFunctionSymbol(sym);
           }
           if (sym.kind === 'typedef') {
             fail('type_error', { name: cutText(expr.name, this.#ctx.limits.text) });
@@ -935,7 +1030,11 @@ class Evaluator {
           for (const entry of scope.ordinary) {
             if (entry.name !== expr.name) continue;
             if (entry.symbol.kind === 'enum_constant') {
-              return { type: INT_TYPE, value: entry.symbol.value };
+              return {
+                type: INT_TYPE,
+                value: entry.symbol.value,
+                ...(entry.symbol.value === 0n && { isNullConstant: true }),
+              };
             }
             if (entry.symbol.kind !== 'variable') continue;
             const sym = completeStaticVariable(this.#ctx.program, entry.symbol);
@@ -1023,7 +1122,9 @@ class Evaluator {
 
       case 'address': {
         const operand = this.eval(expr.operand);
-        if (operand.functionSymbol !== undefined) fail('type_error', {});
+        if (operand.type.kind === 'function' && operand.value !== undefined) {
+          return { type: pointerType(operand.type), value: operand.value };
+        }
         if (operand.lvalue === undefined || operand.lvalue.kind === 'history') {
           fail('not_lvalue', {});
         }
@@ -1041,6 +1142,9 @@ class Evaluator {
         const ptr = operand.value as PointerValue;
         const target = operand.type.target;
         if (isVoid(target)) fail('type_error', {});
+        if (isFunction(target)) {
+          return { type: target, value: ptr };
+        }
         const interp = this.#requireInterpreter();
         const err = interp.memory.validateDebugAccess(ptr, 0n, false);
         if (err !== undefined) {
@@ -1195,6 +1299,9 @@ class Evaluator {
         return { type: SIZE_T_TYPE, value: this.#computeOffsetof(targetType, expr.designator) };
       }
 
+      case 'assert_fail':
+        return fail('call_unsupported', {});
+
       case 'cast': {
         const targetType = this.resolveTypeName(expr.type);
         if (isVoid(targetType)) {
@@ -1202,7 +1309,7 @@ class Evaluator {
           return { type: targetType, value: undefined };
         }
         const operand = this.evalRValue(expr.operand);
-        const nullConst = Boolean(operand.isNullConstant) && isZeroIntegerLiteral(expr.operand);
+        const nullConst = Boolean(operand.isNullConstant);
         const status = canCast(operand.type, targetType, nullConst);
         if (status === 'integer_to_pointer') {
           fail('type_error', {
@@ -1217,7 +1324,18 @@ class Evaluator {
           });
         }
         const converted = this.#convertRuntime(operand.value, operand.type, targetType, nullConst);
-        return { type: unqualify(targetType), value: converted };
+        const isNullPtrConst =
+          nullConst &&
+          isInteger(operand.type) &&
+          targetType.kind === 'pointer' &&
+          isVoidPointer(targetType) &&
+          !targetType.const &&
+          !targetType.target.const;
+        return {
+          type: unqualify(targetType),
+          value: converted,
+          ...(isNullPtrConst && { isNullConstant: true }),
+        };
       }
 
       case 'unary': {
@@ -1261,8 +1379,8 @@ class Evaluator {
         const altType = this.#typeofUnevaluated(expr.alternative);
         const consDec = decay(consType);
         const altDec = decay(altType);
-        const consNull = isZeroIntegerLiteral(expr.consequent);
-        const altNull = isZeroIntegerLiteral(expr.alternative);
+        const consNull = this.#isNullConstantUnevaluated(expr.consequent);
+        const altNull = this.#isNullConstantUnevaluated(expr.alternative);
         let resultType: Type;
         if (isArithmetic(consDec) && isArithmetic(altDec)) {
           resultType = usualArithmetic(consDec, altDec);
@@ -1325,8 +1443,8 @@ class Evaluator {
 
     const left = this.evalRValue(leftExpr);
     const right = this.evalRValue(rightExpr);
-    const leftNull = Boolean(left.isNullConstant) && isZeroIntegerLiteral(leftExpr);
-    const rightNull = Boolean(right.isNullConstant) && isZeroIntegerLiteral(rightExpr);
+    const leftNull = Boolean(left.isNullConstant);
+    const rightNull = Boolean(right.isNullConstant);
 
     // Pointer arithmetic & comparisons.
     if (isPointer(left.type) || isPointer(right.type)) {
@@ -1597,7 +1715,7 @@ class Evaluator {
             fail('unknown_symbol', { name: cutText(expr.name, this.#ctx.limits.text) });
           if (sym.kind === 'enum_constant') return INT_TYPE;
           if (sym.kind === 'variable') return sym.type;
-          if (sym.kind === 'function') return pointerType(scalarType('void'));
+          if (sym.kind === 'function') return canonicalFunctionSymbol(this.#ctx.program, sym).type;
           return fail('type_error', {});
         }
         case 'scoped': {
@@ -1610,7 +1728,9 @@ class Evaluator {
             );
             if (sym.kind === 'enum_constant') return INT_TYPE;
             if (sym.kind === 'variable') return sym.type;
-            if (sym.kind === 'function') return pointerType(scalarType('void'));
+            if (sym.kind === 'function') {
+              return canonicalFunctionSymbol(this.#ctx.program, sym).type;
+            }
             return fail('type_error', {});
           }
           const fn = resolveScopedFunction(
@@ -1681,6 +1801,8 @@ class Evaluator {
         case 'alignof':
         case 'offsetof':
           return SIZE_T_TYPE;
+        case 'assert_fail':
+          return VOID_TYPE;
         case 'cast':
           return unqualify(this.resolveTypeName(expr.type));
         case 'unary': {
@@ -1715,9 +1837,9 @@ class Evaluator {
           }
           const ptr = commonPointerType(
             c,
-            isZeroIntegerLiteral(expr.consequent),
+            this.#isNullConstantUnevaluated(expr.consequent),
             a,
-            isZeroIntegerLiteral(expr.alternative),
+            this.#isNullConstantUnevaluated(expr.alternative),
             undefined,
             undefined,
             true,
@@ -1822,7 +1944,7 @@ export function assignLValue(
     }
 
     const rhs = evaluator.evalRValue(valueAst);
-    const rhsNull = Boolean(rhs.isNullConstant) && isZeroIntegerLiteral(valueAst);
+    const rhsNull = Boolean(rhs.isNullConstant);
 
     if (isRecord(lv.type)) {
       if (
@@ -1842,18 +1964,15 @@ export function assignLValue(
     }
 
     if (isPointer(lv.type)) {
-      if (rhsNull && isInteger(rhs.type)) {
-        ctx.interpreter.memory.writeScalarDebug(lv.block, lv.offset, lv.type, NULL_POINTER);
-        return { ok: true, value: { lvalue: lv, value: NULL_POINTER } };
-      }
-      if (!isPointer(rhs.type)) {
+      if (!canAssignPointer(lv.type, rhs.type, rhsNull, undefined, undefined, true)) {
         fail('type_error', {
           from: cutText(formatType(rhs.type), ctx.limits.text),
           to: cutText(formatType(lv.type), ctx.limits.text),
         });
       }
-      ctx.interpreter.memory.writeScalarDebug(lv.block, lv.offset, lv.type, rhs.value);
-      return { ok: true, value: { lvalue: lv, value: rhs.value } };
+      const written = rhsNull ? NULL_POINTER : rhs.value;
+      ctx.interpreter.memory.writeScalarDebug(lv.block, lv.offset, lv.type, written);
+      return { ok: true, value: { lvalue: lv, value: written } };
     }
 
     if (!isArithmetic(lv.type) || !isArithmetic(rhs.type)) {
@@ -1953,22 +2072,22 @@ export function resolvePtype(text: string, ctx: DebugEvalContext): EvalOutcome<P
   }
 }
 
-function formatFunctionPtype(
-  fn: FunctionSymbol,
+function formatFunctionTypePtype(
+  fnType: FunctionType,
   textLimit: number,
   printedLimit: number,
 ): PtypeResult {
   const params: string[] = [];
   let truncated = false;
-  for (const param of fn.type.params) {
+  for (const param of fnType.params) {
     if (params.length >= printedLimit) {
       truncated = true;
       break;
     }
     params.push(cutText(formatType(param), textLimit));
   }
-  const returnType = cutText(formatType(fn.type.returns), textLimit);
-  const fullParams = fn.type.variadic ? [...params, '...'] : params;
+  const returnType = cutText(formatType(fnType.returns), textLimit);
+  const fullParams = fnType.variadic ? [...params, '...'] : params;
   const typeText = cutText(`${returnType} (${fullParams.join(', ')})`, textLimit);
   return {
     typeText,
@@ -1976,14 +2095,89 @@ function formatFunctionPtype(
       kind: 'function',
       returnType,
       params,
-      ...(fn.type.variadic && { variadic: true }),
+      ...(fnType.variadic && { variadic: true }),
     },
     ...(truncated && { truncated: true }),
   };
 }
 
+function formatFunctionPtype(
+  fn: FunctionSymbol,
+  textLimit: number,
+  printedLimit: number,
+): PtypeResult {
+  return formatFunctionTypePtype(fn.type, textLimit, printedLimit);
+}
+
+function formatTypeLeafName(type: Type): string | undefined {
+  if (type.alias !== undefined) return type.alias;
+  if (type.kind === 'scalar') return type.base;
+  if (type.kind === 'opaque') return type.name;
+  if (isRecord(type)) return `${type.kind} ${type.def.tag ?? '<anonymous>'}`;
+  if (type.kind === 'enum') return `enum ${type.def.tag ?? '<anonymous>'}`;
+  return undefined;
+}
+
+function formatTypeWithCappedFunction(
+  type: Type,
+  target: FunctionType,
+  textLimit: number,
+  printedLimit: number,
+): string {
+  let inner = '';
+  let parens = false;
+  let capped = false;
+  let cur: Type = type;
+  for (;;) {
+    const leaf = formatTypeLeafName(cur);
+    if (leaf !== undefined) {
+      const base = cur.const ? `const ${leaf}` : leaf;
+      if (inner === '') return base;
+      return inner.startsWith('[') ? `${base}${inner}` : `${base} ${inner}`;
+    }
+    if (cur.kind === 'pointer') {
+      const ptr = cur.const ? '* const' : '*';
+      if (inner === '') inner = ptr;
+      else if (cur.const) inner = `${ptr} ${inner}`;
+      else inner = `*${inner}`;
+      parens = true;
+      cur = cur.target;
+    } else if (cur.kind === 'array') {
+      const sub = cur.length === undefined ? '[]' : `[${cur.length}]`;
+      inner = parens ? `(${inner})${sub}` : `${inner}${sub}`;
+      parens = false;
+      cur = cur.element;
+    } else if (cur.kind === 'function') {
+      let paramText: string;
+      if (!capped && cur === target && cur.params.length > printedLimit) {
+        capped = true;
+        const shown = cur.params
+          .slice(0, printedLimit)
+          .map((p) => cutText(formatType(p), textLimit));
+        shown.push('...');
+        paramText = shown.join(', ');
+      } else {
+        paramText =
+          cur.params.length === 0
+            ? 'void'
+            : cur.params.map((p) => formatType(p)).join(', ') + (cur.variadic ? ', ...' : '');
+      }
+      const call = `(${paramText})`;
+      inner = parens ? `(${inner})${call}` : `${inner}${call}`;
+      parens = false;
+      cur = cur.returns;
+    } else {
+      throw new Error(`unexpected type kind: ${cur.kind}`);
+    }
+  }
+}
+
 function formatPtype(type: Type, textLimit: number, printedLimit: number): PtypeResult {
   const unwrapped = unwrapOuterAlias(type);
+
+  if (unwrapped.kind === 'function') {
+    return formatFunctionTypePtype(unwrapped, textLimit, printedLimit);
+  }
 
   // Strip outer pointer/array wrappers only if the innermost target has no typedef alias
   // (e.g. `ptype struct Node *` expands `struct Node { ... } *`, while `typedef Node *NodePtr`
@@ -2003,6 +2197,20 @@ function formatPtype(type: Type, textLimit: number, printedLimit: number): Ptype
       parens = false;
       inner = inner.element;
     }
+  }
+
+  if (
+    inner.alias === undefined &&
+    inner.kind === 'function' &&
+    inner.params.length > printedLimit
+  ) {
+    return {
+      typeText: cutText(
+        formatTypeWithCappedFunction(unwrapped, inner, textLimit, printedLimit),
+        textLimit,
+      ),
+      truncated: true,
+    };
   }
 
   if (inner.alias === undefined && isRecord(inner)) {

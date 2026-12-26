@@ -739,4 +739,22 @@ describe('Preprocessor', () => {
     const stringBomb = ['#define S(x) #x', `S("${'a'.repeat(300)}")`].join('\n');
     expect(ppError(stringBomb, 200)?.code).toBe('limit.steps');
   });
+
+  it('re-evaluates <assert.h> on every include without an include guard and prefers local files', () => {
+    const tokens = spell(
+      '#include <assert.h>\nassert(a)\n#define NDEBUG\n#include <assert.h>\nassert(a)\n#undef NDEBUG\n#include <assert.h>\nassert(a)',
+    );
+    const join = tokens.map((t) => t.slice(t.indexOf(':') + 1)).join(' ');
+    expect(join).toBe(
+      '( ( a ) ? ( void ) 0 : __playground_assert_fail ( "a" ) ) ( ( void ) 0 ) ( ( a ) ? ( void ) 0 : __playground_assert_fail ( "a" ) )',
+    );
+
+    const steps = new Steps(10_000);
+    const entry = new SourceFile('main.c', '#include "assert.h"\nLOCAL_ASSERT');
+    const local = new SourceFile('assert.h', '#define LOCAL_ASSERT 99');
+    const pp = new Preprocessor(new Lexer(entry, steps), steps, { files: [entry, local] });
+    const out: PPToken[] = [];
+    for (let tok = pp.next(); tok.kind !== 'eof'; tok = pp.next()) out.push(tok);
+    expect(out.map((t) => `${t.kind}:${t.text}`)).toEqual(['number:99']);
+  });
 });

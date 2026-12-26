@@ -122,12 +122,14 @@ Every diagnostic, with its code. The engine produces them all, except `engine.in
 | `ub.use_after_free` | During the run: using a pointer to a freed heap block (0.5) | [memory](memory.md#detected-errors) |
 | `ub.double_free` | During the run: freeing a heap block twice (0.5) | [memory](memory.md#detected-errors) |
 | `ub.invalid_free` | During the run: freeing a pointer that is not the start of a live heap block (0.5) | [memory](memory.md#detected-errors) |
+| `ub.incompatible_call` | During the run: calling a function through a function pointer cast to an incompatible function type (0.10, 1.0); carries `expected` and `actual` | [memory](memory.md#detected-errors) |
 | `ub.overlapping_copy` | During the run: a `<string.h>` copy whose source and destination overlap; carries `function` | [libc](libc.md#overlapping-copies) |
+| `ub.invalid_ctype` | During the run: a `<ctype.h>` call with an argument outside 0 to 255 and not `EOF` (0.10, 1.0); carries `function` and `value` | [libc](libc.md#ctype) |
 | `ub.format_mismatch` | During the run: a `printf` or `scanf` argument that does not match its conversion; carries `conversion` and `type` | [libc](libc.md#printf) |
 | `ub.format_missing_argument` | During the run: fewer `printf` or `scanf` arguments than conversions; carries `conversion` | [libc](libc.md#printf) |
 | `ub.format_invalid` | During the run: a malformed conversion in a format; carries `conversion` | [libc](libc.md#printf) |
 | `unsupported.conversion` | During the run: a valid C11 `printf` or `scanf` conversion outside the subset (`%n`, `%Lf`); carries `conversion` | [libc](libc.md#printf) |
-| `assert.failed` | During the run: a failed `assert` (1.0); carries `expression` | [libc](libc.md#assert) |
+| `assert.failed` | During the run: a failed `assert` (0.10, 1.0); carries `expression` | [libc](libc.md#assert) |
 | `limit.output` | During the run: a write that would take the program's output past its size limit; carries `limit`, the limit in bytes | [engine](engine.md#execution-model) |
 | `limit.source` | Before the run: the source, all files together, is larger than its limit; carries `limit` | [limits](limits.md#run-limits) |
 | `limit.include_depth` | Before the run: `#include`s nested deeper than the limit (1.0); carries `limit` | [limits](limits.md#run-limits) |

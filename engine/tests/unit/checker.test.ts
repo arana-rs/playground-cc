@@ -253,11 +253,81 @@ int main() {
     expect(code(`int f(int, ...);\n${main('return f(1, "a");')}`)).toBe('name.undefined_function');
   });
 
-  it('answers a function used as a value as a function pointer', () => {
-    expect(construct(`int g(void);\n${main('int x = g;')}`)).toBe('function_pointer');
+  it('checks function pointers, casts, variadic rejections, and cross-TU compatibility', () => {
+    expect(checkError(`int g(void);\n${main('int x = g;')}`)).toMatchObject({
+      code: 'type.incompatible_types',
+      args: { from: 'int (*)(void)', to: 'int' },
+    });
     expect(construct(`#include <stdio.h>\n${main('return printf == 0;')}`)).toBe(
-      'function_pointer',
+      'variadic_function',
     );
+    expect(construct(`#include <stdio.h>\n${main('return &printf == 0;')}`)).toBe(
+      'variadic_function',
+    );
+    expect(construct(main('int (*fp)(const char *, ...);'))).toBe('variadic_function');
+    expect(construct('typedef int (*VFn)(int, ...);')).toBe('variadic_function');
+
+    // Object <-> function pointer casts and assignments are rejected; NULL is allowed.
+    expect(checkError(`int g(void) { return 0; }\n${main('void *p = (void *)g;')}`)?.code).toBe(
+      'type.incompatible_types',
+    );
+    expect(
+      checkError(
+        `int g(void) { return 0; }\n${main('void *p = 0; int (*fp)(void) = (int (*)(void))p;')}`,
+      )?.code,
+    ).toBe('type.incompatible_types');
+    expect(
+      checkError(`int g(void) { return 0; }\n${main('void *p = 0; return p == g;')}`)?.code,
+    ).toBe('type.incompatible_types');
+    expect(
+      checkError(
+        `#include <stddef.h>\nint g(void) { return 0; }\n${main('int (*fp)(void) = NULL; return fp == g;')}`,
+      ),
+    ).toBeUndefined();
+    expect(
+      checkError(`int g(void) { return 0; }\n${main('return (int (*)(int))g != 0;')}`),
+    ).toBeUndefined();
+    expect(
+      checkError(
+        `#include <stdint.h>\nint g(void) { return 0; }\n${main('uintptr_t u = (uintptr_t)g; return u == 0;')}`,
+      ),
+    ).toBeUndefined();
+
+    // Pointer arithmetic, relational comparisons, subscripting, and assigning *fp are invalid.
+    expect(
+      checkError(`int g(void) { return 0; }\n${main('int (*fp)(void) = g; fp + 1;')}`)?.code,
+    ).toBe('type.invalid_operands');
+    expect(
+      checkError(`int g(void) { return 0; }\n${main('int (*fp)(void) = g; fp++;')}`)?.code,
+    ).toBe('type.invalid_operands');
+    expect(
+      checkError(`int g(void) { return 0; }\n${main('int (*fp)(void) = g; return fp < g;')}`)?.code,
+    ).toBe('type.invalid_operands');
+    expect(
+      checkError(`int g(void) { return 0; }\n${main('int (*fp)(void) = g; return fp[0]();')}`)
+        ?.code,
+    ).toBe('type.invalid_operands');
+    expect(
+      checkError(`int g(void) { return 0; }\n${main('int (*fp)(void) = g; *fp = g;')}`)?.code,
+    ).toBe('type.not_assignable');
+    expect(
+      checkError(`int g(void) { return 0; }\n${main('int (*fp)(void) = g; return sizeof(*fp);')}`)
+        ?.code,
+    ).toBe('type.invalid_sizeof');
+    expect(
+      checkError(`typedef int Fn(void);\nstruct S { Fn f; };\n${main('return 0;')}`)?.code,
+    ).toBe('type.function_member');
+    expect(
+      checkError(
+        `typedef int Fn(int);\nFn f;\nint f(int x) { return x; }\n${main('return f(1);')}`,
+      ),
+    ).toBeUndefined();
+    expect(checkError(`int g(int);\n${main('int (*fp)(int) = g; return fp(1);')}`)?.code).toBe(
+      'name.undefined_function',
+    );
+    expect(
+      checkError(`static int g(int);\n${main('int (*fp)(int) = g; return fp(1);')}`)?.code,
+    ).toBe('name.undefined_function');
   });
 
   it('checks returns', () => {
@@ -1189,6 +1259,24 @@ int main(void) {
         checkFilesError([
           { name: 'a.c', text: '#include <stdlib.h>\nint main(void) { return 0; }' },
           { name: 'b.c', text: 'int free = 1;' },
+        ]),
+      ).toBeUndefined();
+    });
+
+    it('checks cross-TU compatibility of function-pointer parameters', () => {
+      expect(
+        checkFilesError([
+          {
+            name: 'a.c',
+            text: 'int run(int (*cb)(const int *)); int main(void) { return run(0); }',
+          },
+          { name: 'b.c', text: 'int run(int (*cb)(int *)) { return cb == 0; }' },
+        ])?.code,
+      ).toBe('type.conflicting_types');
+      expect(
+        checkFilesError([
+          { name: 'a.c', text: 'int run(int cb(const int)); int main(void) { return run(0); }' },
+          { name: 'b.c', text: 'int run(int (*cb)(int)) { return cb == 0; }' },
         ]),
       ).toBeUndefined();
     });

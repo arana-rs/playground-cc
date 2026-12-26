@@ -1,0 +1,28 @@
+{
+  "output": "",
+  "diagnostic": {
+    "code": "ub.invalid_ctype",
+    "args": {
+      "function": "isalpha",
+      "value": -2
+    },
+    "range": {
+      "file": "main.c",
+      "start": { "line": 4, "column": 10 },
+      "end": { "line": 4, "column": 21 }
+    },
+    "stack": {
+      "frames": [
+        {
+          "function": "main",
+          "range": {
+            "file": "main.c",
+            "start": { "line": 4, "column": 10 },
+            "end": { "line": 4, "column": 21 }
+          }
+        }
+      ],
+      "total": 1
+    }
+  }
+}

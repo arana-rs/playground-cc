@@ -23,6 +23,7 @@ import {
   isVoid,
   maxOf,
   type ScalarType,
+  TIME_T_TYPE,
   type Type,
   unqualify,
 } from './types';
@@ -47,6 +48,8 @@ export interface LibraryCall {
   input: InputStream;
   /** Writes one byte of output, or stops with `limit.output`. */
   write(byte: number, range: Range): void;
+  /** Program execution steps since entering `main`, excluding pre-run and debug/view work. */
+  programSteps(): number;
 }
 
 /** A library function in progress; yields `'wait'` while blocked on `stdin`. */
@@ -1577,6 +1580,88 @@ export function* scanf(call: LibraryCall): Task {
     }
   }
   return assigned;
+}
+
+function checkCtypeArg(call: LibraryCall, name: string): number {
+  const raw = call.args[0]?.value as bigint;
+  if (raw !== -1n && (raw < 0n || raw > 255n)) {
+    fail('ub.invalid_ctype', call.range, { function: name, value: Number(raw) });
+  }
+  return Number(raw);
+}
+
+function makeCtypePredicate(
+  name: string,
+  test: (byte: number) => boolean,
+): (call: LibraryCall) => Task {
+  return function* (call: LibraryCall): Task {
+    yield* step(call);
+    const b = checkCtypeArg(call, name);
+    return b !== -1 && test(b) ? 1n : 0n;
+  };
+}
+
+const isAsciiUpper = (b: number) => b >= 0x41 && b <= 0x5a;
+const isAsciiLower = (b: number) => b >= 0x61 && b <= 0x7a;
+const isAsciiAlpha = (b: number) => isAsciiUpper(b) || isAsciiLower(b);
+const isAsciiDigit = (b: number) => b >= 0x30 && b <= 0x39;
+const isAsciiAlnum = (b: number) => isAsciiAlpha(b) || isAsciiDigit(b);
+
+export const isalpha = makeCtypePredicate('isalpha', isAsciiAlpha);
+export const isdigit = makeCtypePredicate('isdigit', isAsciiDigit);
+export const isalnum = makeCtypePredicate('isalnum', isAsciiAlnum);
+export const isspace = makeCtypePredicate('isspace', isSpaceByte);
+export const isupper = makeCtypePredicate('isupper', isAsciiUpper);
+export const islower = makeCtypePredicate('islower', isAsciiLower);
+export const ispunct = makeCtypePredicate(
+  'ispunct',
+  (b) => b >= 0x21 && b <= 0x7e && !isAsciiAlnum(b),
+);
+export const isxdigit = makeCtypePredicate(
+  'isxdigit',
+  (b) => isAsciiDigit(b) || (b >= 0x41 && b <= 0x46) || (b >= 0x61 && b <= 0x66),
+);
+export const iscntrl = makeCtypePredicate('iscntrl', (b) => b <= 0x1f || b === 0x7f);
+export const isprint = makeCtypePredicate('isprint', (b) => b >= 0x20 && b <= 0x7e);
+export const isgraph = makeCtypePredicate('isgraph', (b) => b >= 0x21 && b <= 0x7e);
+
+/** `toupper`: converts ASCII lowercase to uppercase; `EOF` and other bytes pass through. */
+export function* toupper(call: LibraryCall): Task {
+  yield* step(call);
+  const b = checkCtypeArg(call, 'toupper');
+  return b === -1 ? -1n : isAsciiLower(b) ? BigInt(b - 0x20) : BigInt(b);
+}
+
+/** `tolower`: converts ASCII uppercase to lowercase; `EOF` and other bytes pass through. */
+export function* tolower(call: LibraryCall): Task {
+  yield* step(call);
+  const b = checkCtypeArg(call, 'tolower');
+  return b === -1 ? -1n : isAsciiUpper(b) ? BigInt(b + 0x20) : BigInt(b);
+}
+
+/** `time`: always returns 0, writing 0 through `tloc` when non-null (design/libc.md#determinism). */
+export function* time(call: LibraryCall): Task {
+  const ptr = call.args[0]?.value as PointerValue;
+  const argRange = call.ranges[0] ?? call.range;
+  yield* step(call);
+  if (ptr.block !== null || ptr.invalid || ptr.fn !== undefined) {
+    call.memory.writeScalar(ptr, TIME_T_TYPE, 0n, argRange);
+  }
+  return 0n;
+}
+
+/** `clock`: returns steps executed since entering `main` (design/libc.md#determinism). */
+export function* clock(call: LibraryCall): Task {
+  yield* step(call);
+  return BigInt(call.programSteps());
+}
+
+/** `difftime`: exact `time_t` difference converted to `double` without signed overflow. */
+export function* difftime(call: LibraryCall): Task {
+  const t1 = call.args[0]?.value as bigint;
+  const t0 = call.args[1]?.value as bigint;
+  yield* step(call);
+  return Number(t1 - t0);
 }
 
 /** UTF-8 bytes as text; when they are not valid UTF-8, each byte past ASCII is U+FFFD. */

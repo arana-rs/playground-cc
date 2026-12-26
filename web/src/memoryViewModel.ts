@@ -60,6 +60,7 @@ function pointerSignature(pointer: MemoryPointerTarget | undefined): string {
   if (pointer === undefined) return 'none';
   if (pointer.kind === 'null') return 'null';
   if (pointer.kind === 'invalid') return 'invalid';
+  if (pointer.kind === 'function') return `fn:${pointer.name}`;
   return `block:${pointer.blockId}:${pointer.offset}:${pointer.pastEnd ? 1 : 0}`;
 }
 

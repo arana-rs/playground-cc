@@ -1,0 +1,27 @@
+{
+  "output": "",
+  "diagnostic": {
+    "code": "assert.failed",
+    "args": {
+      "expression": "VAL == 0"
+    },
+    "range": {
+      "file": "main.c",
+      "start": { "line": 5, "column": 3 },
+      "end": { "line": 5, "column": 19 }
+    },
+    "stack": {
+      "frames": [
+        {
+          "function": "main",
+          "range": {
+            "file": "main.c",
+            "start": { "line": 5, "column": 3 },
+            "end": { "line": 5, "column": 19 }
+          }
+        }
+      ],
+      "total": 1
+    }
+  }
+}

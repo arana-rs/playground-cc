@@ -101,19 +101,6 @@ function unsupported(construct: string, range: Range): DiagnosticError {
   return new DiagnosticError({ code: 'unsupported.construct', args: { construct }, range });
 }
 
-function hasFunctionPointer(parts: readonly DeclaratorPart[], inParamOrTypeName: boolean): boolean {
-  for (let i = 0; i < parts.length; i++) {
-    const part = parts[i] as DeclaratorPart;
-    if (part.kind === 'function') {
-      if (inParamOrTypeName) return true;
-      for (let j = 0; j < i; j++) {
-        if (parts[j]?.kind === 'pointer') return true;
-      }
-    }
-  }
-  return false;
-}
-
 function drain<T>(generator: Generator<void, T, void>): T {
   for (;;) {
     const result = generator.next();
@@ -549,9 +536,6 @@ export class Parser {
         }
         const declStart = this.#peek();
         const decl = (yield* this.#declarator(false)) as Declarator;
-        if (hasFunctionPointer(decl.parts, false)) {
-          throw unsupported('function_pointer', span(typeName.range, decl.range));
-        }
         if (this.#is(':')) {
           yield* this.#take();
           const width = yield* this.#conditional();
@@ -666,9 +650,6 @@ export class Parser {
     }
     const whole =
       declarator.parts.length > 0 ? span(typeName.range, declarator.range) : typeName.range;
-    if (hasFunctionPointer(declarator.parts, true)) {
-      throw unsupported('function_pointer', whole);
-    }
     return {
       kind: 'type_name',
       specifier: typeName.specifier,
@@ -721,9 +702,6 @@ export class Parser {
     const declarators: Declarator[] = [];
     for (;;) {
       const declarator = (yield* this.#declarator(false)) as Declarator;
-      if (hasFunctionPointer(declarator.parts, false)) {
-        throw unsupported('function_pointer', span(start.range, declarator.range));
-      }
       const firstPart = declarator.parts[0];
       if (firstPart?.kind === 'function' && declarators.length === 0 && this.#is('{')) {
         if (storage === 'typedef') {
@@ -915,9 +893,6 @@ export class Parser {
     const typeRange =
       declarator.parts.length > 0 ? span(typeName.range, declarator.range) : typeName.range;
     const range = declarator.name === undefined ? typeRange : span(start.range, declarator.range);
-    if (hasFunctionPointer(declarator.parts, true)) {
-      throw unsupported('function_pointer', range);
-    }
     return yield* this.#node({
       type: {
         kind: 'type_name',
@@ -1451,6 +1426,24 @@ export class Parser {
     });
   }
 
+  *#assertFail(): Gen<Expression> {
+    const start = yield* this.#take();
+    this.#enter(start.range);
+    yield* this.#expect('(');
+    const tok = this.#peek();
+    if (tok.kind !== 'string') {
+      throw syntaxError('syntax.expected_string', tok.range);
+    }
+    yield* this.#take();
+    const close = yield* this.#expect(')');
+    this.#leave();
+    return yield* this.#node({
+      kind: 'assert_fail',
+      expression: tok.bytes,
+      range: span(start.range, close.range),
+    });
+  }
+
   *#primary(): Gen<Expression> {
     if (this.#debug) {
       const prefixLen = this.#scopedPrefixTokens(0);
@@ -1504,6 +1497,9 @@ export class Parser {
       case 'identifier':
         if (token.name === 'offsetof' && this.#hasOffsetof && this.#is('(', 1)) {
           return yield* this.#offsetof();
+        }
+        if (token.name === '__playground_assert_fail' && this.#is('(', 1)) {
+          return yield* this.#assertFail();
         }
         yield* this.#take();
         return yield* this.#node({ kind: 'name', name: token.name, range: token.range });

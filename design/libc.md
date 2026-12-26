@@ -16,13 +16,13 @@ The subset of the C11 standard library the engine provides, and how it behaves. 
 | 0.3 | `<string.h>` | `strlen`, `strcpy`, `strncpy`, `strcat`, `strncat`, `strcmp`, `strncmp`, `strchr`, `strrchr`, `strstr`, `memcpy`, `memmove`, `memset`, `memcmp`, `size_t`, `NULL` |
 | 0.4 | `<stdio.h>` | `scanf`, `getchar`, `fgets` with `stdin` ([input](#input)) |
 | 0.5 | `<stdlib.h>` | `malloc`, `calloc`, `realloc`, `free` ([heap](#heap)) |
-| 0.10 (1.0) | `<math.h>` | `sqrt`, `cbrt`, `pow`, `exp`, `exp2`, `log`, `log2`, `log10`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`, `tanh`, `floor`, `ceil`, `round`, `trunc`, `fabs`, `fmod`, `hypot`, `fmin`, `fmax`, their `float` versions (`sqrtf`…), `isnan`, `isinf`, `NAN`, `INFINITY` ([math](#math)) |
+| 0.10 (1.0) | `<math.h>` | `sqrt`, `cbrt`, `pow`, `exp`, `exp2`, `log`, `log2`, `log10`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`, `tanh`, `floor`, `ceil`, `round`, `trunc`, `fabs`, `fmod`, `hypot`, `fmin`, `fmax`, their `float` versions (`sqrtf`…), `isnan`, `isinf`, `NAN`, `INFINITY`, `HUGE_VAL`, `HUGE_VALF` ([math](#math)) |
 | 0.10 (1.0) | `<stdlib.h>` | `qsort`, `bsearch`, `atoi`, `atol`, `atof`, `strtol`, `strtoul`, `strtod`, `abs`, `labs`, `llabs`, `rand`, `srand`, `RAND_MAX` |
-| 0.10 (1.0) | `<ctype.h>` | `isalpha`, `isdigit`, `isalnum`, `isspace`, `isupper`, `islower`, `ispunct`, `isxdigit`, `iscntrl`, `isprint`, `isgraph`, `toupper`, `tolower` |
-| 0.10 (1.0) | `<time.h>` | `time`, `clock`, `difftime`, `CLOCKS_PER_SEC` ([determinism](#determinism)) |
-| 0.10 (1.0) | `<assert.h>` | `assert`, honoring `NDEBUG` |
+| 0.10 (1.0) | `<ctype.h>` | `isalpha`, `isdigit`, `isalnum`, `isspace`, `isupper`, `islower`, `ispunct`, `isxdigit`, `iscntrl`, `isprint`, `isgraph`, `toupper`, `tolower` ([ctype](#ctype)) |
+| 0.10 (1.0) | `<time.h>` | `time`, `clock`, `difftime`, `CLOCKS_PER_SEC`, `time_t`, `clock_t`, `size_t`, `NULL` ([determinism](#determinism)) |
+| 0.10 (1.0) | `<assert.h>` | `assert`, honoring `NDEBUG` ([assert](#assert)) |
 
-- **Outside the subset**, before the run: a C11 standard header the subset does not have yet, or any other system header (`<unistd.h>`, `<pthread.h>`), stops with `unsupported.header`; a call to a C11 standard library function outside the subset stops with `unsupported.function` ([errors](errors.md)), whether or not its header was included: the engine knows every C11 library name, so this comes before the undeclared-function error. A function the program defines is its own, whatever its name. One it only declares is the library's: a subset function declared with its type works without its header, and any other C11 library function stops with `unsupported.function` at its first call.
+- **Outside the subset**, before the run: a C11 standard header the subset does not have yet, or any other system header (`<unistd.h>`, `<pthread.h>`), stops with `unsupported.header`; a call to a C11 standard library function outside the subset stops with `unsupported.function` ([errors](errors.md)), whether or not its header was included: the engine knows every C11 library name, so this comes before the undeclared-function error. A function the program defines is its own, whatever its name. One it only declares is the library's: a subset function declared with its type works without its header, and any other C11 library function stops with `unsupported.function` at its first call. Subset macros (`assert`, `isnan`, `isinf` from 0.10) have no library linkage, so using one without its header reports `name.undeclared`, as GCC does.
 - **Files** (planned): `fopen` and the other file functions over an in-browser file system. Until then `stdout` is the only output stream and `stdin` the only input stream, read by `scanf`, `getchar` and `fgets`.
 
 ## printf
@@ -59,7 +59,13 @@ The subset of the C11 standard library the engine provides, and how it behaves. 
 ## Conversions and overflow
 
 - `abs(INT_MIN)`, `labs(LONG_MIN)` and `llabs(LLONG_MIN)` stop with `ub.signed_overflow` (0.10, 1.0).
-- `strtol` and `strtoul` return their type's limit on overflow, and `strtod` returns `HUGE_VAL`, as C11 says; `<errno.h>` is not in the subset, so `ERANGE` cannot be read.
+- `atoi(s)` is `(int)strtol(s, NULL, 10)`, `atol(s)` is `strtol(s, NULL, 10)` and `atof(s)` is `strtod(s, NULL)`, matching glibc without an extra overflow diagnostic (0.10, 1.0).
+- `strtol` and `strtoul` accept `base` 0 or 2 to 36 and return their type's limit on overflow; for a `base` outside 0 and 2 to 36 they return 0 and leave `*endptr` unchanged, as in glibc. `strtod` accepts C11 decimal, hexadecimal floating-point, `inf`/`infinity` and `nan`/`nan(...)` forms (case-insensitive) and returns `±HUGE_VAL` on overflow; `<errno.h>` is not in the subset, so `ERANGE` cannot be read.
+
+## ctype
+
+- Every `<ctype.h>` function (0.10, 1.0) operates under the C locale (ASCII). Passing an `int` outside 0 to 255 and not `EOF` (such as a negative signed `char`) is undefined behavior in C11 and stops with `ub.invalid_ctype`, carrying `function` and `value`.
+- Classification predicates (`isalpha`, `isdigit`…) return `1` or `0`; C11 leaves the exact nonzero value unspecified, so a program whose output depends on a specific nonzero value is outside the GCC guarantee.
 
 ## Heap
 
@@ -69,16 +75,17 @@ The heap rules are in [memory](memory.md#the-stack-and-the-heap); these function
 
 ## Math
 
-- `sqrt`, `floor`, `ceil`, `round`, `trunc`, `fabs`, `fmod`, `fmin` and `fmax` have exactly defined results and match glibc bit for bit.
-- The transcendental functions (`sin`, `exp`, `pow`…) are a TypeScript port of musl's (MIT), never JavaScript's `Math`, whose accuracy the ECMAScript standard leaves to each browser: so every browser gives the same bits. They can differ from glibc in the last bit; a program whose output depends on that bit is outside the GCC guarantee, and the oracle tests print them with fewer digits.
+- `NAN` and `INFINITY` have type `float`, `HUGE_VAL` has type `double` (`+inf`) and `HUGE_VALF` has type `float` (`+inf`), matching LP64 glibc and usable in constant expressions and static initializers. `isnan(x)` and `isinf(x)` are type-generic macros accepting `float` or `double` (non-floating arguments stop before the run with `type.argument_type`) and returning `int`: `isnan` returns `1` or `0`; `isinf` returns `1` for `+inf`, `-1` for `-inf` and `0` otherwise, as in glibc.
+- `sqrt`, `floor`, `ceil`, `round`, `trunc`, `fabs`, `fmod`, `fmin` and `fmax` (and their `float` versions) have exactly defined results and match glibc bit for bit.
+- The remaining functions (`cbrt`, `hypot`, `sin`, `exp`, `pow`… and their `float` versions) are a TypeScript port of musl's (MIT), never JavaScript's `Math`, whose accuracy the ECMAScript standard leaves to each browser: so every browser gives the same bits. They can differ from glibc in the last bit; a program whose output depends on that bit is outside the GCC guarantee, and the oracle tests print them with fewer digits.
 
 ## Determinism
 
 The library never reads the real clock or real randomness ([principles](README.md#principles)).
-- **`rand`** reproduces glibc's generator, written from its published algorithm rather than ported from glibc's source (the additive feedback generator behind `rand`, `RAND_MAX` 2147483647, seed 1 until `srand`), so a seed gives the same sequence as glibc.
-- **`time`** always returns 0, and stores it through its argument when that is not null, so `srand(time(NULL))` always gives the same sequence. **`clock`** returns the steps the program has executed so far, not those before the run ([engine](engine.md#before-the-run)), one step counting as one microsecond (`CLOCKS_PER_SEC` is 1000000, as in glibc). Their output is deterministic instead of matching a native run, so both are outside the GCC guarantee.
-- **`qsort`** is a stable merge sort. Its scratch buffer, the array's size in bytes, is charged to the stack size for the length of the call, though it is not a variable and nothing shows it; when it does not fit, the call stops with `limit.stack` before the buffer is made ([memory](memory.md#the-stack-and-the-heap)). The order of equal elements is unspecified in C11, so a program whose output depends on it is outside the GCC guarantee.
+- **`rand`** reproduces glibc's generator, written from its published algorithm rather than ported from glibc's source (the additive feedback generator behind `rand`, `RAND_MAX` 2147483647, seed 1 until `srand`, with `srand(0)` seeding 1 as in glibc), with isolated state per run, so a seed gives the same sequence as glibc.
+- **`<time.h>`**: `time_t` and `clock_t` are `long`, `size_t` is `unsigned long`, and `CLOCKS_PER_SEC` is `1000000L`, as on LP64 glibc. **`time`** always returns 0, and stores it through its argument when that is not null, so `srand(time(NULL))` always gives the same sequence. **`clock`** returns the steps the program has executed since entering `main`, excluding steps before the run ([engine](engine.md#before-the-run)) and charging nothing for debugger or memory-view overhead, one step counting as one microsecond. Their output is deterministic instead of matching a native run, so both are outside the GCC guarantee. **`difftime`** computes the exact difference of its two `time_t` arguments before converting to `double`, with no signed `long` overflow.
+- **`qsort` and `bsearch`**: both validate that `compar` is a valid compatible function pointer and that `base` (and `key` for `bsearch`) is a non-null pointer to a live block even when `nmemb` or `size` is 0, matching C11 7.1.4p1 and GCC UBSan (stopping with `ub.null_dereference`, `ub.invalid_pointer`, `ub.dangling_pointer`, `ub.use_after_free` or `ub.incompatible_call`). When `nmemb > 0` and `size > 0`, they check up front that `[base, base + nmemb * size)` fits in `base`'s block without overflow (and is writable for `qsort`). Each `compar` invocation runs as a normal call frame under the run's step budget and stack limit. `qsort` is a stable merge sort whose element moves copy raw byte cells (preserving pointer provenance and unwritten struct padding) and whose scratch buffer, the array's size in bytes, is charged to the stack size for the length of the call, though it is not a variable and nothing shows it; when it does not fit, the call stops with `limit.stack` before the buffer is made ([memory](memory.md#the-stack-and-the-heap)). The order of equal elements is unspecified in C11, so a program whose output depends on it is outside the GCC guarantee.
 
 ## assert
 
-A failed `assert` (0.10, 1.0) stops the program with `assert.failed`, carrying `expression`, the expression as written in the source.
+`<assert.h>` has no include guard: each `#include <assert.h>` redefines `assert` according to whether `NDEBUG` is defined at that point (`((void)0)` when defined; an active scalar check of type `void` when undefined). A failed `assert` (0.10, 1.0) stops the program with `assert.failed`, carrying `expression`, the C11 `#expr` stringization of the argument as written (before expanding macros inside it), cut at the text length limit with `…` ([limits](limits.md#run-limits)).

@@ -1,0 +1,25 @@
+{
+  "output": "",
+  "diagnostic": {
+    "code": "ub.invalid_pointer",
+    "args": {},
+    "range": {
+      "file": "main.c",
+      "start": { "line": 9, "column": 10 },
+      "end": { "line": 9, "column": 15 }
+    },
+    "stack": {
+      "frames": [
+        {
+          "function": "main",
+          "range": {
+            "file": "main.c",
+            "start": { "line": 9, "column": 10 },
+            "end": { "line": 9, "column": 15 }
+          }
+        }
+      ],
+      "total": 1
+    }
+  }
+}

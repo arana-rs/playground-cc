@@ -1,0 +1,28 @@
+{
+  "output": "",
+  "diagnostic": {
+    "code": "ub.incompatible_call",
+    "args": {
+      "expected": "int (int)",
+      "actual": "int (int, int)"
+    },
+    "range": {
+      "file": "main.c",
+      "start": { "line": 7, "column": 10 },
+      "end": { "line": 7, "column": 18 }
+    },
+    "stack": {
+      "frames": [
+        {
+          "function": "main",
+          "range": {
+            "file": "main.c",
+            "start": { "line": 7, "column": 10 },
+            "end": { "line": 7, "column": 18 }
+          }
+        }
+      ],
+      "total": 1
+    }
+  }
+}

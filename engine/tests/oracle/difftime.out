@@ -1,0 +1,9 @@
+sizes 8 8 8
+cps 1000000 null 1
+normal 0x1.2cp+6
+neg -0x1.2cp+6
+zero 0x0p+0
+fp 0x1.cp+2
+maxmin 0x1p+64
+minmax -0x1p+64
+round 0x1p+1

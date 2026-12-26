@@ -22,6 +22,7 @@ import {
   isPointer,
   isRecord,
   isSigned,
+  pointerType,
   sizeOf,
   sizeOfBig,
   type Type,
@@ -295,12 +296,15 @@ export function formatScalarValue(
     if (format === 'a') {
       return { kind: 'int', text: formatAddress(addr) };
     }
+    const isFn = ptr.fn !== undefined && !ptr.invalid;
+    const isNull = ptr.block === null && !ptr.invalid && ptr.fn === undefined;
     return {
       kind: 'pointer',
       type: cutText(formatType(type), limits.text),
       address: formatAddress(addr),
-      ...(ptr.block === null && !ptr.invalid && { null: true }),
+      ...(isNull && { null: true }),
       ...(ptr.invalid && { invalid: true }),
+      ...(isFn && { fn: cutText(ptr.fn.name, limits.text) }),
     };
   }
 
@@ -459,6 +463,7 @@ export function debugValuesEqual(a: DebugValue, b: DebugValue): boolean {
         a.address === b.address &&
         a.null === b.null &&
         a.invalid === b.invalid &&
+        a.fn === b.fn &&
         a.string === b.string &&
         a.stringTruncated === b.stringTruncated
       );
@@ -849,6 +854,20 @@ export function formatRuntimeValue(
   if (budget.remaining <= 0) return { value: { kind: 'truncated' }, truncated: true };
   if (type.kind === 'scalar' && type.base === 'void') {
     return { value: { kind: 'void' }, truncated: false };
+  }
+  if (type.kind === 'function') {
+    if (value === undefined || isUnwrittenValue(value)) {
+      budget.remaining--;
+      return { value: { kind: 'unwritten' }, truncated: false };
+    }
+    return formatPointerValue(
+      value as PointerValue,
+      pointerType(type),
+      memory,
+      budget,
+      limits,
+      format,
+    );
   }
   if (isPointer(type)) {
     if (value === undefined || isUnwrittenValue(value)) {

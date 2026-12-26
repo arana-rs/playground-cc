@@ -20,6 +20,9 @@ export function formatDebugValue(value: DebugValue): string {
       if (value.string !== undefined) {
         return `${value.address} "${value.string}"${value.stringTruncated ? '...' : ''}`;
       }
+      if (value.fn !== undefined) {
+        return `(${value.type}) ${value.address} <${value.fn}>`;
+      }
       return `(${value.type}) ${value.address}`;
     case 'string':
       return `"${value.text}"${value.truncated ? '...' : ''}`;

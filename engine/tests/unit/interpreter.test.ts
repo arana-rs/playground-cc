@@ -18,7 +18,7 @@ function run(
   text: string,
   limits: Partial<Limits> = {},
   slice = 1000,
-): { status?: number; diagnostic?: Diagnostic; steps: number } {
+): { status?: number; diagnostic?: Diagnostic; steps: number; output: string } {
   const steps = new Steps(Number.MAX_SAFE_INTEGER);
   const lexer = new Lexer(new SourceFile('main.c', text), steps);
   const parser = new Parser(new TokenStream(new Preprocessor(lexer, steps), steps), steps, 256);
@@ -31,14 +31,27 @@ function run(
   if (!program.done) throw new Error('the checker paused');
   const runSteps = new Steps(limits.steps ?? LIMITS.steps);
   const interpreter = new Interpreter(program.value, runSteps, { ...LIMITS, ...limits });
+  const chunks: number[] = [];
   try {
     for (;;) {
       const status = interpreter.advance(runSteps.used + slice);
-      if (status !== undefined) return { status, steps: runSteps.used };
+      for (const byte of interpreter.takeOutput()) chunks.push(byte);
+      if (status !== undefined) {
+        return {
+          status,
+          steps: runSteps.used,
+          output: new TextDecoder().decode(Uint8Array.from(chunks)),
+        };
+      }
     }
   } catch (error) {
     if (!(error instanceof DiagnosticError)) throw error;
-    return { diagnostic: error.diagnostic, steps: runSteps.used };
+    for (const byte of interpreter.takeOutput()) chunks.push(byte);
+    return {
+      diagnostic: error.diagnostic,
+      steps: runSteps.used,
+      output: new TextDecoder().decode(Uint8Array.from(chunks)),
+    };
   }
 }
 
@@ -714,5 +727,164 @@ describe('Undefined behavior', () => {
       3,
     );
     expect(out.diagnostic?.code).toBe('limit.steps');
+  });
+
+  it('executes 0.10 function pointers with deterministic addresses, provenance, library targets, and UB checks', () => {
+    // Deterministic code addresses starting at 0x200000, 16 bytes apart.
+    expect(
+      run(
+        `#include <stdio.h>
+        #include <stdint.h>
+        int first(void) { return 1; }
+        int second(void) { return 2; }
+        int main(void) {
+          printf("0x%lx 0x%lx\\n", (unsigned long)(uintptr_t)first, (unsigned long)(uintptr_t)second);
+          return 0;
+        }`,
+      ).output,
+    ).toBe('0x200000 0x200010\n');
+
+    // Byte-by-byte provenance preserved via memcpy and unsigned char loop.
+    expect(
+      status(`
+        #include <string.h>
+        int add1(int x) { return x + 1; }
+        int main(void) {
+          int (*src)(int) = add1;
+          int (*dst)(int);
+          memcpy(&dst, &src, sizeof(dst));
+          int (*dst2)(int);
+          unsigned char *s = (unsigned char *)&dst;
+          unsigned char *d = (unsigned char *)&dst2;
+          for (int i = 0; i < 8; i++) d[i] = s[i];
+          return dst2(41);
+        }
+      `),
+    ).toBe(42);
+
+    // Corrupted function pointer stops with ub.invalid_pointer.
+    expect(
+      ub(`
+        int add1(int x) { return x + 1; }
+        int main(void) {
+          int (*fp)(int) = add1;
+          unsigned char *b = (unsigned char *)&fp;
+          b[0] = 0;
+          return fp(1);
+        }
+      `)?.code,
+    ).toBe('ub.invalid_pointer');
+
+    // Smuggling a function pointer into an object pointer via memcpy fails on use and free.
+    expect(
+      ub(`
+        #include <string.h>
+        int add1(int x) { return x + 1; }
+        int main(void) {
+          int (*fp)(int) = add1;
+          int *p;
+          memcpy(&p, &fp, sizeof(p));
+          return *p;
+        }
+      `)?.code,
+    ).toBe('ub.invalid_pointer');
+    expect(
+      ub(`
+        #include <stdlib.h>
+        #include <string.h>
+        int add1(int x) { return x + 1; }
+        int main(void) {
+          int (*fp)(int) = add1;
+          void *p;
+          memcpy(&p, &fp, sizeof(p));
+          free(p);
+          return 0;
+        }
+      `)?.code,
+    ).toBe('ub.invalid_free');
+
+    // Smuggling an object pointer into a function pointer via memcpy fails with ub.invalid_pointer.
+    expect(
+      ub(`
+        #include <string.h>
+        int main(void) {
+          int x = 1;
+          int *p = &x;
+          int (*fp)(int);
+          memcpy(&fp, &p, sizeof(fp));
+          return fp(1);
+        }
+      `)?.code,
+    ).toBe('ub.invalid_pointer');
+
+    // Calling NULL stops with ub.null_dereference.
+    expect(ub('int main(void) { int (*fp)(void) = 0; return fp(); }')?.code).toBe(
+      'ub.null_dereference',
+    );
+
+    // Calling through an incompatible function-pointer cast stops with ub.incompatible_call.
+    expect(
+      ub(`
+        int add(int a, int b) { return a + b; }
+        int main(void) {
+          int (*wrong)(int) = (int (*)(int))add;
+          return wrong(5);
+        }
+      `),
+    ).toMatchObject({
+      code: 'ub.incompatible_call',
+      args: { expected: 'int (int)', actual: 'int (int, int)' },
+    });
+
+    // Casting to another function-pointer type and back succeeds.
+    expect(
+      status(`
+        int mul2(int x) { return x * 2; }
+        int main(void) {
+          void (*raw)(void) = (void (*)(void))mul2;
+          int (*ok)(int) = (int (*)(int))raw;
+          return ok(21);
+        }
+      `),
+    ).toBe(42);
+
+    // Unsequenced callee and argument triggers ub.unsequenced.
+    expect(
+      ub(`
+        int id(int x) { return x; }
+        int main(void) {
+          int (*ops[2])(int) = { id, id };
+          int i = 0;
+          return ops[i++](i);
+        }
+      `),
+    ).toMatchObject({ code: 'ub.unsequenced', args: { name: 'i' } });
+
+    // Non-variadic subset library functions called through function pointers.
+    const lib = run(`
+      #include <stdlib.h>
+      #include <string.h>
+      #include <stdio.h>
+      int main(void) {
+        size_t (*len_fn)(const char *) = strlen;
+        int (*cmp_fn)(const char *, const char *) = &strcmp;
+        int (*put_fn)(int) = putchar;
+        void *(*alloc_fn)(size_t) = malloc;
+        void (*free_fn)(void *) = free;
+        void (*exit_fn)(int) = exit;
+        char *buf = alloc_fn(4);
+        buf[0] = 'o';
+        buf[1] = 'k';
+        buf[2] = '\\0';
+        put_fn(buf[0]);
+        put_fn(buf[1]);
+        int ok = len_fn(buf) == 2 && cmp_fn(buf, "ok") == 0;
+        free_fn(buf);
+        exit_fn(ok ? 7 : 1);
+        return 0;
+      }
+    `);
+    expect(lib.output).toBe('ok');
+    expect(lib.status).toBe(7);
   });
 });

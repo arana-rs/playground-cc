@@ -1,6 +1,7 @@
 // Block-based memory model with lazy 4 KiB pages, per-byte initialization and pointer
 // provenance, deterministic x86-64-like addresses, heap allocations, and memory UB detection
 // (design/memory.md).
+import type { FunctionSymbol } from './checker';
 import { type Diagnostic, DiagnosticError, type Range } from './diagnostic';
 import { LIMITS } from './limits';
 import {
@@ -35,6 +36,7 @@ export interface PointerValue {
   readonly offset: bigint;
   readonly address: bigint;
   readonly invalid?: boolean;
+  readonly fn?: FunctionSymbol;
 }
 
 export interface ByteProvenance {
@@ -424,7 +426,7 @@ export class Memory {
    * block for a valid start-of-block pointer, or stops with `ub.double_free` / `ub.invalid_free`.
    */
   checkHeapFree(ptr: PointerValue, range: Range): Block | null {
-    if (ptr.invalid) fail('ub.invalid_free', range);
+    if (ptr.invalid || ptr.fn !== undefined) fail('ub.invalid_free', range);
     if (ptr.block === null) return null;
     if (ptr.block.kind !== 'heap' || ptr.offset !== 0n) {
       fail('ub.invalid_free', range, {}, ptr.block);
@@ -586,6 +588,11 @@ export class Memory {
     return { kind: 'pointer', block, offset, address: block.address + offset };
   }
 
+  /** Creates a pointer targeting a function at its deterministic code address. */
+  functionPointer(fn: FunctionSymbol, address: bigint): PointerValue {
+    return { kind: 'pointer', block: null, offset: 0n, address, fn };
+  }
+
   /** Allocates an ephemeral read-only local block holding raw cells (for temporary rvalue array decay). */
   allocTemp(cells: readonly RawCell[]): Block {
     const address = alignUp(this.#heapCursor, 16);
@@ -604,7 +611,7 @@ export class Memory {
 
   /** Checks that `ptr` is valid, non-null, and refers to a live block. */
   checkUse(ptr: PointerValue, range: Range): Block {
-    if (ptr.invalid) fail('ub.invalid_pointer', range);
+    if (ptr.invalid || ptr.fn !== undefined) fail('ub.invalid_pointer', range);
     if (ptr.block === null) fail('ub.null_dereference', range);
     if (!ptr.block.alive) {
       if (ptr.block.kind === 'heap') fail('ub.use_after_free', range, {}, ptr.block);
@@ -620,7 +627,7 @@ export class Memory {
 
   /** Adds `byteDelta` to `ptr`, enforcing C11 one-past-end rules and null+0 exception. */
   pointerAdd(ptr: PointerValue, byteDelta: bigint, range: Range): PointerValue {
-    if (ptr.invalid) fail('ub.invalid_pointer', range);
+    if (ptr.invalid || ptr.fn !== undefined) fail('ub.invalid_pointer', range);
     if (ptr.block === null) {
       if (byteDelta === 0n) return NULL_POINTER;
       fail('ub.null_dereference', range);
@@ -880,7 +887,7 @@ export class Memory {
     write: boolean,
     isConst = false,
   ): DebugMemoryError | undefined {
-    if (pointer.invalid) return { code: 'ub.invalid_pointer' };
+    if (pointer.invalid || pointer.fn !== undefined) return { code: 'ub.invalid_pointer' };
     if (pointer.block === null) return { code: 'ub.null_dereference' };
     const block = pointer.block;
     if (!block.alive) {
@@ -949,7 +956,8 @@ function sameProvenanceTarget(a: PointerValue, b: PointerValue): boolean {
     a.block === b.block &&
     a.offset === b.offset &&
     a.address === b.address &&
-    Boolean(a.invalid) === Boolean(b.invalid)
+    Boolean(a.invalid) === Boolean(b.invalid) &&
+    a.fn === b.fn
   );
 }
 

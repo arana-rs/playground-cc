@@ -363,5 +363,102 @@ int main(void) {
       expect(replayed.location).toEqual(savedLocation);
       expect(replayed.memory).toEqual(savedMemory);
     });
+
+    it('snapshots external, file-scope static, library, null, and corrupted function pointers', () => {
+      const fpFiles = [
+        {
+          name: 'helper.c',
+          text: [
+            'int add(int a, int b) { return a + b; }',
+            'static int secret(int a, int b) { return a * b; }',
+            'int (*get_secret(void))(int, int) { return secret; }',
+          ].join('\n'),
+        },
+        {
+          name: 'main.c',
+          text: [
+            '#include <stdlib.h>',
+            '#include <string.h>',
+            'typedef int (*BinOp)(int, int);',
+            'extern int add(int, int);',
+            'extern BinOp get_secret(void);',
+            'static BinOp g_fn = add;',
+            'int main(void) {',
+            '  BinOp fp = add;',
+            '  BinOp sec = get_secret();',
+            '  size_t (*lib)(const char *) = strlen;',
+            '  BinOp nul = NULL;',
+            '  BinOp bad = add;',
+            '  ((unsigned char *)&bad)[0] = 0;',
+            '  BinOp *hp = malloc(sizeof(BinOp));',
+            '  *hp = add;',
+            '  free(hp);',
+            '  return fp(1, 2) + sec(2, 3) + (int)lib("a") + (nul == NULL) + (bad != NULL) + (g_fn != NULL);',
+            '}',
+          ].join('\n'),
+        },
+      ];
+      const session = new MemoryViewSession({ files: fpFiles });
+      let paused = advanceUntilStop(session) as PausedResult;
+      while (paused.pauseState.kind === 'running' && paused.location?.start.line !== 16) {
+        paused = stepToPause(session);
+      }
+
+      expect(paused.location?.start.line).toBe(16);
+
+      const globalFn = paused.memory.staticData.blocks
+        .find((b) => b.name === 'main.c::g_fn')
+        ?.boxes.find((b) => b.label === 'main.c::g_fn');
+      expect(globalFn).toMatchObject({
+        value: 'add',
+        type: 'BinOp',
+        pointer: { kind: 'function', name: 'add' },
+      });
+
+      const fpBox = findStackBox(paused.memory, 'fp');
+      expect(fpBox).toMatchObject({
+        value: 'add',
+        type: 'BinOp',
+        pointer: { kind: 'function', name: 'add' },
+      });
+
+      const secBox = findStackBox(paused.memory, 'sec');
+      expect(secBox).toMatchObject({
+        value: 'helper.c::secret',
+        type: 'BinOp',
+        pointer: { kind: 'function', name: 'helper.c::secret' },
+      });
+
+      const libBox = findStackBox(paused.memory, 'lib');
+      expect(libBox).toMatchObject({
+        value: 'strlen',
+        type: 'size_t (*)(const char *)',
+        pointer: { kind: 'function', name: 'strlen' },
+      });
+
+      const nulBox = findStackBox(paused.memory, 'nul');
+      expect(nulBox).toMatchObject({
+        value: 'NULL',
+        type: 'BinOp',
+        pointer: { kind: 'null' },
+      });
+
+      const badBox = findStackBox(paused.memory, 'bad');
+      expect(badBox?.pointer).toEqual({ kind: 'invalid' });
+      expect(badBox?.value).toMatch(/^0x2000[0-9a-f]{2}$/);
+
+      const heapFnBox = paused.memory.heap.blocks[0]?.boxes.find((b) => b.offset === 0);
+      expect(heapFnBox).toMatchObject({
+        value: 'add',
+        pointer: { kind: 'function', name: 'add' },
+      });
+
+      const targetPause = session.pauseIndex;
+      const savedMemory = paused.memory;
+      const replay = new MemoryViewSession({ files: fpFiles, targetPause });
+      const replayed = advanceUntilStop(replay) as PausedResult;
+      expect(replayed.state).toBe('paused');
+      expect(replayed.memory).toEqual(savedMemory);
+    });
   });
 });

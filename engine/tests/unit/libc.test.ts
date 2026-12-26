@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { DebugSession } from '../../src/debug/session';
 import type { Diagnostic } from '../../src/diagnostic';
 import { LIMITS, type Limits } from '../../src/limits';
+import { MemoryViewSession } from '../../src/memory-view/session';
 import { Run } from '../../src/run';
 
 /** Runs a program in slices of `slice` steps: its output, and its status or diagnostic. */
@@ -512,5 +514,296 @@ describe('library calls, edge cases', () => {
       '5 -3\n',
     );
     expect(enumIo).toEqual({ output: '5 -3', status: 0, leaks: undefined });
+  });
+});
+
+describe('<ctype.h>, <assert.h>, and <time.h> (0.9.3)', () => {
+  function runFull(
+    source: string,
+    limits: Partial<Limits> = {},
+  ): { output: string; status?: number; diagnostic?: Diagnostic } {
+    const r = new Run({
+      files: [{ name: 'main.c', text: source }],
+      limits: { ...LIMITS, ...limits },
+    });
+    const bytes: number[] = [];
+    for (;;) {
+      const state = r.advance(10_000);
+      bytes.push(...r.takeOutput());
+      if (state.state === 'ended') {
+        const output = new TextDecoder().decode(Uint8Array.from(bytes));
+        return state.end.reason === 'exit'
+          ? { output, status: state.end.status }
+          : { output, diagnostic: state.end.diagnostic };
+      }
+    }
+  }
+
+  it('validates <ctype.h> domains and rejects unsupported isblank', () => {
+    const allFns = [
+      'isalpha',
+      'isdigit',
+      'isalnum',
+      'isspace',
+      'isupper',
+      'islower',
+      'ispunct',
+      'isxdigit',
+      'iscntrl',
+      'isprint',
+      'isgraph',
+      'toupper',
+      'tolower',
+    ];
+    for (const fn of allFns) {
+      const neg = runFull(`#include <ctype.h>\nint main(void) { return ${fn}(-2); }\n`);
+      expect(neg.diagnostic?.code, fn).toBe('ub.invalid_ctype');
+      expect(neg.diagnostic?.args, fn).toEqual({ function: fn, value: -2 });
+
+      const hi = runFull(`#include <ctype.h>\nint main(void) { return ${fn}(256); }\n`);
+      expect(hi.diagnostic?.code, fn).toBe('ub.invalid_ctype');
+      expect(hi.diagnostic?.args, fn).toEqual({ function: fn, value: 256 });
+    }
+
+    expect(
+      runFull(
+        '#include <ctype.h>\n#include <limits.h>\nint main(void) { return isdigit(INT_MIN); }',
+      ).diagnostic,
+    ).toMatchObject({
+      code: 'ub.invalid_ctype',
+      args: { function: 'isdigit', value: -2147483648 },
+    });
+    expect(
+      runFull(
+        '#include <ctype.h>\n#include <limits.h>\nint main(void) { return toupper(INT_MAX); }',
+      ).diagnostic,
+    ).toMatchObject({
+      code: 'ub.invalid_ctype',
+      args: { function: 'toupper', value: 2147483647 },
+    });
+    expect(
+      runFull('#include <ctype.h>\nint main(void) { char c = (char)0x80; return isalpha(c); }')
+        .diagnostic,
+    ).toMatchObject({
+      code: 'ub.invalid_ctype',
+      args: { function: 'isalpha', value: -128 },
+    });
+    expect(
+      runFull(
+        '#include <ctype.h>\nint main(void) { return isalpha(-1) + isalpha(0) + isalpha(255); }',
+      ).status,
+    ).toBe(0);
+    expect(
+      runFull('#include <ctype.h>\nint main(void) { return isblank(32); }').diagnostic?.code,
+    ).toBe('unsupported.function');
+  });
+
+  it('handles <assert.h> failure, stringization, truncation, NDEBUG toggling, and header rules', () => {
+    const failed = runFull(
+      '#include <assert.h>\n#define VAL 1\nint main(void) {\n  assert(VAL == 0);\n  return 0;\n}\n',
+    );
+    expect(failed.diagnostic).toMatchObject({
+      code: 'assert.failed',
+      args: { expression: 'VAL == 0' },
+    });
+
+    const quoted = runFull(
+      '#include <assert.h>\n#include <string.h>\nint main(void) {\n  assert(strcmp("a", "b") == 0);\n  return 0;\n}\n',
+    );
+    expect(quoted.diagnostic).toMatchObject({
+      code: 'assert.failed',
+      args: { expression: 'strcmp("a", "b") == 0' },
+    });
+
+    const longExpr = `1 == 0 && ${Array.from({ length: 60 }, (_, i) => `x${i}`).join(' && ')}`;
+    const decls = Array.from({ length: 60 }, (_, i) => `int x${i} = 1;`).join(' ');
+    const truncated = runFull(
+      `#include <assert.h>\nint main(void) { ${decls} assert(${longExpr}); return 0; }\n`,
+    );
+    expect(truncated.diagnostic?.code).toBe('assert.failed');
+    const exprArg = String(truncated.diagnostic?.args.expression ?? '');
+    expect(Array.from(exprArg)).toHaveLength(LIMITS.text);
+    expect(exprArg.endsWith('…')).toBe(true);
+
+    // Non-scalar and void-value errors.
+    expect(
+      runFull(
+        '#include <assert.h>\nstruct S { int x; };\nint main(void) { struct S s = {1}; assert(s); return 0; }\n',
+      ).diagnostic?.code,
+    ).toBe('type.incompatible_types');
+    expect(
+      runFull('#include <assert.h>\nint main(void) { int x = assert(1); return x; }\n').diagnostic
+        ?.code,
+    ).toBe('type.void_value');
+
+    // Without <assert.h>, `assert` is undeclared (not unsupported.function) and user can define it.
+    expect(runFull('int main(void) { assert(1); return 0; }\n').diagnostic?.code).toBe(
+      'name.undeclared',
+    );
+    expect(
+      runFull('int assert(int x) { return x; }\nint main(void) { return assert(7); }\n').status,
+    ).toBe(7);
+
+    // `#undef assert` removes the macro.
+    expect(
+      runFull('#include <assert.h>\n#undef assert\nint main(void) { assert(1); return 0; }\n')
+        .diagnostic?.code,
+    ).toBe('name.undeclared');
+
+    // Toggling NDEBUG at file scope and inside a function body.
+    expect(
+      runFull(`
+#include <assert.h>
+int main(void) {
+#define NDEBUG
+#include <assert.h>
+  assert(0);
+#undef NDEBUG
+#include <assert.h>
+  assert(0);
+  return 0;
+}
+`).diagnostic,
+    ).toMatchObject({
+      code: 'assert.failed',
+      args: { expression: '0' },
+    });
+  });
+
+  it('implements deterministic <time.h> functions with memory checks and step-pure clock()', () => {
+    // Types, CLOCKS_PER_SEC, time(NULL), time(&t), and difftime.
+    const basic = runFull(`
+#include <stdio.h>
+#include <time.h>
+#include <limits.h>
+_Static_assert(sizeof(time_t) == sizeof(long), "time_t");
+_Static_assert(sizeof(clock_t) == sizeof(long), "clock_t");
+_Static_assert(sizeof(size_t) == sizeof(unsigned long), "size_t");
+_Static_assert(CLOCKS_PER_SEC == 1000000L, "CLOCKS_PER_SEC");
+int main(void) {
+  time_t uninit;
+  time_t val = 123;
+  time_t r1 = time(NULL);
+  time_t r2 = time(&uninit);
+  time_t r3 = time(&val);
+  printf("%ld %ld %ld %ld %ld %a %a", r1, r2, r3, uninit, val, difftime(LONG_MAX, LONG_MIN), difftime(LONG_MIN, LONG_MAX));
+  return 0;
+}
+`);
+    expect(basic.status).toBe(0);
+    expect(basic.output).toBe('0 0 0 0 0 0x1p+64 -0x1p+64');
+
+    // Memory errors on time(&...).
+    expect(
+      runFull(
+        '#include <stdlib.h>\n#include <time.h>\nint main(void) { time_t *p = malloc(sizeof(time_t)); free(p); return (int)time(p); }',
+      ).diagnostic?.code,
+    ).toBe('ub.use_after_free');
+    expect(
+      runFull(
+        '#include <time.h>\nstatic time_t *dangling(void) { time_t x = 1; return &x; }\nint main(void) { return (int)time(dangling()); }',
+      ).diagnostic?.code,
+    ).toBe('ub.dangling_pointer');
+    expect(
+      runFull(
+        '#include <time.h>\nint main(void) { const time_t c = 1; return (int)time((time_t *)&c); }',
+      ).diagnostic?.code,
+    ).toBe('ub.const_write');
+    expect(
+      runFull(
+        '#include <stdlib.h>\n#include <time.h>\nint main(void) { return (int)time(malloc(4)); }',
+      ).diagnostic?.code,
+    ).toBe('ub.out_of_bounds');
+    expect(
+      runFull(
+        '#include <time.h>\nint main(void) { time_t t = 0; time_t *p = &t; ((unsigned char *)&p)[0] = 0; return (int)time(p); }',
+      ).diagnostic?.code,
+    ).toBe('ub.invalid_pointer');
+
+    // Unsupported <time.h> functions stay unsupported.
+    expect(
+      runFull('#include <time.h>\nint main(void) { return (int)mktime(NULL); }').diagnostic?.code,
+    ).toBe('unsupported.function');
+
+    // clock() is monotonic, ignores pre-run compilation steps, and matches across Run, DebugSession, and MemoryViewSession.
+    const clockSrc = [
+      '#include <stdio.h>',
+      '#include <time.h>',
+      'int main(void) {',
+      '  clock_t c1 = clock();',
+      '  int sum = 0;',
+      '  for (int i = 0; i < 5; i++) sum += i;',
+      '  clock_t c2 = clock();',
+      '  printf("%ld %ld %d", c1, c2, sum);',
+      '  return c2 > c1 ? 0 : 1;',
+      '}',
+    ].join('\n');
+    const plain = runFull(clockSrc);
+    expect(plain.status).toBe(0);
+
+    const paddedMacros = Array.from({ length: 120 }, (_, i) => `#define PAD_${i} ${i}`).join('\n');
+    const withPreamble = runFull(`${paddedMacros}\n${clockSrc}`);
+    expect(withPreamble).toEqual(plain);
+
+    const dbg = new DebugSession({ files: [{ name: 'main.c', text: clockSrc }], limits: LIMITS });
+    let dbgState = dbg.advance(10_000);
+    while (dbgState.state === 'loading') dbgState = dbg.advance(10_000);
+    expect(dbg.command('break 6').kind).toBe('paused');
+    dbg.command('run');
+    dbgState = dbg.advance(10_000);
+    while (dbgState.state === 'running') dbgState = dbg.advance(10_000);
+    for (let k = 0; k < 5; k++) {
+      dbg.command('print sum');
+      dbg.command('info locals');
+      dbg.command('backtrace');
+      dbg.command('ptype c1');
+    }
+    dbg.command('continue');
+    const dbgChunks: Uint8Array[] = [];
+    for (;;) {
+      dbgChunks.push(dbg.takeOutput());
+      dbgState = dbg.advance(10_000);
+      if (dbgState.state === 'paused') break;
+    }
+    dbgChunks.push(dbg.takeOutput());
+    const dbgOut = new TextDecoder().decode(Uint8Array.from(dbgChunks.flatMap((c) => [...c])));
+    expect(dbgOut).toBe(plain.output);
+
+    const mv = new MemoryViewSession({
+      files: [{ name: 'main.c', text: clockSrc }],
+      limits: LIMITS,
+    });
+    let mvState = mv.advance(10_000);
+    while (mvState.state === 'loading' || mvState.state === 'running') mvState = mv.advance(10_000);
+    let lastPause = mvState;
+    const mvChunks: Uint8Array[] = [];
+    while (lastPause.state === 'paused' && lastPause.pauseState.kind === 'running') {
+      mv.stepForward();
+      mvState = mv.advance(10_000);
+      while (mvState.state === 'loading' || mvState.state === 'running')
+        mvState = mv.advance(10_000);
+      mvChunks.push(mv.takeOutput());
+      lastPause = mvState;
+    }
+    const mvOut = new TextDecoder().decode(Uint8Array.from(mvChunks.flatMap((c) => [...c])));
+    expect(mvOut).toBe(plain.output);
+
+    // Recursive main does not reset clock().
+    const recClock = runFull(`
+#include <stdio.h>
+#include <time.h>
+int main(void) {
+  static int depth = 0;
+  static clock_t first = 0;
+  clock_t now = clock();
+  if (depth == 0) {
+    first = now;
+    depth = 1;
+    return main();
+  }
+  return now > first ? 0 : 1;
+}
+`);
+    expect(recClock.status).toBe(0);
   });
 });

@@ -40,6 +40,7 @@ export function needsRuntimeSequencing(
       case 'sizeof':
       case 'alignof':
       case 'offsetof':
+      case 'assert_fail':
       case 'history':
       case 'scoped':
         return;
@@ -169,6 +170,7 @@ export function conflicts(
       case 'sizeof':
       case 'alignof':
       case 'offsetof':
+      case 'assert_fail':
       case 'history':
       case 'scoped':
         // `sizeof`, `_Alignof`, and `offsetof` do not evaluate an expression at run time.
@@ -241,7 +243,9 @@ export function conflicts(
       case 'binary':
       case 'call': {
         const operands =
-          node.kind === 'call' ? node.args.map(visit) : [visit(node.left), visit(node.right)];
+          node.kind === 'call'
+            ? [visit(node.callee), ...node.args.map(visit)]
+            : [visit(node.left), visit(node.right)];
         const reads = union(operands.map((o) => o.reads));
         const writes = union(operands.map((o) => o.writes));
         if (!isUnsequenced(node)) {

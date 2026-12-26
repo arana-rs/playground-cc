@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import type { MemorySnapshot, Range } from 'engine';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/App';
+import { boxCellId, diffChangedBoxes } from '../src/memoryViewModel';
 import { FakeRunner } from './fake-runner';
 
 afterEach(() => {
@@ -325,5 +326,182 @@ describe('multi-file memory view', () => {
     expect(within(dialog).getByRole('textbox', { name: 'Program code' }).textContent).toContain(
       'return 1 / 0;',
     );
+  });
+
+  it('renders function-pointer boxes without highlighting targets and tracks changes', () => {
+    const baseSnapshot = (
+      boxes: MemorySnapshot['stack']['frames'][number]['blocks'][number]['boxes'],
+    ): MemorySnapshot => ({
+      stack: {
+        frames: [
+          {
+            function: 'main',
+            location: at('main.c', 10, 3),
+            blocks: [
+              {
+                id: 100,
+                kind: 'local',
+                alive: true,
+                address: '0x7ffffffeffc0',
+                size: 8 * boxes.length,
+                name: 'fns',
+                boxes,
+              },
+            ],
+          },
+        ],
+        deadLocals: [],
+        moreFrames: 0,
+        moreBlocks: 0,
+      },
+      heap: { blocks: [], moreBlocks: 0 },
+      staticData: { blocks: [], moreBlocks: 0 },
+    });
+
+    const prevBoxes: MemorySnapshot['stack']['frames'][number]['blocks'][number]['boxes'] = [
+      {
+        kind: 'unwritten',
+        address: '0x7ffffffeffc0',
+        offset: 0,
+        size: 8,
+        value: '?',
+        label: 'fp_init',
+        type: 'BinOp',
+      },
+      {
+        kind: 'value',
+        address: '0x7ffffffeffc8',
+        offset: 8,
+        size: 8,
+        value: 'add',
+        label: 'fp_mod',
+        type: 'BinOp',
+        pointer: { kind: 'function', name: 'add' },
+      },
+      {
+        kind: 'value',
+        address: '0x7ffffffeffd0',
+        offset: 16,
+        size: 8,
+        value: 'add',
+        label: 'fp_bad',
+        type: 'BinOp',
+        pointer: { kind: 'function', name: 'add' },
+      },
+    ];
+
+    const currBoxes: MemorySnapshot['stack']['frames'][number]['blocks'][number]['boxes'] = [
+      {
+        kind: 'value',
+        address: '0x7ffffffeffc0',
+        offset: 0,
+        size: 8,
+        value: 'add',
+        label: 'fp_init',
+        type: 'BinOp',
+        pointer: { kind: 'function', name: 'add' },
+      },
+      {
+        kind: 'value',
+        address: '0x7ffffffeffc8',
+        offset: 8,
+        size: 8,
+        value: 'helper.c::secret',
+        label: 'fp_mod',
+        type: 'BinOp',
+        pointer: { kind: 'function', name: 'helper.c::secret' },
+      },
+      {
+        kind: 'value',
+        address: '0x7ffffffeffd0',
+        offset: 16,
+        size: 8,
+        value: '0x200000',
+        label: 'fp_bad',
+        type: 'BinOp',
+        pointer: { kind: 'invalid' },
+      },
+      {
+        kind: 'value',
+        address: '0x7ffffffeffd8',
+        offset: 24,
+        size: 8,
+        value: 'strlen',
+        label: 'fp_lib',
+        type: 'size_t (*)(const char *)',
+        pointer: { kind: 'function', name: 'strlen' },
+      },
+      {
+        kind: 'value',
+        address: '0x7ffffffeffe0',
+        offset: 32,
+        size: 8,
+        value: 'NULL',
+        label: 'fp_null',
+        type: 'BinOp',
+        pointer: { kind: 'null' },
+      },
+    ];
+
+    const diff = diffChangedBoxes(baseSnapshot(currBoxes), baseSnapshot(prevBoxes));
+    expect(diff.get(boxCellId(100, currBoxes[0] as (typeof currBoxes)[number]))).toBe(
+      'initialized',
+    );
+    expect(diff.get(boxCellId(100, currBoxes[1] as (typeof currBoxes)[number]))).toBe('modified');
+    expect(diff.get(boxCellId(100, currBoxes[2] as (typeof currBoxes)[number]))).toBe('dangling');
+
+    const runner = new FakeRunner();
+    render(<App runner={runner} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Memory' }));
+    act(() => {
+      runner.views[0]?.callbacks.paused?.({
+        location: at('main.c', 10, 3),
+        memory: baseSnapshot(prevBoxes),
+        outputLength: 0,
+        canStepBack: false,
+        state: { kind: 'running' },
+      });
+    });
+    act(() => {
+      runner.views[0]?.callbacks.paused?.({
+        location: at('main.c', 11, 3),
+        memory: baseSnapshot(currBoxes),
+        outputLength: 0,
+        canStepBack: true,
+        state: { kind: 'running' },
+      });
+    });
+
+    const dialog = screen.getByRole('dialog', { name: 'Memory view' });
+    const fpCell = within(dialog)
+      .getAllByRole('gridcell')
+      .find((el) => el.getAttribute('aria-label')?.startsWith('fp_mod,'));
+    expect(fpCell).toBeDefined();
+    const fpLabel = fpCell?.getAttribute('aria-label') ?? '';
+    expect(fpLabel).toContain('0x7ffffffeffc8');
+    expect(fpLabel).toContain('helper.c::secret');
+    expect(fpLabel).not.toContain('points to');
+
+    fireEvent.mouseEnter(fpCell as HTMLElement);
+    fireEvent.focus(fpCell as HTMLElement);
+    expect(dialog.querySelectorAll('.mem-box-target, .mem-box-target-ring')).toHaveLength(0);
+
+    const invalidCell = within(dialog)
+      .getAllByRole('gridcell')
+      .find((el) => el.getAttribute('aria-label')?.startsWith('fp_bad,'));
+    expect(invalidCell?.getAttribute('aria-label')).toContain('invalid');
+    expect(invalidCell?.querySelector('.mem-box-invalid')).not.toBeNull();
+    expect(
+      within(dialog)
+        .getAllByRole('gridcell')
+        .find((el) => el.getAttribute('aria-label')?.startsWith('fp_lib,'))
+        ?.getAttribute('aria-label'),
+    ).toContain('strlen');
+    expect(
+      within(dialog)
+        .getAllByRole('gridcell')
+        .find((el) => el.getAttribute('aria-label')?.startsWith('fp_null,'))
+        ?.getAttribute('aria-label'),
+    ).toContain('NULL');
   });
 });

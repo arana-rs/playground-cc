@@ -9,6 +9,7 @@ export type { HeapAllocator };
 export type MemoryPointerTarget =
   | { readonly kind: 'null' }
   | { readonly kind: 'invalid' }
+  | { readonly kind: 'function'; readonly name: string }
   | {
       readonly kind: 'block';
       readonly blockId: number;

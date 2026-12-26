@@ -107,6 +107,12 @@ function macroMap(
   );
 }
 
+const ASSERT_NDEBUG_MACRO = headerFnMacro(['expr'], '((void)0)');
+const ASSERT_ACTIVE_MACRO = headerFnMacro(
+  ['expr'],
+  '((expr) ? (void)0 : __playground_assert_fail(#expr))',
+);
+
 const PREDEFINED_DYNAMIC: ReadonlySet<string> = new Set(['__FILE__', '__LINE__']);
 
 const PREDEFINED_STATIC: ReadonlyMap<string, MacroDef> = macroMap({
@@ -159,6 +165,8 @@ const HEADERS: ReadonlyMap<string, ReadonlyMap<string, MacroDef>> = new Map([
   ],
   ['stddef.h', macroMap({ NULL: '((void *)0)' })],
   ['string.h', macroMap({ NULL: '((void *)0)' })],
+  ['ctype.h', macroMap({})],
+  ['time.h', macroMap({ NULL: '((void *)0)', CLOCKS_PER_SEC: '1000000L' })],
   [
     'stdint.h',
     macroMap({
@@ -958,6 +966,10 @@ export class Preprocessor implements PPTokenSource {
         });
         return undefined;
       }
+      if (headerName === 'assert.h') {
+        this.#includeAssertHeader();
+        return undefined;
+      }
       const macros = HEADERS.get(headerName);
       if (macros === undefined) {
         if (C11_STANDARD_HEADERS.has(headerName)) {
@@ -976,6 +988,10 @@ export class Preprocessor implements PPTokenSource {
       this.#loadHeaderMacros(headerName, macros, header);
       return header;
     }
+    if (headerName === 'assert.h') {
+      this.#includeAssertHeader();
+      return undefined;
+    }
     const macros = HEADERS.get(headerName);
     if (macros === undefined) {
       throw new DiagnosticError({
@@ -986,6 +1002,13 @@ export class Preprocessor implements PPTokenSource {
     }
     this.#loadHeaderMacros(headerName, macros, header);
     return header;
+  }
+
+  #includeAssertHeader(): void {
+    this.#macros.set(
+      'assert',
+      this.#isMacroDefined('NDEBUG') ? ASSERT_NDEBUG_MACRO : ASSERT_ACTIVE_MACRO,
+    );
   }
 
   #loadHeaderMacros(

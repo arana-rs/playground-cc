@@ -97,7 +97,23 @@ export interface EnumType {
   readonly alias?: string;
 }
 
-export type Type = ScalarType | PointerType | ArrayType | OpaqueType | RecordType | EnumType;
+export interface FunctionType {
+  readonly kind: 'function';
+  readonly returns: Type;
+  readonly params: readonly Type[];
+  readonly variadic: boolean;
+  readonly const?: boolean;
+  readonly alias?: string;
+}
+
+export type Type =
+  | ScalarType
+  | PointerType
+  | ArrayType
+  | OpaqueType
+  | RecordType
+  | EnumType
+  | FunctionType;
 
 export type ScalarValue = bigint | number;
 
@@ -160,6 +176,21 @@ export function enumType(def: EnumDef, options?: { const?: boolean; alias?: stri
   };
 }
 
+export function functionType(
+  returns: Type,
+  params: readonly Type[],
+  variadic = false,
+  options?: { alias?: string },
+): FunctionType {
+  return {
+    kind: 'function',
+    returns,
+    params,
+    variadic,
+    ...(options?.alias !== undefined && { alias: options.alias }),
+  };
+}
+
 export function withAlias<T extends Type>(type: T, alias: string): T {
   return { ...type, alias };
 }
@@ -187,6 +218,8 @@ export const FLOAT_TYPE: ScalarType = scalarType('float');
 export const DOUBLE_TYPE: ScalarType = scalarType('double');
 export const SIZE_T_TYPE: ScalarType = scalarType('unsigned long', { alias: 'size_t' });
 export const PTRDIFF_T_TYPE: ScalarType = scalarType('long', { alias: 'ptrdiff_t' });
+export const TIME_T_TYPE: ScalarType = scalarType('long', { alias: 'time_t' });
+export const CLOCK_T_TYPE: ScalarType = scalarType('long', { alias: 'clock_t' });
 
 export const CHAR_PTR_TYPE: PointerType = pointerType(CHAR_TYPE);
 export const CONST_CHAR_PTR_TYPE: PointerType = pointerType(scalarType('char', { const: true }));
@@ -335,6 +368,7 @@ export const HEADER_TYPES: ReadonlyMap<string, Readonly<Record<string, Type>>> =
   ['stdlib.h', scalarAliases({ size_t: 'unsigned long', wchar_t: 'int' })],
   ['stddef.h', scalarAliases({ size_t: 'unsigned long', ptrdiff_t: 'long', wchar_t: 'int' })],
   ['string.h', scalarAliases({ size_t: 'unsigned long' })],
+  ['time.h', { time_t: TIME_T_TYPE, clock_t: CLOCK_T_TYPE, size_t: SIZE_T_TYPE }],
   [
     'stdint.h',
     scalarAliases({
@@ -416,6 +450,18 @@ export function isOpaque(type: Type): type is OpaqueType {
   return type.kind === 'opaque';
 }
 
+export function isFunction(type: Type): type is FunctionType {
+  return type.kind === 'function';
+}
+
+export function isFunctionPointer(type: Type): type is PointerType & { target: FunctionType } {
+  return type.kind === 'pointer' && type.target.kind === 'function';
+}
+
+export function isObjectPointer(type: Type): type is PointerType {
+  return type.kind === 'pointer' && type.target.kind !== 'function';
+}
+
 export function isScalar(type: Type): boolean {
   return isArithmetic(type) || isPointer(type);
 }
@@ -438,7 +484,7 @@ export function isCharType(type: Type): boolean {
 export function isComplete(type: Type): boolean {
   if (type.kind === 'scalar') return type.base !== 'void';
   if (type.kind === 'pointer') return true;
-  if (type.kind === 'opaque') return false;
+  if (type.kind === 'opaque' || type.kind === 'function') return false;
   if (type.kind === 'array') return type.length !== undefined && isComplete(type.element);
   return type.def.complete;
 }
@@ -471,7 +517,7 @@ export function sizeOfBig(type: Type): bigint {
   }
   if (isRecord(type)) return type.def.complete ? type.def.size : 0n;
   if (type.kind === 'enum') return 4n;
-  if (type.kind === 'opaque') return 0n;
+  if (type.kind === 'opaque' || type.kind === 'function') return 0n;
   if (type.base === 'void') return 0n;
   if (type.base === 'float') return 4n;
   if (type.base === 'double') return 8n;
@@ -488,12 +534,21 @@ export function alignOf(type: Type): number {
   if (type.kind === 'pointer') return POINTER_SIZE;
   if (isRecord(type)) return type.def.complete ? type.def.align : 0;
   if (type.kind === 'enum') return 4;
+  if (type.kind === 'function') return 0;
   return sizeOf(type);
 }
 
 export function typeDepth(type: Type): number {
   if (type.kind === 'pointer') return 1 + typeDepth(type.target);
   if (type.kind === 'array') return 1 + typeDepth(type.element);
+  if (type.kind === 'function') {
+    let maxChild = typeDepth(type.returns);
+    for (const param of type.params) {
+      const depth = typeDepth(param);
+      if (depth > maxChild) maxChild = depth;
+    }
+    return 1 + maxChild;
+  }
   return 1;
 }
 
@@ -521,6 +576,7 @@ export function unqualify<T extends Type>(type: T): T {
 }
 
 export function qualifyConst(type: Type): Type {
+  if (type.kind === 'function') return type;
   if (type.kind === 'array') {
     // C11 6.7.3p9: qualifying an array type qualifies its element type instead.
     return {
@@ -534,11 +590,13 @@ export function qualifyConst(type: Type): Type {
 
 export function decay(type: Type): Type {
   if (type.kind === 'array') return pointerType(type.element);
+  if (type.kind === 'function') return pointerType(type);
   return unqualify(type);
 }
 
 export function adjustParam(type: Type): Type {
   if (type.kind === 'array') return pointerType(type.element);
+  if (type.kind === 'function') return pointerType(type);
   return unqualify(type);
 }
 
@@ -565,6 +623,14 @@ export function sameType(
   }
   if (a.kind === 'array' && b.kind === 'array') {
     return a.length === b.length && sameType(a.element, b.element, true, steps, range);
+  }
+  if (a.kind === 'function' && b.kind === 'function') {
+    return (
+      a.variadic === b.variadic &&
+      a.params.length === b.params.length &&
+      sameType(a.returns, b.returns, false, steps, range) &&
+      a.params.every((param, i) => sameType(param, b.params[i] as Type, false, steps, range))
+    );
   }
   return false;
 }
@@ -628,6 +694,16 @@ export function compatibleTypes(
   if (a.kind === 'array' && b.kind === 'array') {
     if (a.length !== undefined && b.length !== undefined && a.length !== b.length) return false;
     return compatibleTypes(a.element, b.element, true, steps, range, crossTU, seen);
+  }
+  if (a.kind === 'function' && b.kind === 'function') {
+    return (
+      a.variadic === b.variadic &&
+      a.params.length === b.params.length &&
+      compatibleTypes(a.returns, b.returns, false, steps, range, crossTU, seen) &&
+      a.params.every((param, i) =>
+        compatibleTypes(param, b.params[i] as Type, false, steps, range, crossTU, seen),
+      )
+    );
   }
   return false;
 }
@@ -700,6 +776,34 @@ export function compositeType(
       ...(a.alias !== undefined ? { alias: a.alias } : b.alias !== undefined && { alias: b.alias }),
     });
   }
+  if (a.kind === 'function' && b.kind === 'function') {
+    if (a.variadic !== b.variadic || a.params.length !== b.params.length) return undefined;
+    const returns = compositeType(
+      unqualify(a.returns),
+      unqualify(b.returns),
+      steps,
+      range,
+      crossTU,
+      seen,
+    );
+    if (returns === undefined) return undefined;
+    const params: Type[] = [];
+    for (let i = 0; i < a.params.length; i++) {
+      const merged = compositeType(
+        unqualify(a.params[i] as Type),
+        unqualify(b.params[i] as Type),
+        steps,
+        range,
+        crossTU,
+        seen,
+      );
+      if (merged === undefined) return undefined;
+      params.push(merged);
+    }
+    return functionType(returns, params, a.variadic, {
+      ...(a.alias !== undefined ? { alias: a.alias } : b.alias !== undefined && { alias: b.alias }),
+    });
+  }
   return undefined;
 }
 
@@ -736,8 +840,17 @@ export function formatType(type: Type): string {
       inner = parens ? `(${inner})${sub}` : `${inner}${sub}`;
       parens = false;
       cur = cur.element;
+    } else if (cur.kind === 'function') {
+      const paramText =
+        cur.params.length === 0
+          ? 'void'
+          : cur.params.map((p) => formatType(p)).join(', ') + (cur.variadic ? ', ...' : '');
+      const call = `(${paramText})`;
+      inner = parens ? `(${inner})${call}` : `${inner}${call}`;
+      parens = false;
+      cur = cur.returns;
     } else {
-      throw new Error(`unexpected type kind: ${cur.kind}`);
+      throw new Error(`unexpected type kind: ${(cur as { kind: string }).kind}`);
     }
   }
 }
@@ -790,12 +903,20 @@ export function canAssignPointer(
   isNullConstant: boolean,
   steps?: Steps,
   range?: Range,
+  crossTU = false,
 ): boolean {
   if (isNullConstant) return true;
   if (from.kind !== 'pointer') return false;
+  if (isFunction(to.target) || isFunction(from.target)) {
+    return (
+      isFunction(to.target) &&
+      isFunction(from.target) &&
+      compatibleTypes(to.target, from.target, false, steps, range, crossTU)
+    );
+  }
   if (from.target.const && !to.target.const) return false;
   if (isVoid(to.target) || isVoid(from.target)) return true;
-  return compatibleTypes(unqualify(to.target), unqualify(from.target), true, steps, range);
+  return compatibleTypes(unqualify(to.target), unqualify(from.target), true, steps, range, crossTU);
 }
 
 /** C11 6.5.9p2 equality comparison (`==`, `!=`) between pointers or a pointer and null constant. */
@@ -811,6 +932,13 @@ export function canCompareEqualityPointers(
   if (a.kind === 'pointer' && bNull) return true;
   if (b.kind === 'pointer' && aNull) return true;
   if (a.kind !== 'pointer' || b.kind !== 'pointer') return false;
+  if (isFunction(a.target) || isFunction(b.target)) {
+    return (
+      isFunction(a.target) &&
+      isFunction(b.target) &&
+      compatibleTypes(a.target, b.target, false, steps, range, crossTU)
+    );
+  }
   if (isVoid(a.target) || isVoid(b.target)) return true;
   return compatibleTypes(unqualify(a.target), unqualify(b.target), true, steps, range, crossTU);
 }
@@ -824,6 +952,7 @@ export function canCompareRelationalPointers(
   crossTU = false,
 ): boolean {
   if (a.kind !== 'pointer' || b.kind !== 'pointer') return false;
+  if (isFunction(a.target) || isFunction(b.target)) return false;
   if (isVoid(a.target) || isVoid(b.target)) return false;
   return compatibleTypes(unqualify(a.target), unqualify(b.target), true, steps, range, crossTU);
 }
@@ -854,6 +983,11 @@ export function commonPointerType(
   if (a.kind === 'pointer' && bNull) return unqualify(a);
   if (b.kind === 'pointer' && aNull) return unqualify(b);
   if (a.kind !== 'pointer' || b.kind !== 'pointer') return undefined;
+  if (isFunction(a.target) || isFunction(b.target)) {
+    if (!isFunction(a.target) || !isFunction(b.target)) return undefined;
+    const fn = compositeType(a.target, b.target, steps, range, crossTU);
+    return fn !== undefined ? pointerType(fn) : undefined;
+  }
   const bothConst = Boolean(a.target.const || b.target.const);
   if (isVoid(a.target) || isVoid(b.target)) {
     return pointerType(bothConst ? scalarType('void', { const: true }) : VOID_TYPE);
@@ -872,8 +1006,11 @@ export function canCast(
   if (isVoid(to)) return 'ok';
   if (!isScalar(from) || !isScalar(to)) return 'incompatible';
   if (isPointer(to)) {
-    if (isPointer(from)) return 'ok';
-    if (isInteger(from)) return isNullConstant ? 'ok' : 'integer_to_pointer';
+    if (isNullConstant) return 'ok';
+    if (isPointer(from)) {
+      return isFunction(to.target) === isFunction(from.target) ? 'ok' : 'incompatible';
+    }
+    if (isInteger(from)) return 'integer_to_pointer';
     return 'incompatible';
   }
   if (isPointer(from)) return isInteger(to) ? 'ok' : 'incompatible';

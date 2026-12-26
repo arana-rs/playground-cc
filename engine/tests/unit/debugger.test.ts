@@ -2030,5 +2030,278 @@ describe('DebugSession', () => {
       expect(listing.lines.map((line) => line.line)).toEqual([1, 2]);
       expect(listing.lines[0]?.text).toBe('int helper(void) {');
     });
+
+    it('prints, inspects, evaluates, watches, and sets function pointers', () => {
+      const files = [
+        {
+          name: 'helper.c',
+          text: [
+            'int add(int a, int b) { return a + b; }',
+            'int sub(int a, int b) { return a - b; }',
+            'static int secret(int a, int b) { return a * b; }',
+            'int (*get_secret(void))(int, int) { return secret; }',
+          ].join('\n'),
+        },
+        {
+          name: 'main.c',
+          text: [
+            '#include <stdio.h>',
+            '#include <string.h>',
+            'typedef int MyInt;',
+            'typedef MyInt (*BinOp)(MyInt, MyInt);',
+            'extern int add(int, int);',
+            'extern int sub(int, int);',
+            'extern BinOp get_secret(void);',
+            'int apply(BinOp fn, int x, int y) {',
+            '  return fn(x, y);',
+            '}',
+            'void take_void(void) {}',
+            'int main(void) {',
+            '  BinOp fp = add;',
+            '  BinOp null_fp = NULL;',
+            '  size_t (*len_fn)(const char *) = strlen;',
+            '  BinOp sec = get_secret();',
+            '  BinOp bad = add;',
+            '  ((unsigned char *)&bad)[0] = 0;',
+            '  void *vp = 0;',
+            '  int r = apply(fp, 6, 2);',
+            '  fp = sub;',
+            '  return r + (int)len_fn("hi") + sec(2, 3) + (null_fp == NULL) + (bad != NULL) + (vp == NULL);',
+            '}',
+          ].join('\n'),
+        },
+      ];
+      const session = createLoadedSession(files);
+      cmdPaused(session, 'break 20');
+      cmdRunToPause(session, 'run');
+
+      const pFp = findAnswer(cmdPaused(session, 'print fp'), 'value');
+      expect(pFp.value).toEqual({
+        kind: 'pointer',
+        type: 'BinOp',
+        address: expect.stringMatching(/^0x2000[0-9a-f]{2}$/),
+        fn: 'add',
+      });
+      expect(pFp.value.kind === 'pointer' ? pFp.value.null : undefined).toBeUndefined();
+
+      const pAdd = findAnswer(cmdPaused(session, 'print add'), 'value');
+      const pAddrAdd = findAnswer(cmdPaused(session, 'print &add'), 'value');
+      const pDerefFp = findAnswer(cmdPaused(session, 'print *fp'), 'value');
+      const pDeref2 = findAnswer(cmdPaused(session, 'print **fp'), 'value');
+      const pAddrDeref = findAnswer(cmdPaused(session, 'print &*fp'), 'value');
+      const pHist = findAnswer(cmdPaused(session, 'print $1'), 'value');
+      expect(pAdd.value.kind).toBe('pointer');
+      expect(pAdd.value).toEqual({
+        kind: 'pointer',
+        type: 'int (*)(int, int)',
+        address: pFp.value.kind === 'pointer' ? pFp.value.address : '',
+        fn: 'add',
+      });
+      const expectedDerefFp = {
+        kind: 'pointer',
+        type: 'MyInt (*)(MyInt, MyInt)',
+        address: pFp.value.kind === 'pointer' ? pFp.value.address : '',
+        fn: 'add',
+      };
+      expect(pAddrAdd.value).toEqual(pAdd.value);
+      expect(pDerefFp.value).toEqual(expectedDerefFp);
+      expect(pDeref2.value).toEqual(expectedDerefFp);
+      expect(pAddrDeref.value).toEqual(expectedDerefFp);
+      expect(pHist.value).toEqual(pFp.value);
+
+      const pSec = findAnswer(cmdPaused(session, 'print sec'), 'value');
+      expect(pSec.value).toEqual({
+        kind: 'pointer',
+        type: 'BinOp',
+        address: expect.stringMatching(/^0x2000[0-9a-f]{2}$/),
+        fn: 'secret',
+      });
+      expect(findAnswer(cmdPaused(session, 'print helper.c::secret'), 'value').value).toEqual({
+        kind: 'pointer',
+        type: 'int (*)(int, int)',
+        address: pSec.value.kind === 'pointer' ? pSec.value.address : '',
+        fn: 'secret',
+      });
+
+      const pLib = findAnswer(cmdPaused(session, 'print len_fn'), 'value');
+      expect(pLib.value).toEqual({
+        kind: 'pointer',
+        type: 'size_t (*)(const char *)',
+        address: expect.stringMatching(/^0x2000[0-9a-f]{2}$/),
+        fn: 'strlen',
+      });
+
+      const pNull = findAnswer(cmdPaused(session, 'print null_fp'), 'value');
+      expect(pNull.value).toEqual({
+        kind: 'pointer',
+        type: 'BinOp',
+        address: '0x0',
+        null: true,
+      });
+
+      const pBad = findAnswer(cmdPaused(session, 'print bad'), 'value');
+      expect(pBad.value).toEqual({
+        kind: 'pointer',
+        type: 'BinOp',
+        address: expect.stringMatching(/^0x2000[0-9a-f]{2}$/),
+        invalid: true,
+      });
+      expect(pBad.value.kind === 'pointer' ? pBad.value.fn : undefined).toBeUndefined();
+
+      expect(findAnswer(cmdPaused(session, 'print fp == add'), 'value').value).toEqual({
+        kind: 'int',
+        text: '1',
+      });
+      expect(findAnswer(cmdPaused(session, 'print fp == &add'), 'value').value).toEqual({
+        kind: 'int',
+        text: '1',
+      });
+      expect(findAnswer(cmdPaused(session, 'print fp != NULL'), 'value').value).toEqual({
+        kind: 'int',
+        text: '1',
+      });
+      expect(findAnswer(cmdPaused(session, 'print null_fp == NULL'), 'value').value).toEqual({
+        kind: 'int',
+        text: '1',
+      });
+      expect(findAnswer(cmdPaused(session, 'print (int (*)(int))NULL'), 'value').value).toEqual({
+        kind: 'pointer',
+        type: 'int (*)(int)',
+        address: '0x0',
+        null: true,
+      });
+      expect(findAnswer(cmdPaused(session, 'print (void (*)(void))fp'), 'value').value).toEqual({
+        kind: 'pointer',
+        type: 'void (*)(void)',
+        address: pFp.value.kind === 'pointer' ? pFp.value.address : '',
+        fn: 'add',
+      });
+      expect(
+        findAnswer(cmdPaused(session, 'print (int (*)(int))fp == (int (*)(int))add'), 'value')
+          .value,
+      ).toEqual({ kind: 'int', text: '1' });
+      expect(findAnswer(cmdPaused(session, 'print 1 ? fp : NULL'), 'value').value).toEqual(
+        pFp.value,
+      );
+      expect(findAnswer(cmdPaused(session, 'print sizeof(fp)'), 'value').value).toEqual({
+        kind: 'int',
+        text: '8',
+      });
+      expect(findAnswer(cmdPaused(session, 'print sizeof(&add)'), 'value').value).toEqual({
+        kind: 'int',
+        text: '8',
+      });
+      expectErrorCode(cmdPaused(session, 'print sizeof(add)'), 'type_error');
+      expectErrorCode(cmdPaused(session, 'print sizeof(*fp)'), 'type_error');
+      expectErrorCode(cmdPaused(session, 'print (void *)fp'), 'type_error');
+      expectErrorCode(cmdPaused(session, 'print (int (*)(int, int))vp'), 'type_error');
+      expectErrorCode(cmdPaused(session, 'print fp + 1'), 'type_error');
+      expectErrorCode(cmdPaused(session, 'print fp < sec'), 'type_error');
+      expectErrorCode(cmdPaused(session, 'print fp == vp'), 'type_error');
+      expectErrorCode(cmdPaused(session, 'print fp(1, 2)'), 'call_unsupported');
+      expectErrorCode(cmdPaused(session, 'print printf'), 'type_error');
+      expect(findAnswer(cmdPaused(session, 'x fp'), 'examine').error?.code).toBe(
+        'memory_invalid_pointer',
+      );
+      expect(findAnswer(cmdPaused(session, 'x &add'), 'examine').error?.code).toBe(
+        'memory_invalid_pointer',
+      );
+      expect(findAnswer(cmdPaused(session, 'x add'), 'examine').error?.code).toBe(
+        'memory_invalid_pointer',
+      );
+
+      // ptype expands outer typedef while keeping inner typedef names.
+      expect(findAnswer(cmdPaused(session, 'ptype BinOp'), 'ptype').typeText).toBe(
+        'MyInt (*)(MyInt, MyInt)',
+      );
+      expect(findAnswer(cmdPaused(session, 'ptype fp'), 'ptype').typeText).toBe(
+        'MyInt (*)(MyInt, MyInt)',
+      );
+      expect(findAnswer(cmdPaused(session, 'ptype *fp'), 'ptype').body).toEqual({
+        kind: 'function',
+        returnType: 'MyInt',
+        params: ['MyInt', 'MyInt'],
+      });
+      expect(findAnswer(cmdPaused(session, 'ptype int (*)(int, int)'), 'ptype').typeText).toBe(
+        'int (*)(int, int)',
+      );
+
+      // info locals and display show function pointer entries.
+      const locals = findAnswer(cmdPaused(session, 'info locals'), 'locals');
+      expect(locals.entries.find((e) => e.name === 'fp')?.value).toEqual(pFp.value);
+      expect(locals.entries.find((e) => e.name === 'null_fp')?.value).toEqual(pNull.value);
+      expect(locals.entries.find((e) => e.name === 'len_fn')?.value).toEqual(pLib.value);
+      expect(locals.entries.find((e) => e.name === 'sec')?.value).toEqual(pSec.value);
+      expect(locals.entries.find((e) => e.name === 'bad')?.value).toEqual(pBad.value);
+
+      const disp = findAnswer(cmdPaused(session, 'display fp'), 'display_set');
+      expect(disp.value).toEqual(pFp.value);
+
+      // Reject incompatible set var assignments, accept valid ones.
+      expectErrorCode(cmdPaused(session, 'set var fp = take_void'), 'type_error');
+      expectErrorCode(cmdPaused(session, 'set var fp = vp'), 'type_error');
+      cmdPaused(session, 'set var fp = helper.c::secret');
+      expect(findAnswer(cmdPaused(session, 'print fp'), 'value').value).toEqual({
+        kind: 'pointer',
+        type: 'BinOp',
+        address: pSec.value.kind === 'pointer' ? pSec.value.address : '',
+        fn: 'secret',
+      });
+      cmdPaused(session, 'set var fp = NULL');
+      expect(findAnswer(cmdPaused(session, 'print fp'), 'value').value).toEqual({
+        kind: 'pointer',
+        type: 'BinOp',
+        address: '0x0',
+        null: true,
+      });
+      cmdPaused(session, 'set var fp = 0');
+      expect(findAnswer(cmdPaused(session, 'print fp'), 'value').value).toEqual({
+        kind: 'pointer',
+        type: 'BinOp',
+        address: '0x0',
+        null: true,
+      });
+      cmdPaused(session, 'set var fp = add');
+
+      // Watchpoint triggers when line 21 changes fp from add to sub.
+      cmdPaused(session, 'watch fp');
+      cmdPaused(session, 'break apply');
+      const applyStop = cmdRunToPause(session, 'continue');
+      const args = findAnswer(cmdPaused(session, 'info args'), 'args');
+      expect(args.entries.find((e) => e.name === 'fn')?.value).toEqual(pFp.value);
+      expect(findAnswer(applyStop.answers, 'breakpoint_hit').kind).toBe('breakpoint_hit');
+
+      const watchStop = cmdRunToPause(session, 'continue');
+      const hit = findAnswer(watchStop.answers, 'watchpoint_hit');
+      expect(hit.oldValue).toEqual(pFp.value);
+      expect(hit.newValue).toEqual({
+        kind: 'pointer',
+        type: 'BinOp',
+        address: expect.stringMatching(/^0x2000[0-9a-f]{2}$/),
+        fn: 'sub',
+      });
+      // `set var fp = sub` is persisted into execution if changed before apply.
+      const session2 = createLoadedSession(files);
+      cmdPaused(session2, 'break 20');
+      cmdRunToPause(session2, 'run');
+      cmdPaused(session2, 'set var fp = sub');
+      cmdPaused(session2, 'break 22');
+      cmdRunToPause(session2, 'continue');
+      expect(findAnswer(cmdPaused(session2, 'print r'), 'value').value).toEqual({
+        kind: 'int',
+        text: '4',
+      });
+    });
+
+    it('truncates ptype function-pointer parameter lists at limits.printedElements', () => {
+      const code = [
+        'typedef int (*Many)(int, int, int, int);',
+        'int main(void) { return 0; }',
+      ].join('\n');
+      const session = createLoadedSession(code, { ...LIMITS, printedElements: 2 });
+      const pt = findAnswer(cmdPaused(session, 'ptype Many'), 'ptype');
+      expect(pt.typeText).toBe('int (*)(int, int, ...)');
+      expect(pt.truncated).toBe(true);
+    });
   });
 });

@@ -2,11 +2,15 @@
 // every other C11 library function (design/libc.md#headers-and-functions).
 import {
   CHAR_PTR_TYPE,
+  CLOCK_T_TYPE,
   CONST_CHAR_PTR_TYPE,
   CONST_VOID_PTR_TYPE,
+  DOUBLE_TYPE,
   FILE_PTR_TYPE,
   INT_TYPE,
+  pointerType,
   SIZE_T_TYPE,
+  TIME_T_TYPE,
   type Type,
   VOID_PTR_TYPE,
   VOID_TYPE,
@@ -65,6 +69,37 @@ export const HEADER_FUNCTIONS: ReadonlyMap<string, readonly LibraryFunction[]> =
   ['stdint.h', []],
   ['stddef.h', []],
   ['float.h', []],
+  [
+    'ctype.h',
+    [
+      'isalpha',
+      'isdigit',
+      'isalnum',
+      'isspace',
+      'isupper',
+      'islower',
+      'ispunct',
+      'isxdigit',
+      'iscntrl',
+      'isprint',
+      'isgraph',
+      'toupper',
+      'tolower',
+    ].map((name) => ({ name, returns: INT_TYPE, params: [INT_TYPE], variadic: false })),
+  ],
+  [
+    'time.h',
+    [
+      { name: 'time', returns: TIME_T_TYPE, params: [pointerType(TIME_T_TYPE)], variadic: false },
+      { name: 'clock', returns: CLOCK_T_TYPE, params: [], variadic: false },
+      {
+        name: 'difftime',
+        returns: DOUBLE_TYPE,
+        params: [TIME_T_TYPE, TIME_T_TYPE],
+        variadic: false,
+      },
+    ],
+  ],
   [
     'string.h',
     [
@@ -161,7 +196,6 @@ const withFloatVariants = (names: string): string[] =>
 
 /** Every C11 library function, and function-like macro, by its name (Annex K excluded). */
 const C11_NAMES = [
-  'assert',
   ...withFloatVariants(
     'cabs cacos cacosh carg casin casinh catan catanh ccos ccosh cexp cimag clog conj cpow cproj creal csin csinh csqrt ctan ctanh',
   ),

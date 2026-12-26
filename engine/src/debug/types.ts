@@ -91,6 +91,7 @@ export type DebugValue =
       readonly address: string;
       readonly null?: boolean;
       readonly invalid?: boolean;
+      readonly fn?: string;
       readonly string?: string;
       readonly stringTruncated?: boolean;
     }

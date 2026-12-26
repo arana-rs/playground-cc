@@ -19,7 +19,8 @@ How the engine represents memory, what a pointer is, and which memory errors it 
 - **A pointer stored in memory keeps its block byte by byte**: each of its 8 bytes remembers the block and its position in the pointer, and copying the bytes in any way (`memcpy`, a loop over `unsigned char`) copies that too. Reading 8 bytes that are the 8 bytes of one pointer, in order, gives that pointer back; any other mix gives a pointer with no block, and using it stops with `ub.invalid_pointer`.
 - **Integers and pointers**: converting a pointer to an integer gives its address. Converting an integer to a pointer is not supported (`unsupported.construct` with key `integer_to_pointer`, [language](language.md#not-supported)), except a null pointer constant.
 - `NULL` is address 0 with no block.
-- **Using a pointer** means dereferencing it, doing arithmetic on it, comparing it with `<`, `<=`, `>`, `>=`, or passing it to `free`. Assigning it, comparing it with `==` or `!=`, and printing it with `%p` are not uses, so `free(p); if (p != NULL)` is not stopped.
+- **Function pointers (0.10, 1.0)**: each user function and each addressed non-variadic subset library function gets a deterministic numeric code address in its own range below static data (starting at `0x200000`, 16 bytes apart, in deterministic translation-unit and declaration order; library functions in a fixed order). Stored in memory, a function pointer takes 8 bytes and keeps its target byte by byte like an object pointer, so copying its bytes (`memcpy`, `unsigned char`) preserves it and mixing or overwriting bytes produces an invalid pointer. Converting a function pointer to an integer gives its address.
+- **Using a pointer** means dereferencing or calling it, doing arithmetic on it, comparing it with `<`, `<=`, `>`, `>=`, or passing it to `free`. Assigning it, comparing it with `==` or `!=`, and printing it with `%p` are not uses, so `free(p); if (p != NULL)` is not stopped.
 
 ## The stack and the heap
 
@@ -35,14 +36,15 @@ Each one stops the program during the run with its code ([errors](errors.md)).
 | Phase | Error | Code |
 |---|---|---|
 | 0.3 | Access outside the block, or pointer arithmetic that leaves it (one past the end is allowed, but not dereferenced); carries `size` and `offset`, and `name` for a variable | `ub.out_of_bounds` |
-| 0.3 | Dereferencing a null pointer, or arithmetic on it other than adding 0 | `ub.null_dereference` |
-| 0.3 | Using a pointer with no block (its bytes were partly overwritten or mixed) | `ub.invalid_pointer` |
+| 0.3 | Dereferencing or calling a null pointer, or arithmetic on it other than adding 0 | `ub.null_dereference` |
+| 0.3 | Using or calling a pointer with no valid block or function target (its bytes were partly overwritten or mixed) | `ub.invalid_pointer` |
 | 0.3 | Using a pointer to a local whose scope has ended (returning `&local`, for example); carries `name` | `ub.dangling_pointer` |
 | 0.3 | Writing into a string literal | `ub.string_literal_write` |
 | 0.3 | Writing into an object defined `const`, through a cast; carries `name`. The whole block is read-only, as a string literal's is; a `const` member of a non-`const` struct is not detected | `ub.const_write` |
 | 0.5 | Using a pointer to a freed heap block | `ub.use_after_free` |
 | 0.5 | Freeing a heap block twice | `ub.double_free` |
 | 0.5 | Freeing a pointer that is not the start of a live heap block (a local's address, `p + 1`, a string literal) | `ub.invalid_free` |
+| 0.10 | Calling a function through a function pointer cast to an incompatible function type; carries `expected` and `actual` | `ub.incompatible_call` |
 
 **Not detected**: they behave as on x86-64.
 - Misaligned accesses and strict-aliasing violations.

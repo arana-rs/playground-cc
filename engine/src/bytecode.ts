@@ -2,7 +2,14 @@
 // whole state is a few indexes and arrays, never the JavaScript call stack
 // (design/engine.md#execution-model).
 import type { BinaryOperator, Block, Declaration, Expression, Statement } from './ast';
-import type { AggregateInitOp, FunctionSymbol, InitPlan, Program, VariableSymbol } from './checker';
+import type {
+  AggregateInitOp,
+  FunctionSymbol,
+  FunctionType,
+  InitPlan,
+  Program,
+  VariableSymbol,
+} from './checker';
 import type { Range } from './diagnostic';
 import { conflicts, isUnsequenced, needsRuntimeSequencing } from './sequencing';
 import {
@@ -12,6 +19,7 @@ import {
   integerPromote,
   isAggregate,
   isEnum,
+  isFunctionPointer,
   isInteger,
   isPointer,
   isRecord,
@@ -46,6 +54,7 @@ export type Instruction =
   | { op: 'addr_local'; slot: number; range?: Range }
   | { op: 'addr_static'; slot: number; range?: Range }
   | { op: 'addr_string'; slot: number; range?: Range }
+  | { op: 'addr_func'; fn: FunctionSymbol; range?: Range }
   | { op: 'check_addr'; size: number; range: Range }
   | { op: 'step'; range: Range }
   /** Reads a variable. */
@@ -165,11 +174,20 @@ export type Instruction =
       used: boolean;
       range: Range;
     }
+  | {
+      op: 'call_indirect';
+      fnType: FunctionType;
+      argTypes: Type[];
+      args: Range[];
+      used: boolean;
+      range: Range;
+    }
   | { op: 'return'; value: boolean; range: Range }
   /** The end of a non-`void` function other than `main`, reached without `return`. */
   | { op: 'missing_return'; range: Range }
   /** The end of the startup code: the run ends with the status `main` returned. */
   | { op: 'exit' }
+  | { op: 'assert_fail'; expression: string; range: Range }
   /** The start of a full expression whose accesses are checked for sequencing. */
   | { op: 'sequence'; trackMem?: boolean };
 
@@ -202,6 +220,16 @@ interface Jumps {
   otherwise?: number;
 }
 
+function decodeBytes(bytes: Uint8Array): string {
+  try {
+    return decodeURIComponent(
+      Array.from(bytes, (b) => `%${b.toString(16).padStart(2, '0')}`).join(''),
+    );
+  } catch {
+    return Array.from(bytes, (b) => (b < 0x80 ? String.fromCharCode(b) : '\uFFFD')).join('');
+  }
+}
+
 /** Unique numeric sequencing id for a local or static variable. */
 function varId(symbol: VariableSymbol): number {
   return symbol.storage === 'local' ? symbol.slot : -(symbol.slot + 1);
@@ -218,7 +246,7 @@ export function startup(main: FunctionSymbol, hasArgs: boolean): Instruction[] {
   code.push({
     op: 'call',
     fn: main,
-    argTypes: main.type.params,
+    argTypes: [...main.type.params],
     args: [],
     used: true,
     range,
@@ -727,6 +755,11 @@ class Compiler {
   #address(lvalue: Expression, stepRange?: Range): void {
     switch (lvalue.kind) {
       case 'name': {
+        const sym = this.#program.symbols.get(lvalue);
+        if (sym?.kind === 'function') {
+          this.#emit({ op: 'addr_func', fn: sym, range: stepRange ?? lvalue.range });
+          return;
+        }
         const symbol = this.#variable(lvalue);
         this.#emit({
           op: symbol.storage === 'local' ? 'addr_local' : 'addr_static',
@@ -823,6 +856,10 @@ class Compiler {
       }
       case 'name': {
         const sym = this.#program.symbols.get(expression);
+        if (sym?.kind === 'function') {
+          this.#emit({ op: 'addr_func', fn: sym, range: expression.range });
+          return;
+        }
         if (sym?.kind === 'enum_constant') {
           this.#emit({
             op: 'constant',
@@ -864,6 +901,11 @@ class Compiler {
       case 'deref':
       case 'subscript': {
         const raw = unqualify(this.#rawTypeOf(expression));
+        if (expression.kind === 'deref' && raw.kind === 'function') {
+          this.#operand(expression, 0, expression.operand, true);
+          this.#emit({ op: 'step', range: expression.range });
+          return;
+        }
         this.#address(expression);
         if (raw.kind === 'array') {
           this.#emit({ op: 'check_addr', size: sizeOf(raw), range: expression.range });
@@ -973,6 +1015,13 @@ class Compiler {
         });
         return;
       }
+      case 'assert_fail':
+        this.#emit({
+          op: 'assert_fail',
+          expression: decodeBytes(expression.expression),
+          range: expression.range,
+        });
+        return;
       case 'member': {
         const raw = unqualify(this.#rawTypeOf(expression));
         if (this.#isLvalue(expression)) {
@@ -1238,24 +1287,51 @@ class Compiler {
         return;
       }
       case 'call': {
-        const fn = this.#program.symbols.get(expression.callee);
-        if (fn?.kind !== 'function') throw new Error('not a function');
+        const calleeSym =
+          expression.callee.kind === 'name'
+            ? this.#program.symbols.get(expression.callee)
+            : undefined;
+        if (calleeSym?.kind === 'function') {
+          const argTypes: Type[] = [];
+          for (const [i, arg] of expression.args.entries()) {
+            this.#operand(expression, i + 1, arg, true);
+            const param = calleeSym.type.params[i];
+            const rawType = this.#typeOf(arg);
+            const targetType =
+              param !== undefined
+                ? param
+                : i >= calleeSym.type.params.length
+                  ? defaultPromote(rawType)
+                  : rawType;
+            this.#convert(rawType, targetType, arg.range);
+            argTypes.push(targetType);
+          }
+          const args = expression.args.map((arg) => arg.range);
+          this.#emit({ op: 'call', fn: calleeSym, argTypes, args, used, range: expression.range });
+          return;
+        }
+        const calleeType = this.#typeOf(expression.callee);
+        if (!isFunctionPointer(calleeType)) throw new Error('not a callable function pointer');
+        const fnType = calleeType.target;
+        this.#operand(expression, 0, expression.callee, true);
         const argTypes: Type[] = [];
         for (const [i, arg] of expression.args.entries()) {
-          this.#operand(expression, i, arg, true);
-          const param = fn.type.params[i];
+          this.#operand(expression, i + 1, arg, true);
+          const param = fnType.params[i];
           const rawType = this.#typeOf(arg);
-          const targetType =
-            param !== undefined
-              ? param
-              : i >= fn.type.params.length
-                ? defaultPromote(rawType)
-                : rawType;
+          const targetType = param !== undefined ? param : rawType;
           this.#convert(rawType, targetType, arg.range);
           argTypes.push(targetType);
         }
         const args = expression.args.map((arg) => arg.range);
-        this.#emit({ op: 'call', fn, argTypes, args, used, range: expression.range });
+        this.#emit({
+          op: 'call_indirect',
+          fnType,
+          argTypes,
+          args,
+          used,
+          range: expression.range,
+        });
         return;
       }
     }
