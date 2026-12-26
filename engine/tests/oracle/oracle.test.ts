@@ -22,7 +22,7 @@ function loadCaseFiles(name: string): SourceInput[] {
   const folderPath = join(dir, name);
   if (existsSync(folderPath)) {
     const files = readdirSync(folderPath, { withFileTypes: true }).sort((a, b) =>
-      a.name.localeCompare(b.name),
+      a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
     );
     expect(files.length, `${name}/`).toBeGreaterThan(0);
     for (const file of files) {

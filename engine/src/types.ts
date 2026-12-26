@@ -806,12 +806,13 @@ export function canCompareEqualityPointers(
   bNull: boolean,
   steps?: Steps,
   range?: Range,
+  crossTU = false,
 ): boolean {
   if (a.kind === 'pointer' && bNull) return true;
   if (b.kind === 'pointer' && aNull) return true;
   if (a.kind !== 'pointer' || b.kind !== 'pointer') return false;
   if (isVoid(a.target) || isVoid(b.target)) return true;
-  return compatibleTypes(unqualify(a.target), unqualify(b.target), true, steps, range);
+  return compatibleTypes(unqualify(a.target), unqualify(b.target), true, steps, range, crossTU);
 }
 
 /** C11 6.5.8p2 relational comparison (`<`, `<=`, `>`, `>=`) between compatible object pointers. */
@@ -820,17 +821,24 @@ export function canCompareRelationalPointers(
   b: Type,
   steps?: Steps,
   range?: Range,
+  crossTU = false,
 ): boolean {
   if (a.kind !== 'pointer' || b.kind !== 'pointer') return false;
   if (isVoid(a.target) || isVoid(b.target)) return false;
-  return compatibleTypes(unqualify(a.target), unqualify(b.target), true, steps, range);
+  return compatibleTypes(unqualify(a.target), unqualify(b.target), true, steps, range, crossTU);
 }
 
 /** C11 6.5.6p3 pointer subtraction (`p - q`) between compatible complete object pointers. */
-export function canSubtractPointers(a: Type, b: Type, steps?: Steps, range?: Range): boolean {
+export function canSubtractPointers(
+  a: Type,
+  b: Type,
+  steps?: Steps,
+  range?: Range,
+  crossTU = false,
+): boolean {
   if (a.kind !== 'pointer' || b.kind !== 'pointer') return false;
   if (!isComplete(a.target) || !isComplete(b.target)) return false;
-  return compatibleTypes(unqualify(a.target), unqualify(b.target), true, steps, range);
+  return compatibleTypes(unqualify(a.target), unqualify(b.target), true, steps, range, crossTU);
 }
 
 /** C11 6.5.15p6 composite pointer result type for `?:`, or undefined if incompatible. */
@@ -841,6 +849,7 @@ export function commonPointerType(
   bNull: boolean,
   steps?: Steps,
   range?: Range,
+  crossTU = false,
 ): PointerType | undefined {
   if (a.kind === 'pointer' && bNull) return unqualify(a);
   if (b.kind === 'pointer' && aNull) return unqualify(b);
@@ -849,7 +858,7 @@ export function commonPointerType(
   if (isVoid(a.target) || isVoid(b.target)) {
     return pointerType(bothConst ? scalarType('void', { const: true }) : VOID_TYPE);
   }
-  const baseTarget = compositeType(unqualify(a.target), unqualify(b.target), steps, range);
+  const baseTarget = compositeType(unqualify(a.target), unqualify(b.target), steps, range, crossTU);
   if (baseTarget === undefined) return undefined;
   return pointerType(bothConst ? qualifyConst(baseTarget) : baseTarget);
 }

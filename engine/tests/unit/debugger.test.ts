@@ -1927,5 +1927,108 @@ describe('DebugSession', () => {
         text: '1',
       });
     });
+
+    it('keeps pruned unused extern variables from colliding with argv', () => {
+      const code = [
+        'extern int ghost;',
+        'int main(int argc, char *argv[]) {',
+        '  (void)argc;',
+        '  return argv[0] != 0 ? 0 : 1;',
+        '}',
+      ].join('\n');
+      const session = createLoadedSession(code);
+      cmdRunToPause(session, 'start');
+
+      const before = findAnswer(cmdPaused(session, 'print argv[0]'), 'value');
+      expect(before.value.kind).toBe('pointer');
+      expectErrorCode(cmdPaused(session, 'print ghost'), 'not_in_scope');
+      expectErrorCode(cmdPaused(session, 'set var ghost = 0'), 'not_in_scope');
+      const after = findAnswer(cmdPaused(session, 'print argv[0]'), 'value');
+      expect(after.value).toEqual(before.value);
+    });
+
+    it('bounds macro expansion in print and ptype with the step budget', () => {
+      const defs = ['#define S1(x) #x', '#define S(x) S1(x)', '#define B0 a'];
+      for (let i = 1; i <= 24; i++) {
+        defs.push(`#define B${i} B${i - 1} B${i - 1}`);
+      }
+      defs.push('int main(void) { int x = 1; return x; }');
+      const session = createLoadedSession(defs.join('\n'), { ...LIMITS, steps: 20_000 });
+      cmdRunToPause(session, 'start');
+
+      const printErr = findAnswer(cmdPaused(session, 'print S(B24)'), 'error');
+      expect(printErr.error.diagnostic?.code).toBe('limit.steps');
+      const ptypeErr = findAnswer(cmdPaused(session, 'ptype S(B24)'), 'error');
+      expect(ptypeErr.error.diagnostic?.code).toBe('limit.steps');
+
+      // Program still runs cleanly because debugger expansion uses a fresh budget.
+      const end = cmdRunToPause(session, 'continue');
+      expect(findAnswer(end.answers, 'program_exited').status).toBe(1);
+    });
+
+    it('supports cross-TU compatible struct pointer ops and rejects incompatible record ternaries', () => {
+      const files = [
+        {
+          name: 'a.c',
+          text: [
+            'struct Box { int v; };',
+            'struct Box ba[2] = { { 10 }, { 20 } };',
+            'extern int touch(void);',
+            'int main(void) {',
+            '  int r = touch();',
+            '  return r;',
+            '}',
+          ].join('\n'),
+        },
+        {
+          name: 'b.c',
+          text: [
+            'struct Box { int v; };',
+            'struct Other { double d; };',
+            'static struct Box bb = { 30 };',
+            'static struct Other other = { 1.5 };',
+            'static struct Box *pb = &bb;',
+            'int touch(void) { return pb->v + (int)other.d; }',
+          ].join('\n'),
+        },
+      ];
+      const session = createLoadedSession(files);
+      cmdRunToPause(session, 'start');
+
+      expect(
+        findAnswer(cmdPaused(session, 'print &a.c::ba[0] == &b.c::bb'), 'value').value,
+      ).toEqual({
+        kind: 'int',
+        text: '0',
+      });
+      const rel = findAnswer(cmdPaused(session, 'print &a.c::ba[0] < &b.c::bb'), 'value');
+      expect(rel.value.kind).toBe('int');
+      cmdPaused(session, 'set var b.c::pb = &a.c::ba[1]');
+      expect(findAnswer(cmdPaused(session, 'print b.c::pb - &a.c::ba[0]'), 'value').value).toEqual({
+        kind: 'int',
+        text: '1',
+      });
+      expect(
+        findAnswer(cmdPaused(session, 'print (1 ? &a.c::ba[0] : &b.c::bb)->v'), 'value').value,
+      ).toEqual({
+        kind: 'int',
+        text: '10',
+      });
+      expectErrorCode(cmdPaused(session, 'ptype 1 ? a.c::ba[0] : b.c::other'), 'type_error');
+    });
+
+    it('supports quoted file names in list ranges', () => {
+      const files = [
+        { name: 'helper.c', text: 'int helper(void) {\n  return 7;\n}\n' },
+        {
+          name: 'main.c',
+          text: 'extern int helper(void);\nint main(void) {\n  return helper();\n}\n',
+        },
+      ];
+      const session = createLoadedSession(files);
+      const listing = findAnswer(cmdPaused(session, "list 'helper.c':1,2"), 'list');
+      expect(listing.lines.map((line) => line.line)).toEqual([1, 2]);
+      expect(listing.lines[0]?.text).toBe('int helper(void) {');
+    });
   });
 });

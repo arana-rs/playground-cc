@@ -334,8 +334,10 @@ export class Checker {
   readonly #tuGlobals = new Map<string, TuGlobalEntry>();
   readonly #tuFunctions = new Map<string, TuFuncEntry>();
   readonly #tuLinkage = new Map<string, 'external' | 'internal'>();
-  readonly #tuExternVarTypes = new Map<string, Type>();
-  readonly #tuExternFuncTypes = new Map<string, FunctionType>();
+  readonly #tuExternVarTypes = new Map<string, { type: Type; range: Range }>();
+  readonly #tuExternFuncTypes = new Map<string, { type: FunctionType; range: Range }>();
+  readonly #allExternVarDecls: { name: string; type: Type; range: Range }[] = [];
+  readonly #allExternFuncDecls: { name: string; type: FunctionType; range: Range }[] = [];
   readonly #statics: StaticVariable[] = [];
   /** Functions in the order of their first call, with where that call is. */
   readonly #called = new Map<FunctionSymbol, Range>();
@@ -419,6 +421,7 @@ export class Checker {
         }
         ext.type = combined;
         (this.#statics[ext.slot] as StaticVariable).type = combined;
+        this.#tuExternVarTypes.set(name, { type: completed, range: global.defRange });
       }
       if (global.linkage === 'external') {
         const ext = this.#externalVars.get(name) as ExternalVarEntry;
@@ -433,26 +436,77 @@ export class Checker {
       }
     }
 
+    for (const [name, entry] of this.#tuExternVarTypes) {
+      this.#allExternVarDecls.push({ name, type: entry.type, range: entry.range });
+    }
+    for (const [name, entry] of this.#tuExternFuncTypes) {
+      this.#allExternFuncDecls.push({ name, type: entry.type, range: entry.range });
+    }
     this.#popScope();
     this.#checkedUnits.push(unit);
   }
 
   link(): Program {
+    // Re-verify cross-TU compatibility now that every TU's structs, unions, and enums are complete.
+    const mergedVarTypes = new Map<string, Type>();
+    for (const decl of this.#allExternVarDecls) {
+      const prev = mergedVarTypes.get(decl.name);
+      if (prev === undefined) {
+        mergedVarTypes.set(decl.name, decl.type);
+        continue;
+      }
+      const combined = compositeType(prev, decl.type, this.#steps, decl.range, true);
+      if (combined === undefined) {
+        throw error('type.conflicting_types', decl.range, { name: decl.name });
+      }
+      mergedVarTypes.set(decl.name, combined);
+    }
+    for (const [name, merged] of mergedVarTypes) {
+      const ext = this.#externalVars.get(name);
+      if (ext !== undefined) {
+        ext.type = merged;
+        (this.#statics[ext.slot] as StaticVariable).type = merged;
+      }
+    }
+
+    const mergedFuncTypes = new Map<string, FunctionType>();
+    for (const decl of this.#allExternFuncDecls) {
+      const prev = mergedFuncTypes.get(decl.name);
+      if (prev === undefined) {
+        mergedFuncTypes.set(decl.name, decl.type);
+        continue;
+      }
+      if (!this.#sameFunctionType(prev, decl.type, decl.range, true)) {
+        throw error('type.conflicting_types', decl.range, { name: decl.name });
+      }
+      const combined = this.#compositeFunctionType(prev, decl.type, decl.range, true);
+      if (combined !== undefined) mergedFuncTypes.set(decl.name, combined);
+    }
+    for (const [name, merged] of mergedFuncTypes) {
+      const fn = this.#externalFuncs.get(name);
+      if (fn !== undefined && fn.definition === undefined) {
+        fn.type = merged;
+      }
+    }
+
     // Check external variables for function collisions and undefined uses, and prune unused externs.
     const unusedSlots = new Set<number>();
     for (const [name, ext] of this.#externalVars) {
-      if (ext.defined || ext.firstUse !== undefined) {
-        const fn = this.#externalFuncs.get(name);
-        if (fn !== undefined && (fn.definition !== undefined || this.#called.has(fn))) {
-          if (ext.defined && fn.definition !== undefined) {
-            throw error('name.redefined', ext.definedRange ?? fn.definition.declarator.nameRange, {
-              name,
-            });
-          }
-          throw error('type.conflicting_types', ext.firstUse ?? ext.definedRange ?? fn.range, {
+      const fn = this.#externalFuncs.get(name);
+      if (
+        fn !== undefined &&
+        (fn.definition !== undefined || this.#called.has(fn) || fn.library === undefined)
+      ) {
+        if (ext.defined && fn.definition !== undefined) {
+          throw error('name.redefined', ext.definedRange ?? fn.definition.declarator.nameRange, {
             name,
           });
         }
+        throw error(
+          'type.conflicting_types',
+          ext.firstUse ?? ext.definedRange ?? this.#statics[ext.slot]?.range ?? fn.range,
+          { name },
+        );
       }
       if (!ext.defined) {
         if (ext.firstUse !== undefined) {
@@ -474,7 +528,8 @@ export class Checker {
       }
       for (const symbol of this.#allStaticSymbols) {
         const mapped = slotMap.get(symbol.slot);
-        symbol.slot = mapped !== undefined ? mapped : -1;
+        // -2 is reserved for stdin and -1 for argv in Interpreter.staticBlock.
+        symbol.slot = mapped !== undefined ? mapped : -3;
       }
       for (const entry of kept) {
         for (let i = 0; i < entry.writes.length; i++) {
@@ -777,8 +832,11 @@ export class Checker {
       return fn;
     }
 
+    if (this.#tuExternVarTypes.has(name)) {
+      throw error('name.redefined', range, { name });
+    }
     const prevTuType = this.#tuExternFuncTypes.get(name);
-    if (prevTuType !== undefined && !this.#sameFunctionType(prevTuType, type, range, false)) {
+    if (prevTuType !== undefined && !this.#sameFunctionType(prevTuType.type, type, range, false)) {
       throw error('type.conflicting_types', range, { name });
     }
     let canonical = this.#externalFuncs.get(name);
@@ -810,7 +868,7 @@ export class Checker {
     } else {
       const tuType =
         prevTuType !== undefined
-          ? (this.#compositeFunctionType(prevTuType, type, range, false) ?? type)
+          ? (this.#compositeFunctionType(prevTuType.type, type, range, false) ?? type)
           : type;
       tuSymbol = {
         kind: 'function',
@@ -826,7 +884,7 @@ export class Checker {
       }
     }
     this.#tuLinkage.set(name, 'external');
-    this.#tuExternFuncTypes.set(name, tuSymbol.type);
+    this.#tuExternFuncTypes.set(name, { type: tuSymbol.type, range });
     this.#setOrdinary(name, tuSymbol, range.start);
     return tuSymbol;
   }
@@ -941,13 +999,13 @@ export class Checker {
     if (prevLinkage === 'internal') {
       throw error('syntax.invalid_storage_class', range);
     }
-    if (this.#tuFunctions.get(name)?.linkage === 'external') {
+    if (this.#tuFunctions.get(name)?.linkage === 'external' || this.#tuExternFuncTypes.has(name)) {
       throw error('name.redefined', range, { name });
     }
     const prevTuType = this.#tuExternVarTypes.get(name);
     if (
       prevTuType !== undefined &&
-      !compatibleTypes(prevTuType, type, true, this.#steps, range, false)
+      !compatibleTypes(prevTuType.type, type, true, this.#steps, range, false)
     ) {
       throw error('type.conflicting_types', range, { name });
     }
@@ -975,10 +1033,10 @@ export class Checker {
 
     const tuType =
       prevTuType !== undefined
-        ? (compositeType(prevTuType, type, this.#steps, range, false) ?? type)
+        ? (compositeType(prevTuType.type, type, this.#steps, range, false) ?? type)
         : type;
     this.#tuLinkage.set(name, 'external');
-    this.#tuExternVarTypes.set(name, tuType);
+    this.#tuExternVarTypes.set(name, { type: tuType, range });
     if (existingInScope !== undefined && existingInScope.kind === 'variable') {
       existingInScope.type = tuType;
       return existingInScope;
@@ -1063,7 +1121,7 @@ export class Checker {
           existingEntry.range = range;
           existingEntry.file = this.#currentFile;
         }
-        this.#tuExternVarTypes.set(name, tuExisting.symbol.type);
+        this.#tuExternVarTypes.set(name, { type: tuExisting.symbol.type, range });
       } else {
         existingEntry.type = tuExisting.symbol.type;
       }
@@ -1108,10 +1166,13 @@ export class Checker {
       return { symbol, entry };
     }
 
+    if (this.#tuExternFuncTypes.has(name)) {
+      throw error('name.redefined', range, { name });
+    }
     const sameTuType = this.#tuExternVarTypes.get(name);
     if (
       sameTuType !== undefined &&
-      !compatibleTypes(sameTuType, type, true, this.#steps, range, false)
+      !compatibleTypes(sameTuType.type, type, true, this.#steps, range, false)
     ) {
       throw error('type.conflicting_types', range, { name });
     }
@@ -1140,7 +1201,7 @@ export class Checker {
 
     const tuType =
       sameTuType !== undefined
-        ? (compositeType(sameTuType, type, this.#steps, range, false) ?? type)
+        ? (compositeType(sameTuType.type, type, this.#steps, range, false) ?? type)
         : type;
     const symbol: VariableSymbol = {
       kind: 'variable',
@@ -1160,7 +1221,7 @@ export class Checker {
       defRange: range,
     });
     this.#tuLinkage.set(name, 'external');
-    this.#tuExternVarTypes.set(name, tuType);
+    this.#tuExternVarTypes.set(name, { type: tuType, range });
     this.#setOrdinary(name, symbol, range.start);
     return { symbol, entry };
   }
@@ -1721,7 +1782,7 @@ export class Checker {
               if (
                 prevTuType !== undefined &&
                 !compatibleTypes(
-                  prevTuType,
+                  prevTuType.type,
                   finalType,
                   true,
                   this.#steps,
@@ -1750,18 +1811,19 @@ export class Checker {
               entry.type = combined;
               entry.range = declarator.nameRange;
               entry.file = this.#currentFile;
-              this.#tuExternVarTypes.set(
-                declarator.name,
-                prevTuType !== undefined
-                  ? (compositeType(
-                      prevTuType,
-                      finalType,
-                      this.#steps,
-                      declarator.nameRange,
-                      false,
-                    ) ?? finalType)
-                  : finalType,
-              );
+              this.#tuExternVarTypes.set(declarator.name, {
+                type:
+                  prevTuType !== undefined
+                    ? (compositeType(
+                        prevTuType.type,
+                        finalType,
+                        this.#steps,
+                        declarator.nameRange,
+                        false,
+                      ) ?? finalType)
+                    : finalType,
+                range: declarator.nameRange,
+              });
             } else {
               entry.type = finalType;
             }

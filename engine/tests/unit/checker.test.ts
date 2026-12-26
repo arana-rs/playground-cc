@@ -1099,5 +1099,98 @@ int main(void) {
         )?.code,
       ).toBe('limit.static_data');
     });
+
+    it('re-checks late-completed cross-TU structs and enums on extern declarations', () => {
+      // b.c completes S first; a.c declares `extern struct S *p;` before completing S differently.
+      expect(
+        checkFilesError([
+          { name: 'b.c', text: 'struct S { int x; }; struct S *p = 0;' },
+          {
+            name: 'a.c',
+            text: 'struct S; extern struct S *p; struct S { double x; }; int main(void) { return p != 0; }',
+          },
+        ])?.code,
+      ).toBe('type.conflicting_types');
+
+      // Both TUs forward-declare S and complete it differently after `extern struct S *p;`.
+      expect(
+        checkFilesError([
+          {
+            name: 'a.c',
+            text: 'struct S; extern struct S *p; struct S { int x; }; int main(void) { return p != 0; }',
+          },
+          {
+            name: 'b.c',
+            text: 'struct S; extern struct S *p; struct S { double x; }; struct S *p = 0;',
+          },
+        ])?.code,
+      ).toBe('type.conflicting_types');
+
+      // Late-completed incompatible struct and union in external function parameters.
+      expect(
+        checkFilesError([
+          { name: 'b.c', text: 'struct S { int x; }; void f(struct S *p) { (void)p; }' },
+          {
+            name: 'a.c',
+            text: 'struct S; void f(struct S *p); struct S { double x; }; int main(void) { return 0; }',
+          },
+        ])?.code,
+      ).toBe('type.conflicting_types');
+      expect(
+        checkFilesError([
+          { name: 'b.c', text: 'union U { int x; }; void f(union U *p) { (void)p; }' },
+          {
+            name: 'a.c',
+            text: 'union U; void f(union U *p); union U { double x; }; int main(void) { return 0; }',
+          },
+        ])?.code,
+      ).toBe('type.conflicting_types');
+
+      // Compatible late-completed cross-TU struct succeeds.
+      expect(
+        checkFilesError([
+          { name: 'b.c', text: 'struct S { int x; }; struct S *p = 0;' },
+          {
+            name: 'a.c',
+            text: 'struct S; extern struct S *p; struct S { int x; }; int main(void) { return p != 0; }',
+          },
+        ]),
+      ).toBeUndefined();
+    });
+
+    it('rejects external variable vs function collisions while sparing unused stdlib declarations', () => {
+      // Same TU: block-scope declaration colliding with later file-scope declaration.
+      expect(
+        checkError('void foo(void) { int bar(void); } int bar = 5; int main(void) { return bar; }')
+          ?.code,
+      ).toBe('name.redefined');
+      expect(
+        checkError(
+          'void foo(void) { extern int bar; } int bar(void) { return 5; } int main(void) { return bar(); }',
+        )?.code,
+      ).toBe('name.redefined');
+
+      // Cross-TU: variable vs uncalled function declaration, and function vs unused extern variable.
+      expect(
+        checkFilesError([
+          { name: 'a.c', text: 'int x = 5; int main(void) { return x; }' },
+          { name: 'b.c', text: 'int x(void);' },
+        ])?.code,
+      ).toBe('type.conflicting_types');
+      expect(
+        checkFilesError([
+          { name: 'a.c', text: 'int x(void) { return 5; } int main(void) { return x(); }' },
+          { name: 'b.c', text: 'extern int x;' },
+        ])?.code,
+      ).toBe('type.conflicting_types');
+
+      // Unused <stdlib.h> declaration does not collide with a global variable in another TU.
+      expect(
+        checkFilesError([
+          { name: 'a.c', text: '#include <stdlib.h>\nint main(void) { return 0; }' },
+          { name: 'b.c', text: 'int free = 1;' },
+        ]),
+      ).toBeUndefined();
+    });
   });
 });

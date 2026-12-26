@@ -449,9 +449,10 @@ function createDebugParser(
   text: string,
   macros: ReadonlyMap<string, MacroDef>,
   nesting: number,
+  maxSteps: number,
 ): Parser {
   const file = new SourceFile('<debugger>', text);
-  const steps = new Steps(Number.POSITIVE_INFINITY);
+  const steps = new Steps(maxSteps);
   const lexer = new Lexer(file, steps, { debug: true });
   const pp = new Preprocessor(lexer, steps, { initialMacros: macros, nesting });
   const tokens = new TokenStream(pp, steps);
@@ -467,7 +468,7 @@ function parseDebugExpression(
   frame?: DebugFrameView,
 ): Expression {
   const typedefs = buildTypedefs(ctx.program, tuFile, file, pos, frame);
-  const parser = createDebugParser(text, ctx.macros, ctx.limits.nesting);
+  const parser = createDebugParser(text, ctx.macros, ctx.limits.nesting, ctx.limits.steps);
   const hasOffsetof =
     tuFile !== undefined
       ? (ctx.program.hasOffsetofByFile.get(tuFile) ?? false)
@@ -484,7 +485,7 @@ function parseDebugTypeName(
   frame?: DebugFrameView,
 ): TypeName {
   const typedefs = buildTypedefs(ctx.program, tuFile, file, pos, frame);
-  const parser = createDebugParser(text, ctx.macros, ctx.limits.nesting);
+  const parser = createDebugParser(text, ctx.macros, ctx.limits.nesting, ctx.limits.steps);
   const hasOffsetof =
     tuFile !== undefined
       ? (ctx.program.hasOffsetofByFile.get(tuFile) ?? false)
@@ -796,6 +797,9 @@ class Evaluator {
       };
     }
     if (sym.storage === 'static') {
+      if (sym.slot < 0) {
+        fail('not_in_scope', { name: cutText(sym.name, this.#ctx.limits.text) });
+      }
       const block = interp.staticBlock(sym.slot);
       if (block === undefined) {
         fail('not_in_scope', { name: cutText(sym.name, this.#ctx.limits.text) });
@@ -1271,7 +1275,15 @@ class Evaluator {
         ) {
           resultType = unqualify(consDec);
         } else {
-          const commonPtr = commonPointerType(consDec, consNull, altDec, altNull);
+          const commonPtr = commonPointerType(
+            consDec,
+            consNull,
+            altDec,
+            altNull,
+            undefined,
+            undefined,
+            true,
+          );
           if (commonPtr === undefined) fail('type_error', {});
           resultType = commonPtr;
         }
@@ -1337,7 +1349,9 @@ class Evaluator {
         return { type: left.type, value: this.#pointerAddDebug(left.value as PointerValue, delta) };
       }
       if (operator === '-' && isPointer(left.type) && isPointer(right.type)) {
-        if (!canSubtractPointers(left.type, right.type)) fail('type_error', {});
+        if (!canSubtractPointers(left.type, right.type, undefined, undefined, true)) {
+          fail('type_error', {});
+        }
         const lp = left.value as PointerValue;
         const rp = right.value as PointerValue;
         const interp = this.#requireInterpreter();
@@ -1353,7 +1367,17 @@ class Evaluator {
         return { type: PTRDIFF_T_TYPE, value: this.#checkedInteger(diff, PTRDIFF_T_TYPE) };
       }
       if (operator === '==' || operator === '!=') {
-        if (!canCompareEqualityPointers(left.type, leftNull, right.type, rightNull)) {
+        if (
+          !canCompareEqualityPointers(
+            left.type,
+            leftNull,
+            right.type,
+            rightNull,
+            undefined,
+            undefined,
+            true,
+          )
+        ) {
           fail('type_error', {});
         }
         const lp = isPointer(left.type) ? (left.value as PointerValue) : NULL_POINTER;
@@ -1362,7 +1386,9 @@ class Evaluator {
         return { type: INT_TYPE, value: operator === '==' ? (eq ? 1n : 0n) : eq ? 0n : 1n };
       }
       if (comparisonOp(operator)) {
-        if (!canCompareRelationalPointers(left.type, right.type)) fail('type_error', {});
+        if (!canCompareRelationalPointers(left.type, right.type, undefined, undefined, true)) {
+          fail('type_error', {});
+        }
         const lp = left.value as PointerValue;
         const rp = right.value as PointerValue;
         const interp = this.#requireInterpreter();
@@ -1680,12 +1706,21 @@ class Evaluator {
           const a = decay(this.#typeofUnevaluated(expr.alternative));
           if (isArithmetic(c) && isArithmetic(a)) return usualArithmetic(c, a);
           if (isVoid(c) && isVoid(a)) return c;
-          if (isRecord(c) && isRecord(a)) return unqualify(c);
+          if (
+            isRecord(c) &&
+            isRecord(a) &&
+            compatibleTypes(c, a, false, undefined, undefined, true)
+          ) {
+            return unqualify(c);
+          }
           const ptr = commonPointerType(
             c,
             isZeroIntegerLiteral(expr.consequent),
             a,
             isZeroIntegerLiteral(expr.alternative),
+            undefined,
+            undefined,
+            true,
           );
           if (ptr === undefined) fail('type_error', {});
           return ptr;
@@ -1874,7 +1909,10 @@ export function resolvePtype(text: string, ctx: DebugEvalContext): EvalOutcome<P
     if (err instanceof DebugEvalException && err.debugError.code !== 'unknown_symbol') {
       return { ok: false, error: err.debugError };
     }
-    if (err instanceof DiagnosticError && err.diagnostic.code === 'limit.nesting') {
+    if (
+      err instanceof DiagnosticError &&
+      (err.diagnostic.code === 'limit.nesting' || err.diagnostic.code === 'limit.steps')
+    ) {
       return { ok: false, error: fromDiagnosticError(err, textLimit) };
     }
     // Fall through to expression parsing (variables, expressions, functions).

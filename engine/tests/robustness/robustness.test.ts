@@ -9,7 +9,7 @@ import { LIMITS, Run } from '../../src';
 const corpus = ['oracle', 'engine'].flatMap((folder) => {
   const dir = join(import.meta.dirname, '..', folder);
   return readdirSync(dir, { withFileTypes: true })
-    .sort((a, b) => a.name.localeCompare(b.name))
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
     .flatMap((entry) => {
       if (entry.isFile() && entry.name.endsWith('.c')) {
         return [readFileSync(join(dir, entry.name), 'utf8')];
@@ -256,11 +256,19 @@ describe('robustness', () => {
       for (let i = 0; i < RUNS; i++) {
         const next = random((Math.imul(SEED32, 1_000_003) + i) >>> 0);
         const text = next(10) === 0 ? noise(next) : mutate(next);
+        const files =
+          next(5) === 0
+            ? [
+                { name: 'main.c', text },
+                { name: 'a.h', text: next(4) === 0 ? noise(next) : mutate(next) },
+                { name: 'b.c', text: next(4) === 0 ? noise(next) : mutate(next) },
+              ]
+            : [{ name: 'main.c', text }];
         // Small slices pause the steps before the run too; large ones run whole programs.
         const slice = next(2) === 0 ? 50 : 5000;
         try {
           const run = new Run({
-            files: [{ name: 'main.c', text }],
+            files,
             limits: { ...LIMITS, steps: 20_000, output: 4096 },
           });
           let fed = false;
@@ -279,7 +287,8 @@ describe('robustness', () => {
           }
           expect(['exit', 'diagnostic']).toContain(state.end.reason);
         } catch (error) {
-          throw new Error(`run ${i} (seed ${SEED}) threw on:\n${text}\n${String(error)}`, {
+          const dump = files.map((file) => `--- ${file.name} ---\n${file.text}`).join('\n');
+          throw new Error(`run ${i} (seed ${SEED}) threw on:\n${dump}\n${String(error)}`, {
             cause: error,
           });
         }

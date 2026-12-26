@@ -716,4 +716,27 @@ describe('Preprocessor', () => {
       'punctuator:>',
     ]);
   });
+
+  it('rejects __VA_ARGS__ in object-like macro replacement lists', () => {
+    expect(ppError('#define OBJ __VA_ARGS__\nOBJ')?.code).toBe('syntax.expected_identifier');
+  });
+
+  it('charges step budget before allocating pasted and stringized macro text', () => {
+    const pasteBomb = [
+      '#define P(a, b) a ## b',
+      '#define P2(a, b) P(a, b)',
+      '#define B0 abcdefgh',
+      '#define B1 P2(B0, B0)',
+      '#define B2 P2(B1, B1)',
+      '#define B3 P2(B2, B2)',
+      '#define B4 P2(B3, B3)',
+      '#define B5 P2(B4, B4)',
+      '#define B6 P2(B5, B5)',
+      'B6',
+    ].join('\n');
+    expect(ppError(pasteBomb, 200)?.code).toBe('limit.steps');
+
+    const stringBomb = ['#define S(x) #x', `S("${'a'.repeat(300)}")`].join('\n');
+    expect(ppError(stringBomb, 200)?.code).toBe('limit.steps');
+  });
 });

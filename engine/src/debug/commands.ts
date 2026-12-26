@@ -235,6 +235,10 @@ function parseExamineSpec(
   };
 }
 
+function unquoteFile(raw: string): string {
+  return raw.length > 2 && raw.startsWith("'") && raw.endsWith("'") ? raw.slice(1, -1) : raw;
+}
+
 function parseLocation(
   arg: string,
   textLimit: number,
@@ -244,11 +248,7 @@ function parseLocation(
 
   const colon = arg.lastIndexOf(':');
   if (colon > 0) {
-    const rawFile = arg.slice(0, colon).trim();
-    const file =
-      rawFile.length > 2 && rawFile.startsWith("'") && rawFile.endsWith("'")
-        ? rawFile.slice(1, -1)
-        : rawFile;
+    const file = unquoteFile(arg.slice(0, colon).trim());
     const target = arg.slice(colon + 1).trim();
     const line = parsePositiveInt(target);
     if (file.length > 0 && line !== undefined) {
@@ -505,7 +505,7 @@ export function parseCommand(rawLine: string, textLimit: number): ParseCommandRe
         if (end === undefined) return fail('invalid_argument', { argument: cut(rest, textLimit) });
         const colon = left.lastIndexOf(':');
         if (colon > 0) {
-          const file = left.slice(0, colon).trim();
+          const file = unquoteFile(left.slice(0, colon).trim());
           const start = parsePositiveInt(left.slice(colon + 1).trim());
           if (file.length > 0 && start !== undefined) {
             return {

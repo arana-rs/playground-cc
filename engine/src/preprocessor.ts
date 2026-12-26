@@ -587,6 +587,9 @@ export class Preprocessor implements PPTokenSource {
       const replacement = tokens.slice(1);
       for (let i = 0; i < replacement.length; i++) {
         const token = replacement[i] as QueuedToken;
+        if (token.kind === 'identifier' && token.text === '__VA_ARGS__') {
+          throw syntaxError('syntax.expected_identifier', {}, rangeOf(token, token));
+        }
         if (!isPaste(token)) continue;
         if (i === 0 || i === replacement.length - 1 || isPaste(replacement[i - 1] as QueuedToken)) {
           throw syntaxError('syntax.invalid_paste', {}, rangeOf(token, token));
@@ -1316,20 +1319,23 @@ export class Preprocessor implements PPTokenSource {
     for (let i = 0; i < tokens.length; i++) {
       const tok = tokens[i] as QueuedToken;
       const prefix = i > 0 && tok.spaceBefore ? ' ' : '';
+      const baseBytes = utf8Length(tok.text) + prefix.length;
+      this.#steps.charge(baseBytes, site);
       const body =
         tok.kind === 'string' || tok.kind === 'character'
           ? tok.text.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
           : tok.text;
       const piece = prefix + body;
-      this.#steps.charge(utf8Length(piece), site);
+      const extraBytes = utf8Length(body) + prefix.length - baseBytes;
+      if (extraBytes > 0) this.#steps.charge(extraBytes, site);
       parts.push(piece);
     }
     return `"${parts.join('')}"`;
   }
 
   #paste(left: MacroToken, right: MacroToken, fileName: string, site: Range): MacroToken {
+    this.#steps.charge(utf8Length(left.text) + utf8Length(right.text), site);
     const text = left.text + right.text;
-    this.#steps.charge(utf8Length(text), site);
     try {
       const lexer = new Lexer(new SourceFile(fileName, text), new Steps(1000));
       const first = lexer.next();
