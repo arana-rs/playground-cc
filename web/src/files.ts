@@ -24,8 +24,19 @@ export type FileNameValidation =
  * are capped at `LIMITS.text` characters ending in `…`.
  */
 export function formatRefusedName(raw: string): string {
+  let sample = raw;
+  if (raw.length > LIMITS.text + 1) {
+    let count = 0;
+    let end = 0;
+    for (const ch of raw) {
+      end += ch.length;
+      count++;
+      if (count > LIMITS.text) break;
+    }
+    sample = raw.slice(0, end);
+  }
   let visible = '';
-  for (const piece of pieces(raw)) {
+  for (const piece of pieces(sample)) {
     visible +=
       typeof piece === 'string'
         ? piece.replaceAll('\t', '\\t').replaceAll('\n', '\\n')

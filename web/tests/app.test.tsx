@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { StrictMode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/App';
-import { STARTER_PROGRAM } from '../src/starter';
+import { STARTER_FILES } from '../src/starter';
 import { STOP_DELAY_MS } from '../src/useRun';
 import { FakeRunner } from './fake-runner';
 
@@ -29,15 +29,20 @@ describe('App', () => {
       true,
     );
     expect(screen.getByRole('textbox', { name: 'Code' }).textContent).toContain(
-      'typedef struct Node',
+      '#include "list.h"',
     );
+    expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual([
+      'main.c',
+      'list.h',
+      'list.c',
+    ]);
   });
 
   it('runs the code, shows the output, and the status it ended with', () => {
     const runner = new FakeRunner();
     render(<App runner={runner} />);
     fireEvent.click(screen.getByRole('button', { name: 'Run' }));
-    expect(runner.runs.map((r) => r.files)).toEqual([[{ name: 'main.c', text: STARTER_PROGRAM }]]);
+    expect(runner.runs.map((r) => r.files)).toEqual([STARTER_FILES]);
     expect(screen.getByRole('status').textContent).toBe('Running');
     const console = screen.getByRole('region', { name: 'Console' });
     expect(console.querySelector('pre')?.textContent).toBe('');
@@ -149,7 +154,7 @@ describe('App', () => {
       view?.dispatch({ changes: { from: 0, insert: '// edited\n' } });
     });
     fireEvent.click(screen.getByRole('button', { name: 'Run' }));
-    expect(runner.runs[0]?.files[0]?.text).toBe(`// edited\n${STARTER_PROGRAM}`);
+    expect(runner.runs[0]?.files[0]?.text).toBe(`// edited\n${STARTER_FILES[0]?.text}`);
   });
 
   it('draws invisible characters as marks in the editor', () => {

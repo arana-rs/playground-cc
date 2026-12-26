@@ -5,7 +5,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/App';
 import { FILE_LIMIT } from '../src/files';
-import { STARTER_PROGRAM } from '../src/starter';
+import { STARTER_FILES } from '../src/starter';
 import { CODE_KEY, saveProgram } from '../src/storage';
 import { FakeRunner } from './fake-runner';
 
@@ -57,10 +57,8 @@ describe('file tabs', () => {
     expect(document.activeElement).toBe(screen.getByRole('tab', { name: 'main.c' }));
 
     fireEvent.keyDown(screen.getByRole('tab', { name: 'main.c' }), { key: 'ArrowRight' });
-    expect(screen.getByRole('tab', { name: 'helper.h' }).getAttribute('aria-selected')).toBe(
-      'true',
-    );
-    fireEvent.keyDown(screen.getByRole('tab', { name: 'helper.h' }), { key: 'End' });
+    expect(screen.getByRole('tab', { name: 'list.h' }).getAttribute('aria-selected')).toBe('true');
+    fireEvent.keyDown(screen.getByRole('tab', { name: 'list.h' }), { key: 'End' });
     expect(screen.getByRole('tab', { name: 'helper.c' }).getAttribute('aria-selected')).toBe(
       'true',
     );
@@ -75,7 +73,7 @@ describe('file tabs', () => {
       'true',
     );
     expect(reloaded.view.state.doc.toString()).toBe('int add(int a, int b);\n');
-    expect(JSON.parse(localStorage.getItem(CODE_KEY) ?? '{}').files).toHaveLength(3);
+    expect(JSON.parse(localStorage.getItem(CODE_KEY) ?? '{}').files).toHaveLength(5);
   });
 
   it('refuses invalid, duplicate, and HTML-like names strictly as plain text', () => {
@@ -104,7 +102,7 @@ describe('file tabs', () => {
 
     fireEvent.keyDown(input, { key: 'Escape' });
     expect(screen.queryByRole('textbox', { name: 'New file name' })).toBeNull();
-    expect(screen.getAllByRole('tab')).toHaveLength(1);
+    expect(screen.getAllByRole('tab')).toHaveLength(STARTER_FILES.length);
   });
 
   it('disables adding once the file limit is reached', () => {
@@ -128,8 +126,9 @@ describe('file tabs', () => {
     const input = screen.getByRole('textbox', { name: 'Rename main.c' });
     fireEvent.change(input, { target: { value: 'entry.c' } });
     fireEvent.click(screen.getByRole('button', { name: 'Rename' }));
+    const mainText = STARTER_FILES[0]?.text ?? '';
     expect(screen.getByRole('tab', { name: 'entry.c' }).getAttribute('aria-selected')).toBe('true');
-    expect(view.state.doc.toString()).toBe(`// main edit\n${STARTER_PROGRAM}`);
+    expect(view.state.doc.toString()).toBe(`// main edit\n${mainText}`);
 
     addFile('other.c');
     act(() => {
@@ -137,11 +136,11 @@ describe('file tabs', () => {
     });
 
     fireEvent.click(screen.getByRole('tab', { name: 'entry.c' }));
-    expect(view.state.doc.toString()).toBe(`// main edit\n${STARTER_PROGRAM}`);
+    expect(view.state.doc.toString()).toBe(`// main edit\n${mainText}`);
     act(() => {
       undo(view);
     });
-    expect(view.state.doc.toString()).toBe(STARTER_PROGRAM);
+    expect(view.state.doc.toString()).toBe(mainText);
 
     fireEvent.click(screen.getByRole('tab', { name: 'other.c' }));
     expect(view.state.doc.toString()).toBe('// other edit\n');
@@ -155,6 +154,7 @@ describe('file tabs', () => {
     const confirmSpy = vi.spyOn(window, 'confirm');
     const alertSpy = vi.spyOn(window, 'alert');
     const promptSpy = vi.spyOn(window, 'prompt');
+    saveProgram([{ name: 'main.c', text: 'int main(void) { return 0; }' }], 'main.c');
     const { view } = mount();
 
     expect(
@@ -209,7 +209,7 @@ describe('file tabs', () => {
 
     fireEvent.click(screen.getByRole('tab', { name: 'main.c' }));
     expect(screen.getByRole('tab', { name: 'main.c' }).getAttribute('aria-selected')).toBe('true');
-    expect(view.state.doc.toString()).toBe(STARTER_PROGRAM);
+    expect(view.state.doc.toString()).toBe(STARTER_FILES[0]?.text);
     expect(view.state.readOnly).toBe(true);
 
     act(() => runner.last.ended({ reason: 'exit', status: 0 }));
@@ -260,6 +260,77 @@ describe('file tabs', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'helper.c' }));
     expect(container.querySelector('.cm-lintRange-error')).toBeNull();
     fireEvent.click(screen.getByRole('tab', { name: 'main.c' }));
+    expect(container.querySelector('.cm-lintRange-error')).not.toBeNull();
+  });
+
+  it('deletes whitespace-only files without confirmation and restores focus to the active tab after mutations', () => {
+    const confirmSpy = vi.spyOn(window, 'confirm');
+    const { view } = mount();
+
+    addFile('blank.h');
+    expect(document.activeElement).toBe(screen.getByRole('tab', { name: 'blank.h' }));
+    act(() => {
+      view.dispatch({ changes: { from: 0, insert: '  \n\t ' } });
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete blank.h' }));
+    expect(screen.queryByRole('tab', { name: 'blank.h' })).toBeNull();
+    expect(screen.queryByText(/Delete ‘blank\.h’/)).toBeNull();
+    expect(confirmSpy).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(screen.getByRole('tab', { name: 'list.c' }));
+
+    addFile('extra.c');
+    expect(document.activeElement).toBe(screen.getByRole('tab', { name: 'extra.c' }));
+    act(() => {
+      view.dispatch({ changes: { from: 0, insert: 'int x;' } });
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Rename extra.c' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Rename extra.c' }), {
+      target: { value: 'renamed.c' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Rename' }));
+    expect(document.activeElement).toBe(screen.getByRole('tab', { name: 'renamed.c' }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete renamed.c' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    expect(screen.queryByRole('tab', { name: 'renamed.c' })).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole('tab', { name: 'list.c' }));
+  });
+
+  it('selects and opens rename on double-clicking an inactive tab and scrolls active tabs into view', () => {
+    const scrollIntoView = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoView;
+    mount();
+    addFile('second.c');
+    scrollIntoView.mockClear();
+
+    const mainTab = screen.getByRole('tab', { name: 'main.c' });
+    fireEvent.doubleClick(mainTab);
+    expect(mainTab.getAttribute('aria-selected')).toBe('true');
+    const renameInput = screen.getByRole('textbox', { name: 'Rename main.c' });
+    expect(document.activeElement).toBe(renameInput);
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' });
+    fireEvent.keyDown(renameInput, { key: 'Escape' });
+  });
+
+  it('keeps active lint markers on a no-op rename', () => {
+    const { runner, container } = mount();
+    fireEvent.click(screen.getByRole('button', { name: 'Run' }));
+    act(() =>
+      runner.last.ended({
+        reason: 'diagnostic',
+        diagnostic: {
+          code: 'ub.division_by_zero',
+          args: {},
+          range: { file: 'main.c', start: { line: 2, column: 1 }, end: { line: 2, column: 5 } },
+        },
+      }),
+    );
+    expect(container.querySelector('.cm-lintRange-error')).not.toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Rename main.c' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Rename' }));
     expect(container.querySelector('.cm-lintRange-error')).not.toBeNull();
   });
 });

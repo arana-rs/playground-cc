@@ -5,9 +5,10 @@ import { EditorView } from '@codemirror/view';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { Diagnostic } from 'engine';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { App } from '../src/App';
+import { App, PHONE } from '../src/App';
 import { offsetOf } from '../src/components/Editor';
 import { FakeRunner } from './fake-runner';
+import { setMedia } from './media';
 
 const ch = (code: number) => String.fromCodePoint(code);
 const at = (line: number, start: number, end = start) => ({
@@ -501,6 +502,8 @@ describe('multi-file runs and range links', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Run' }));
     expect(runner.runs[0]?.files).toEqual([
       expect.objectContaining({ name: 'main.c' }),
+      expect.objectContaining({ name: 'list.h' }),
+      expect.objectContaining({ name: 'list.c' }),
       { name: 'helper.h', text: 'int helper(void);\n' },
       { name: 'helper.c', text: 'int helper(void) {\nreturn 1 / 0;\n}\n' },
     ]);
@@ -648,9 +651,9 @@ describe('multi-file runs and range links', () => {
       }),
     );
     fireEvent.click(screen.getByRole('button', { name: 'Delete gone.c' }));
-    expect(screen.getByRole('tab', { name: 'main.c' }).getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByRole('tab', { name: 'list.c' }).getAttribute('aria-selected')).toBe('true');
     fireEvent.click(screen.getByRole('button', { name: 'gone.c, line 1, column 1' }));
-    expect(screen.getByRole('tab', { name: 'main.c' }).getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByRole('tab', { name: 'list.c' }).getAttribute('aria-selected')).toBe('true');
   });
 
   it('renders control, bidi, and HTML-like characters in range.file safely as text marks', () => {
@@ -674,5 +677,45 @@ describe('multi-file runs and range links', () => {
     expect(link?.textContent).toBe('aU+202E<b>x</b>.c, line 1, column 1');
     expect(link?.querySelector('b')).toBeNull();
     expect(link?.querySelector('.special-char')).not.toBeNull();
+  });
+
+  it('switches both phone tab and file tab on cross-file range link click', () => {
+    setMedia(PHONE, true);
+    const runner = new FakeRunner();
+    const { container } = render(<App runner={runner} />);
+    addTab('helper.c', 'int boom(void) {\nreturn 1 / 0;\n}\n', container);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Run' }));
+    expect(screen.getByRole('tab', { name: /^Console/ }).getAttribute('aria-selected')).toBe(
+      'true',
+    );
+
+    act(() =>
+      runner.last.ended({
+        reason: 'diagnostic',
+        diagnostic: {
+          code: 'ub.division_by_zero',
+          args: {},
+          range: {
+            file: 'helper.c',
+            start: { line: 2, column: 8 },
+            end: { line: 2, column: 13 },
+          },
+        },
+      }),
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'helper.c, line 2, column 8' }));
+    expect(screen.getByRole('tab', { name: 'Code' }).getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByRole('tab', { name: 'helper.c' }).getAttribute('aria-selected')).toBe(
+      'true',
+    );
+    const view = EditorView.findFromDOM(
+      container.querySelector('.cm-editor') as HTMLElement,
+    ) as EditorView;
+    expect(view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to)).toBe(
+      '1 / 0',
+    );
+    expect(container.querySelector('.cm-lintRange-error')?.textContent).toBe('1 / 0');
   });
 });

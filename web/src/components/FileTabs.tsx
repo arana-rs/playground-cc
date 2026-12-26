@@ -57,6 +57,12 @@ function FileTabList({
   const localRefs = useRef(new Map<string, HTMLButtonElement | null>());
   const refs = tabRefs ?? localRefs;
   const activeFile = files.find((file) => file.id === activeId) ?? files[0];
+  const activeFileId = activeFile?.id;
+
+  useEffect(() => {
+    if (activeFileId === undefined) return;
+    refs.current.get(activeFileId)?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  }, [activeFileId, refs]);
 
   const moveFocus = (index: number) => {
     const target = files[index];
@@ -72,12 +78,13 @@ function FileTabList({
       className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto"
     >
       {files.map((file, index) => {
-        const active = file.id === activeFile?.id;
+        const active = file.id === activeFileId;
         return (
           <button
             key={file.id}
             ref={(node) => {
-              refs.current.set(file.id, node);
+              if (node !== null) refs.current.set(file.id, node);
+              else refs.current.delete(file.id);
             }}
             type="button"
             role="tab"
@@ -164,10 +171,19 @@ export function FileTabs({
   const inputRef = useRef<HTMLInputElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
   const tabRefs = useRef(new Map<string, HTMLButtonElement | null>());
+  const restoreTabFocusRef = useRef(false);
   const errorId = useId();
   const activeFile = files.find((file) => file.id === activeId) ?? files[0];
   const atLimit = files.length >= FILE_LIMIT;
   const isLastFile = files.length <= 1;
+
+  useEffect(() => {
+    if (!restoreTabFocusRef.current || mode !== undefined) return;
+    restoreTabFocusRef.current = false;
+    if (activeFile !== undefined) {
+      tabRefs.current.get(activeFile.id)?.focus();
+    }
+  }, [activeFile, mode]);
 
   // Close any open inline mutation panel once editing becomes locked.
   useEffect(() => {
@@ -221,17 +237,14 @@ export function FileTabs({
   };
 
   const handleDeleteClick = () => {
-    if (locked || activeFile === undefined) return;
-    if (isLastFile) {
-      setError(m.files_error_last_file());
-      return;
-    }
+    if (locked || activeFile === undefined || isLastFile) return;
     setError(undefined);
     if (isNonEmpty(activeFile.id)) {
       setMode({ kind: 'confirm_delete', targetId: activeFile.id, targetName: activeFile.name });
       return;
     }
     setMode(undefined);
+    restoreTabFocusRef.current = true;
     onDelete(activeFile.id);
   };
 
@@ -253,6 +266,7 @@ export function FileTabs({
         inputRef.current?.focus();
         return;
       }
+      restoreTabFocusRef.current = true;
       onAdd(draft);
       setMode(undefined);
       setDraft('');
@@ -269,6 +283,7 @@ export function FileTabs({
       inputRef.current?.focus();
       return;
     }
+    restoreTabFocusRef.current = true;
     onRename(mode.targetId, draft);
     setMode(undefined);
     setDraft('');
@@ -288,7 +303,9 @@ export function FileTabs({
           label={m.files_tabs_label()}
           onSelect={onSelect}
           onDoubleClick={(file) => {
-            if (!locked) openRename(file);
+            if (locked) return;
+            onSelect(file.id);
+            openRename(file);
           }}
           tabRefs={tabRefs}
         />
@@ -382,7 +399,7 @@ export function FileTabs({
       {!locked && mode !== undefined && mode.kind === 'confirm_delete' && (
         // biome-ignore lint/a11y/noStaticElementInteractions: Escape dismisses the inline confirmation panel.
         <div
-          className="flex items-center gap-1.5 border-t bg-background px-2 py-1.5"
+          className="flex flex-wrap items-center gap-1.5 border-t bg-background px-2 py-1.5"
           onKeyDown={(event) => {
             if (event.key === 'Escape') {
               event.preventDefault();
@@ -398,6 +415,7 @@ export function FileTabs({
             size="sm"
             variant="destructive"
             onClick={() => {
+              restoreTabFocusRef.current = true;
               onDelete(mode.targetId);
               setMode(undefined);
               setError(undefined);

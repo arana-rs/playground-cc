@@ -114,7 +114,10 @@ test.describe('the page', () => {
     await page.goto('/');
   });
 
-  test('runs the 0.6 starter program in the Worker with no leaks', async ({ page }) => {
+  test('runs the 0.9 starter program in the Worker with no leaks', async ({ page }) => {
+    for (const name of ['main.c', 'list.h', 'list.c']) {
+      await expect(page.getByRole('tab', { name })).toBeVisible();
+    }
     const input = page.getByRole('textbox', { name: 'Input' });
     const endButton = page.getByRole('button', { name: 'End of input' });
     await expect(input).toBeDisabled();
@@ -268,6 +271,10 @@ test.describe('the page', () => {
 
     await sendCommand('run');
     await expect(consoleOut).toContainText('Breakpoint 1, push_front ()');
+    await expect(page.getByRole('tab', { name: 'list.c' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
     await expect(page.locator('.cm-pausedLine')).toHaveCount(1);
     await expect(runButton).toBeDisabled();
 
@@ -310,21 +317,23 @@ test.describe('the page', () => {
     await expect(stepBack).toBeDisabled();
     await expect(stepForward).toBeEnabled();
     await expect(dialog.locator('header')).toContainText('Paused');
-    await expect(dialog.getByRole('tab', { name: 'main.c' })).toBeVisible();
+    for (const name of ['main.c', 'list.h', 'list.c']) {
+      await expect(dialog.getByRole('tab', { name })).toBeVisible();
+    }
     await expect(dialog.getByRole('tab', { name: 'main.c' })).toHaveAttribute(
       'aria-selected',
       'true',
     );
-    await expect(dialog).toContainText('main.c:23');
-    await expect(dialog.locator('footer')).toContainText('main.c:23:');
+    await expect(dialog).toContainText('main.c:5');
+    await expect(dialog.locator('footer')).toContainText('main.c:5:');
 
     await stepForward.click();
-    await expect(dialog.locator('footer')).toContainText('main.c:24:');
+    await expect(dialog.locator('footer')).toContainText('main.c:6:');
     await expect(stepBack).toBeEnabled();
     await expect(dialog.getByRole('gridcell', { name: /^names\[0\]/ })).toBeVisible();
 
     await stepBack.click();
-    await expect(dialog.locator('footer')).toContainText('main.c:23:');
+    await expect(dialog.locator('footer')).toContainText('main.c:5:');
     await expect(stepBack).toBeDisabled();
 
     await closeButton.click();

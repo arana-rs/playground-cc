@@ -153,6 +153,8 @@ describe('multi-file memory view', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Memory' }));
     expect(runner.views[0]?.options.files).toEqual([
       expect.objectContaining({ name: 'main.c' }),
+      expect.objectContaining({ name: 'list.h' }),
+      expect.objectContaining({ name: 'list.c' }),
       { name: 'helper.h', text: 'int helper(void);\n' },
       {
         name: 'helper.c',
@@ -173,7 +175,13 @@ describe('multi-file memory view', () => {
 
     const dialog = screen.getByRole('dialog', { name: 'Memory view' });
     const tabs = within(dialog).getAllByRole('tab');
-    expect(tabs.map((tab) => tab.textContent)).toEqual(['main.c', 'helper.h', 'helper.c']);
+    expect(tabs.map((tab) => tab.textContent)).toEqual([
+      'main.c',
+      'list.h',
+      'list.c',
+      'helper.h',
+      'helper.c',
+    ]);
     expect(
       within(dialog).getByRole('tab', { name: 'helper.c' }).getAttribute('aria-selected'),
     ).toBe('true');
@@ -209,10 +217,10 @@ describe('multi-file memory view', () => {
     expect(dialog.querySelector('.cm-pausedLine')).toBeNull();
 
     fireEvent.keyDown(within(dialog).getByRole('tab', { name: 'main.c' }), { key: 'ArrowRight' });
-    expect(
-      within(dialog).getByRole('tab', { name: 'helper.h' }).getAttribute('aria-selected'),
-    ).toBe('true');
-    fireEvent.keyDown(within(dialog).getByRole('tab', { name: 'helper.h' }), { key: 'End' });
+    expect(within(dialog).getByRole('tab', { name: 'list.h' }).getAttribute('aria-selected')).toBe(
+      'true',
+    );
+    fireEvent.keyDown(within(dialog).getByRole('tab', { name: 'list.h' }), { key: 'End' });
     expect(
       within(dialog).getByRole('tab', { name: 'helper.c' }).getAttribute('aria-selected'),
     ).toBe('true');
@@ -289,6 +297,8 @@ describe('multi-file memory view', () => {
     expect(runner.views[0]?.options).toEqual({
       files: [
         expect.objectContaining({ name: 'main.c' }),
+        expect.objectContaining({ name: 'list.h' }),
+        expect.objectContaining({ name: 'list.c' }),
         { name: 'helper.c', text: 'int boom(void) {\nreturn 1 / 0;\n}\n' },
       ],
       io: false,

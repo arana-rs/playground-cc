@@ -259,10 +259,11 @@ export function App({ runner }: { runner: RunControl }) {
 
   const prevPausedLocationRef = useRef<Range>(undefined);
   useEffect(() => {
-    if (status.kind !== 'paused' || status.location === undefined) {
+    if (!debugging || (status.kind === 'paused' && status.location === undefined)) {
       prevPausedLocationRef.current = undefined;
       return;
     }
+    if (status.kind !== 'paused' || status.location === undefined) return;
     const prev = prevPausedLocationRef.current;
     const loc = status.location;
     const changed =
@@ -278,7 +279,7 @@ export function App({ runner }: { runner: RunControl }) {
         setActiveId(target.id);
       }
     }
-  }, [status]);
+  }, [status, debugging]);
 
   const activeName = activeFile?.name;
   // biome-ignore lint/correctness/useExhaustiveDependencies: the message is translated, so it follows the language.
@@ -373,6 +374,7 @@ export function App({ runner }: { runner: RunControl }) {
       if (lockedRef.current) return;
       const target = filesRef.current.find((file) => file.id === targetId);
       if (target === undefined) return;
+      if (target.name === name) return;
       if (
         !validateFileName(
           name,
@@ -415,7 +417,7 @@ export function App({ runner }: { runner: RunControl }) {
   );
 
   const isFileNonEmpty = useCallback(
-    (targetId: string) => (textsRef.current.get(targetId) ?? '').length > 0,
+    (targetId: string) => (textsRef.current.get(targetId) ?? '').trim().length > 0,
     [],
   );
 

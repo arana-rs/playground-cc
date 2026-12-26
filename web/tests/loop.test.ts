@@ -1,6 +1,6 @@
 import { Run } from 'engine';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { STARTER_PROGRAM } from '../src/starter';
+import { STARTER_FILES } from '../src/starter';
 import { WorkerLoop } from '../src/worker/loop';
 import type { FromWorker } from '../src/worker/protocol';
 import { Queue } from './queue';
@@ -41,8 +41,8 @@ describe('WorkerLoop', () => {
   });
 
   it('runs the starter program cleanly through the engine with no leaks', () => {
-    const { queue, messages, run } = setup();
-    run(1, STARTER_PROGRAM);
+    const { queue, messages, loop } = setup();
+    loop.handle({ type: 'run', runId: 1, files: STARTER_FILES.map((file) => ({ ...file })) });
     queue.run();
     expect(text(messages)).toBe('first=10 -> second=20 -> third=30\n');
     expect(messages.at(-1)).toEqual({ type: 'ended', runId: 1, reason: 'exit', status: 0 });
@@ -593,5 +593,82 @@ int main(void) {
     const count = messages.length;
     queue.run();
     expect(messages.length).toBe(count);
+  });
+
+  it('runs, debugs, and steps memory view across multiple files', () => {
+    const files = [
+      { name: 'math.h', text: 'int add(int a, int b);\n' },
+      { name: 'math.c', text: '#include "math.h"\nint add(int a, int b) {\nreturn a + b;\n}\n' },
+      {
+        name: 'main.c',
+        text: '#include <stdio.h>\n#include "math.h"\nint main(void) {\nprintf("%d\\n", add(20, 22));\nreturn 0;\n}\n',
+      },
+    ];
+
+    // Plain run.
+    const runCtx = setup();
+    runCtx.loop.handle({ type: 'run', runId: 20, files });
+    runCtx.queue.run();
+    expect(runCtx.messages).toEqual([
+      { type: 'output', runId: 20, text: '42\n' },
+      { type: 'ended', runId: 20, reason: 'exit', status: 0 },
+    ]);
+
+    // Debug session: breakpoint in math.c and continue.
+    const dbgCtx = setup();
+    dbgCtx.loop.handle({ type: 'debug', runId: 21, files });
+    dbgCtx.queue.run();
+    dbgCtx.messages.length = 0;
+    dbgCtx.loop.handle({ type: 'command', runId: 21, text: 'break math.c:3' });
+    dbgCtx.loop.handle({ type: 'command', runId: 21, text: 'run' });
+    dbgCtx.queue.run();
+    const bpPrompt = dbgCtx.messages.filter((m) => m.type === 'prompt').at(-1);
+    expect(bpPrompt).toMatchObject({ type: 'prompt', runId: 21, location: { file: 'math.c' } });
+    dbgCtx.messages.length = 0;
+    dbgCtx.loop.handle({ type: 'command', runId: 21, text: 'continue' });
+    dbgCtx.queue.run();
+    expect(text(dbgCtx.messages)).toBe('42\n');
+
+    // Memory view session: step forward from main.c into math.c, then back to main.c.
+    const viewCtx = setup();
+    viewCtx.loop.handle({
+      type: 'view',
+      runId: 22,
+      files,
+      io: false,
+      input: [],
+      endInput: false,
+      toDiagnostic: false,
+    });
+    viewCtx.queue.run();
+    const firstPause = viewCtx.messages.filter((m) => m.type === 'paused').at(-1);
+    expect(firstPause).toMatchObject({
+      type: 'paused',
+      runId: 22,
+      location: { file: 'main.c' },
+      canStepBack: false,
+    });
+
+    viewCtx.messages.length = 0;
+    viewCtx.loop.handle({ type: 'step', runId: 22, direction: 'forward' });
+    viewCtx.queue.run();
+    const secondPause = viewCtx.messages.filter((m) => m.type === 'paused').at(-1);
+    expect(secondPause).toMatchObject({
+      type: 'paused',
+      runId: 22,
+      location: { file: 'math.c' },
+      canStepBack: true,
+    });
+
+    viewCtx.messages.length = 0;
+    viewCtx.loop.handle({ type: 'step', runId: 22, direction: 'back' });
+    viewCtx.queue.run();
+    const backPause = viewCtx.messages.filter((m) => m.type === 'paused').at(-1);
+    expect(backPause).toMatchObject({
+      type: 'paused',
+      runId: 22,
+      location: { file: 'main.c' },
+      canStepBack: false,
+    });
   });
 });

@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App, PHONE } from '../src/App';
 import { forgetChoices, LOCALE_KEY, THEME_KEY } from '../src/preferences';
-import { STARTER_PROGRAM } from '../src/starter';
+import { STARTER_FILES } from '../src/starter';
 import { CODE_KEY, SAVE_DELAY_MS } from '../src/storage';
 import { STOP_DELAY_MS } from '../src/useRun';
 import { FakeRunner } from './fake-runner';
@@ -381,7 +381,10 @@ describe('saving the code', () => {
     const restored = 'int a = 1;\nint main(void) { return a; }';
     expect(reloaded.view.state.doc.toString()).toBe(restored);
     fireEvent.click(screen.getByRole('button', { name: 'Run' }));
-    expect(reloaded.runner.runs[0]?.files).toEqual([{ name: 'main.c', text: restored }]);
+    expect(reloaded.runner.runs[0]?.files).toEqual([
+      { name: 'main.c', text: restored },
+      ...STARTER_FILES.slice(1),
+    ]);
   });
 
   it('flushes unsaved edits on pagehide without overwriting from an untouched tab', () => {
@@ -395,7 +398,7 @@ describe('saving the code', () => {
       window.dispatchEvent(new Event('pagehide'));
     });
     expect(JSON.parse(localStorage.getItem(CODE_KEY) ?? '{}')).toEqual({
-      files: [{ name: 'main.c', text: '// pending edit' }],
+      files: [{ name: 'main.c', text: '// pending edit' }, ...STARTER_FILES.slice(1)],
       active: 'main.c',
     });
 
@@ -423,7 +426,7 @@ describe('saving the code', () => {
     expect(reload().view.state.doc.toString()).toBe('');
 
     localStorage.setItem(CODE_KEY, 'not valid json');
-    expect(reload().view.state.doc.toString()).toBe(STARTER_PROGRAM);
+    expect(reload().view.state.doc.toString()).toBe(STARTER_FILES[0]?.text);
     expect(screen.queryByRole('note')).toBeNull();
   });
 

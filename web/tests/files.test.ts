@@ -105,5 +105,15 @@ describe('formatRefusedName', () => {
     const formatted = formatRefusedName(long);
     expect(Array.from(formatted)).toHaveLength(LIMITS.text);
     expect(formatted.endsWith('…')).toBe(true);
+
+    const huge = 'x'.repeat(100_000);
+    const hugeFormatted = formatRefusedName(huge);
+    expect(Array.from(hugeFormatted)).toHaveLength(LIMITS.text);
+    expect(hugeFormatted.endsWith('…')).toBe(true);
+
+    const emoji = '😀'.repeat(LIMITS.text + 10);
+    const emojiFormatted = formatRefusedName(emoji);
+    expect(Array.from(emojiFormatted)).toHaveLength(LIMITS.text);
+    expect(emojiFormatted.endsWith('…')).toBe(true);
   });
 });

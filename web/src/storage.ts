@@ -3,7 +3,7 @@
 // nothing is saved or the stored value cannot be read (design/frontend.md#saving-the-code).
 import type { SourceInput } from 'engine';
 import { validateProgramFiles } from './files';
-import { STARTER_PROGRAM } from './starter';
+import { STARTER_FILES } from './starter';
 
 export const CODE_KEY = 'playground-cc.code';
 
@@ -12,7 +12,7 @@ export const SAVE_DELAY_MS = 400;
 
 /** A fresh copy of the default starter program's files. */
 export function starterFiles(): SourceInput[] {
-  return [{ name: 'main.c', text: STARTER_PROGRAM }];
+  return STARTER_FILES.map(({ name, text }) => ({ name, text }));
 }
 
 export interface LoadedProgram {

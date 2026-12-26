@@ -5,6 +5,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type { Range } from 'engine';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App, PHONE } from '../src/App';
+import { formatDebugError } from '../src/debugFormat';
 import { FakeRunner } from './fake-runner';
 import { setMedia } from './media';
 
@@ -223,12 +224,12 @@ describe('Debugger console formatting and security', () => {
 describe('Editor paused line, diagnostics, and links', () => {
   it('highlights .cm-pausedLine on the paused line, updates it, and clears it', () => {
     const { runner, container, startDebug } = setup();
-    startDebug(at(23, 3));
+    startDebug(at(5, 3));
     const pausedLines = () => container.querySelectorAll('.cm-pausedLine');
     expect(pausedLines()).toHaveLength(1);
     expect(pausedLines()[0]?.textContent).toContain('names');
 
-    act(() => runner.lastDebug.prompt?.(at(24, 3)));
+    act(() => runner.lastDebug.prompt?.(at(6, 3)));
     expect(pausedLines()).toHaveLength(1);
     expect(pausedLines()[0]?.textContent).toContain('head');
 
@@ -237,7 +238,7 @@ describe('Editor paused line, diagnostics, and links', () => {
     expect(pausedLines()).toHaveLength(0);
 
     // Put it back, then end session -> cleared.
-    act(() => runner.lastDebug.prompt?.(at(23, 3)));
+    act(() => runner.lastDebug.prompt?.(at(5, 3)));
     expect(pausedLines()).toHaveLength(1);
     act(() => runner.lastDebug.ended({ reason: 'stopped' }));
     expect(pausedLines()).toHaveLength(0);
@@ -248,7 +249,7 @@ describe('Editor paused line, diagnostics, and links', () => {
     const diag = {
       code: 'ub.division_by_zero' as const,
       args: {},
-      range: at(25, 3, 15),
+      range: at(7, 3, 15),
     };
 
     const emitDiag = () => {
@@ -637,6 +638,8 @@ describe('Multi-file debugging', () => {
     fireEvent.click(debugButton());
     expect(runner.debugs[0]?.files).toEqual([
       expect.objectContaining({ name: 'main.c' }),
+      expect.objectContaining({ name: 'list.h' }),
+      expect.objectContaining({ name: 'list.c' }),
       { name: 'helper.h', text: 'int helper(void);\n' },
       { name: 'helper.c', text: 'int helper(void) {\nreturn 42;\n}\n' },
     ]);
@@ -648,8 +651,8 @@ describe('Multi-file debugging', () => {
     };
     const mainLoc: Range = {
       file: 'main.c',
-      start: { line: 23, column: 3 },
-      end: { line: 23, column: 10 },
+      start: { line: 5, column: 3 },
+      end: { line: 5, column: 10 },
     };
 
     // Pause in helper.c switches the tab, moves .cm-pausedLine, and announces file name.
@@ -725,5 +728,62 @@ describe('Multi-file debugging', () => {
     expect(view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to)).toBe(
       'return 42;',
     );
+  });
+
+  it('keeps the inspected tab when a slow non-motion command briefly turns running', () => {
+    vi.useFakeTimers();
+    try {
+      const { runner, container, submitCommand } = setup();
+      fireEvent.click(screen.getByRole('button', { name: 'Add file' }));
+      fireEvent.change(screen.getByRole('textbox', { name: 'New file name' }), {
+        target: { value: 'helper.h' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Add file' }));
+      fireEvent.change(screen.getByRole('textbox', { name: 'New file name' }), {
+        target: { value: 'helper.c' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+      const view = EditorView.findFromDOM(container.querySelector('.cm-editor') as HTMLElement);
+      act(() => {
+        view?.dispatch({ changes: { from: 0, insert: 'int helper(void) {\nreturn 42;\n}\n' } });
+      });
+
+      const helperLoc: Range = {
+        file: 'helper.c',
+        start: { line: 2, column: 1 },
+        end: { line: 2, column: 11 },
+      };
+      fireEvent.click(screen.getByRole('button', { name: 'Debug' }));
+      act(() => runner.lastDebug.prompt?.(helperLoc));
+      expect(screen.getByRole('tab', { name: 'helper.c' }).getAttribute('aria-selected')).toBe(
+        'true',
+      );
+
+      fireEvent.click(screen.getByRole('tab', { name: 'helper.h' }));
+      submitCommand('print 1');
+      act(() => {
+        vi.advanceTimersByTime(50);
+      });
+      expect(screen.getByRole('status').textContent).toBe('Running');
+
+      act(() => {
+        runner.lastDebug.answers?.([
+          { kind: 'value', historyIndex: 1, value: { kind: 'int', text: '1' } },
+        ]);
+        runner.lastDebug.prompt?.(helperLoc);
+      });
+      expect(screen.getByRole('tab', { name: 'helper.h' }).getAttribute('aria-selected')).toBe(
+        'true',
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('formats line numbers with the active locale in no_source_line errors', () => {
+    expect(
+      formatDebugError({ code: 'no_source_line', args: { file: 'helper.c', line: 1234 } }),
+    ).toBe('No line 1,234 in file "helper.c".');
   });
 });

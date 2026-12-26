@@ -55,7 +55,9 @@ export function formatDebugError(error: DebugError): string {
   const params: Record<string, string> = {};
   for (const [key, value] of Object.entries(error.args)) {
     params[key] =
-      key === 'index' && typeof value === 'number' && error.code === 'no_frame'
+      typeof value === 'number' &&
+      ((key === 'index' && error.code === 'no_frame') ||
+        (key === 'line' && error.code === 'no_source_line'))
         ? formatNumber(value)
         : String(value);
   }
